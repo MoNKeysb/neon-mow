@@ -94,8 +94,22 @@
       window.addEventListener('pageshow', () => C.syncSize());
       document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => C.syncSize(), 60); });
     },
+    // iOS 26 home-screen app with a black-translucent status bar: the web view reports a viewport one status bar
+    // SHORTER than the screen (playtest 12-05: inner 440x894, screen 440x956), leaving an empty strip at the bottom
+    // and squeezing the game upward. The surface below is still painted, so stretch the canvas to the full screen.
+    // Only in standalone portrait with a small gap; anywhere else the stylesheet decides the size.
+    fitStandalone() {
+      const el = C.el;
+      const sa = navigator.standalone === true || !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+      if (!sa || !window.screen) return;
+      const sw = screen.width, sh = screen.height, iw = window.innerWidth, ih = window.innerHeight;
+      const gap = sh - ih;
+      const want = (sh > sw && Math.abs(iw - sw) <= 1 && gap > 0 && gap <= 100) ? sh + 'px' : '';
+      if (el.style.height !== want) el.style.height = want;
+    },
     resize() {
       const el = C.el;
+      C.fitStandalone();
       const cw = Math.max(1, el.clientWidth || window.innerWidth), ch = Math.max(1, el.clientHeight || window.innerHeight);
       const dpr = Math.min(3, window.devicePixelRatio || 1);
       C.cssW = cw; C.cssH = ch; C.dpr = dpr;
@@ -109,6 +123,7 @@
     syncSize() {
       const el = C.el;
       if (!el) return false;
+      C.fitStandalone();
       const cw = Math.max(1, el.clientWidth || window.innerWidth), ch = Math.max(1, el.clientHeight || window.innerHeight);
       const dpr = Math.min(3, window.devicePixelRatio || 1);
       if (cw === C.cssW && ch === C.cssH && dpr === C.dpr) return false;
