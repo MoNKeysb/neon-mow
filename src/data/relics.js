@@ -1,0 +1,381 @@
+// Relics (docs/content/relics.md) and powers (docs/content/cards.md §7). Units live in cards.js.
+// Hooks: fn(ctx, ...args); ctx = { cs, rng, stacks, id, kind, relicState, emit, run(effects, target?), flash, perTurn, perTurnUid }.
+(function () {
+  const R = G.Data.relics, P = G.Data.powers;
+  const POS = (e) => ({ col: e.col, row: e.row });
+  // balance-4: the kill rewards (killing_rhythm, harvest, combo_counter, reaper_scythe, cracked_ice) no longer check the
+  // phase: energy / draw outside the player phase go to cs.carry and land at the next player turn start (effects.js).
+  // explosion centred on a dead enemy's cell: explode event (8 surrounding cells) first, then the effects
+  function explode(ctx, e, effects) {
+    const at = POS(e);
+    const cells = G.Targeting.cells(ctx.cs, 'splash', at).filter((c) => c.col !== at.col || c.row !== at.row);
+    ctx.emit('explode', { col: at.col, row: at.row, cells });
+    ctx.run(effects, at);
+  }
+  function relic(r) { R[r.id] = r; }
+  function power(p) { P[p.id] = p; }
+
+  // ================= powers: neutral (cards.md §6 / §7) =================
+  power({
+    id: 'killing_rhythm', name: '杀戮节奏', text: '每 4 杀得 1 能量（每回合最多 3），回合外顺延。',
+    hooks: {
+      onKill(ctx) {
+        if (ctx.cs.combo % 4 !== 0) return; // balance-4: kills outside the player turn count too (energy carries over)
+        let n = 0;
+        while (n < ctx.stacks && ctx.perTurn(3)) n++; // min(stacks, what is left of the 3 per turn)
+        if (n) ctx.run([{ op: 'energy', n }]);
+      },
+    },
+  });
+  power({
+    id: 'harvest', name: '收割', text: '每 3 杀抽 1 张（每回合最多 4），回合外顺延。',
+    hooks: {
+      onKill(ctx) {
+        if (ctx.cs.combo % 3 === 0 && ctx.perTurn(4)) ctx.run([{ op: 'draw', n: 1 }]);
+      },
+    },
+  });
+  power({
+    id: 'echo', name: '回响', text: '下一张攻击牌额外结算一次。',
+    hooks: {
+      // replays through ctx.run: not a card play (no onCardPlayed, no cardsPlayed count)
+      onCardPlayed(ctx, card, target) {
+        if (card.type !== 'attack') return;
+        ctx.run(card.effects, target);
+        const cs = ctx.cs;
+        cs.powers.echo = (cs.powers.echo || 0) - 1;
+        if (cs.powers.echo <= 0) delete cs.powers.echo;
+        ctx.emit('power', { power: 'echo', stacks: cs.powers.echo || 0 });
+      },
+    },
+  });
+  power({
+    id: 'chain_explosion', name: '连锁爆破', text: '任何敌人死亡时爆炸，周围 8 格受 4 伤害。',
+    hooks: { onKill(ctx, e) { explode(ctx, e, [{ op: 'damage', area: 'splash', amount: 4 * ctx.stacks, fx: 'none' }]); } },
+  });
+  power({
+    id: 'overload_core', name: '过载核心', text: '每回合开始获得 1 点能量。',
+    hooks: { onTurnStart(ctx) { ctx.run([{ op: 'energy', n: ctx.stacks }]); } },
+  });
+
+  // ================= relics: neutral (relics.md §1) =================
+  relic({
+    id: 'combo_counter', name: '连杀计数器', rarity: 'common', school: 'neutral', text: '每回合第 5 次击杀时获得 1 能量，回合外顺延。',
+    hooks: { onKill(ctx) { if (ctx.cs.combo >= 5 && ctx.perTurn(1)) ctx.run([{ op: 'energy', n: 1 }]); } },
+  });
+  relic({
+    id: 'tactics_manual', name: '战术手册', rarity: 'common', school: 'neutral', text: '每场战斗第 1 回合多抽 2 张。',
+    hooks: { onTurnStart(ctx) { if (ctx.cs.turn === 1) ctx.run([{ op: 'draw', n: 2 }]); } },
+  });
+  relic({
+    id: 'force_field', name: '力场发生器', rarity: 'common', school: 'neutral', text: '回合开始时若有敌人贴脸，获得 4 格挡。',
+    hooks: {
+      onTurnStart(ctx) {
+        if (G.Combat.enemies(ctx.cs).some((e) => e.row === G.ROWS - 1)) ctx.run([{ op: 'block', amount: 4 }]);
+      },
+    },
+  });
+  relic({
+    id: 'neon_heart', name: '霓虹心脏', rarity: 'common', school: 'neutral', text: '每击杀 12 个敌人，回复 2 生命。', counter: 0,
+    hooks: {
+      onKill(ctx) {
+        ctx.relicState.neon_heart = (ctx.relicState.neon_heart || 0) + 1;
+        if (ctx.relicState.neon_heart % 12 === 0 && ctx.perTurn(3)) ctx.run([{ op: 'heal', amount: 2 }]);
+      },
+    },
+  });
+  relic({
+    id: 'spare_battery', name: '备用电池', rarity: 'uncommon', school: 'neutral', text: '每场战斗第 1 回合多 2 能量。',
+    hooks: { onTurnStart(ctx) { if (ctx.cs.turn === 1) ctx.run([{ op: 'energy', n: 2 }]); } },
+  });
+  relic({
+    id: 'reaper_scythe', name: '死神镰刀', rarity: 'uncommon', school: 'neutral', text: '每 6 杀抽 1 张（每回合最多 3），回合外顺延。',
+    hooks: {
+      onKill(ctx) { if (ctx.cs.combo % 6 === 0 && ctx.perTurn(3)) ctx.run([{ op: 'draw', n: 1 }]); },
+    },
+  });
+  relic({
+    id: 'chain_detonator', name: '连锁雷管', rarity: 'rare', school: 'neutral', text: '每回合第一个死亡的敌人爆炸，周围受 8 伤害。',
+    hooks: { onKill(ctx, e) { if (ctx.perTurn(1)) explode(ctx, e, [{ op: 'damage', area: 'splash', amount: 8, fx: 'none' }]); } },
+  });
+
+  // ================= relics: boss (relics.md §2) =================
+  relic({
+    id: 'obsidian_core', name: '黑曜核心', rarity: 'boss', school: 'neutral', text: '每回合多 1 能量。开战失去 2 生命并多抽 2 张。',
+    hooks: {
+      // balance-2 rework: +1 energy every turn, +2 cards on turn 1; the price is 2 hp per combat (never below 1 hp)
+      onTurnStart(ctx) { ctx.run(ctx.cs.turn === 1 ? [{ op: 'energy', n: 1 }, { op: 'draw', n: 2 }] : [{ op: 'energy', n: 1 }]); },
+      onCombatStart(ctx) { if (ctx.cs.hp > 1) ctx.run([{ op: 'selfDamage', amount: 2, nonLethal: true }]); },
+    },
+  });
+  relic({
+    id: 'twin_codex', name: '双生法典', rarity: 'boss', school: 'neutral', text: '每回合多抽 1 张。',
+    hooks: { onTurnStart(ctx) { ctx.run([{ op: 'draw', n: 1 }]); } },
+  });
+  relic({
+    id: 'eye_of_storm', name: '风暴之眼', rarity: 'boss', school: 'neutral', text: '每回合第一张攻击牌额外结算一次。',
+    hooks: {
+      // the replay is not a card play (no onCardPlayed)
+      onCardPlayed(ctx, card, target) { if (card.type === 'attack' && ctx.perTurn(1)) ctx.run(card.effects, target); },
+    },
+  });
+
+  // ---- balance-2 boss relics (relics.md §2): 2 neutral + 1 per school ----
+  relic({
+    id: 'twin_reactor', name: '双子反应堆', rarity: 'boss', school: 'neutral', text: '每回合第一张能力牌额外结算一次。',
+    hooks: { onCardPlayed(ctx, card, target) { if (card.type === 'power' && ctx.perTurn(1)) ctx.run(card.effects, target); } },
+  });
+  relic({
+    id: 'elemental_prism', name: '元素棱镜', rarity: 'boss', school: 'neutral', text: '回合开始：随机 3 个敌人感电、燃烧、冻结各 1 层。',
+    hooks: {
+      onTurnStart(ctx) {
+        ctx.run(['shock', 'burn', 'freeze'].map((status) => ({ op: 'status', area: { type: 'random', n: 3, unique: true }, status, stacks: 1 })));
+      },
+    },
+  });
+  relic({
+    id: 'storm_capacitor', name: '雷霆电容', rarity: 'boss', school: 'lightning', text: '你的所有闪电多命中 1 个敌人。',
+    hooks: { modifyChain(ctx, info, jumps) { return jumps + 1; } }, // balance-3: +2 -> +1
+  });
+  relic({
+    id: 'cinder_crown', name: '余烬王冠', rarity: 'boss', school: 'fire', text: '回合结束时，燃烧的敌人受层数一半的伤害。',
+    hooks: { onTurnEnd(ctx) { ctx.run([{ op: 'detonate', area: { type: 'marked', status: 'burn' }, status: 'burn', mult: 0.5 }]); } },
+  });
+  relic({
+    id: 'glacier_heart', name: '冰川之心', rarity: 'boss', school: 'frost', text: '碎裂伤害 +25%，并冻结周围 1 层。',
+    hooks: {
+      modifyShatter(ctx, e, amount) { return Math.floor(amount * 1.25); },
+      onKill(ctx, e) { if (e.status.freeze > 0) ctx.run([{ op: 'status', area: 'splash', status: 'freeze', stacks: 1, fx: 'none' }], POS(e)); },
+    },
+  });
+  relic({
+    id: 'forge_heart', name: '熔炉之心', rarity: 'boss', school: 'mech', text: '单位击杀敌人时，周围 8 格获得 2 层燃烧。',
+    hooks: { onKill(ctx, e, info) { if (info && info.source === 'unit') ctx.run([{ op: 'status', area: 'splash', status: 'burn', stacks: 2, fx: 'none' }], POS(e)); } },
+  });
+
+  // ---- balance-2 cross-school powers (cards.md §7) ----
+  power({
+    id: 'cold_fracture', name: '超导击穿', text: '闪电命中冻结的敌人时，伤害翻倍。',
+    // "闪电" = any chain op (cards, tesla tower, storm core, tesla coil): info.chain
+    hooks: { modifyDamage(ctx, e, amount, info) { return info && info.chain && e.status.freeze > 0 ? amount * (1 + ctx.stacks) : amount; } },
+  });
+  power({
+    id: 'ember_recycle', name: '余烬回收', text: '燃烧的敌人死亡时单位攻击 +1（每回合最多 1）。',
+    hooks: { onKill(ctx, e) { if (e.status.burn > 0 && ctx.cs.units.length && ctx.perTurn(ctx.stacks)) ctx.run([{ op: 'unitBuff', atk: 1 }]); } },
+  });
+  power({
+    id: 'catalyst', name: '催化剂', text: '身上有 2 种以上状态的敌人受伤 +50%。',
+    hooks: {
+      modifyDamage(ctx, e, amount) {
+        const kinds = ['burn', 'freeze', 'shock', 'weak'].filter((k) => e.status[k] > 0).length;
+        return kinds >= 2 ? Math.floor(amount * (1 + 0.5 * ctx.stacks)) : amount;
+      },
+    },
+  });
+
+  // ================= lightning: powers (cards.md §7) and relics (relics.md §3) =================
+  power({
+    id: 'high_voltage', name: '高压电网', text: '每回合第 1 张雷电牌：全场各 +1 感电。',
+    hooks: {
+      // the card itself counts; echo / eye_of_storm replays are not plays (no onCardPlayed)
+      onCardPlayed(ctx, card) {
+        if (card.school === 'lightning' && ctx.perTurn(1)) ctx.run([{ op: 'status', area: 'all', status: 'shock', stacks: ctx.stacks }]);
+      },
+    },
+  });
+  power({
+    id: 'storm_cloud', name: '雷云', text: '每回合结束，随机落下 2 道雷，每道 3 伤害。',
+    hooks: { onTurnEnd(ctx) { ctx.run([{ op: 'damage', area: { type: 'random', n: ctx.stacks }, amount: 3 }]); } },
+  });
+  power({
+    id: 'storm_core', name: '雷暴核心', text: '敌人死亡时放闪电：4 伤害，命中 2 个敌人。',
+    // starts from the (now empty) death cell -> nearest enemy; both phases
+    hooks: { onKill(ctx, e) { ctx.run([{ op: 'chain', jumps: ctx.stacks, amount: 4 }], POS(e)); } },
+  });
+
+  relic({
+    id: 'conductive_gloves', name: '导电手套', rarity: 'common', school: 'lightning', text: '你施加感电时，额外 +1 层。',
+    hooks: {
+      // direct +1 (no ctx.run, so no further onStatusApplied)
+      onStatusApplied(ctx, e, status, stacks) {
+        if (status !== 'shock' || !(stacks > 0) || !e.alive) return;
+        if (e.shockCap != null && e.status.shock >= e.shockCap) return; // boss shockCap (qa 平衡请求 1)
+        e.status.shock += 1;
+        ctx.flash();
+        ctx.emit('status', { uid: e.uid, status: 'shock', stacks: e.status.shock, added: 1 });
+      },
+    },
+  });
+  relic({
+    id: 'tesla_coil', name: '特斯拉线圈', rarity: 'common', school: 'lightning', text: '每回合第一张雷电牌后，闪电 3 伤害命中 4 个敌人。',
+    hooks: {
+      onCardPlayed(ctx, card) {
+        if (card.school === 'lightning' && ctx.perTurn(1)) ctx.run([{ op: 'chain', jumps: 3, amount: 3 }], null);
+      },
+    },
+  });
+  relic({
+    id: 'cloud_seeder', name: '雷云播种器', rarity: 'uncommon', school: 'lightning', text: '每回合结束，随机落下 4 道雷，每道 2 伤害。',
+    hooks: { onTurnEnd(ctx) { ctx.run([{ op: 'damage', area: { type: 'random', n: 4 }, amount: 2 }]); } },
+  });
+  relic({
+    id: 'superconductor', name: '超导体', rarity: 'rare', school: 'lightning', text: '敌人被冻结时，同时获得 2 层感电。',
+    hooks: {
+      onStatusApplied(ctx, e, status, stacks) {
+        if (status === 'freeze' && stacks > 0 && e.alive) ctx.run([{ op: 'status', area: 'single', status: 'shock', stacks: 2 }], POS(e));
+      },
+    },
+  });
+
+  // ================= fire: powers (cards.md §7) and relics (relics.md §4) =================
+  power({
+    id: 'accelerant', name: '助燃剂', text: '敌人每次被施加燃烧，额外 +1 层。',
+    hooks: {
+      // direct add (no ctx.run, so no further onStatusApplied)
+      onStatusApplied(ctx, e, status, stacks) {
+        if (status !== 'burn' || !(stacks > 0) || !e.alive) return;
+        e.status.burn += ctx.stacks;
+        ctx.emit('status', { uid: e.uid, status: 'burn', stacks: e.status.burn, added: ctx.stacks });
+      },
+    },
+  });
+  power({
+    id: 'inferno', name: '炼狱', text: '燃烧的敌人死亡时爆炸，把伤害和燃烧传给周围。',
+    hooks: {
+      onKill(ctx, e) {
+        const b = e.status.burn; // value at the moment of death
+        if (!(b > 0)) return;
+        explode(ctx, e, [
+          { op: 'damage', area: 'splash', amount: b + 3 * ctx.stacks, fx: 'none' },
+          { op: 'status', area: 'splash', status: 'burn', stacks: 1 + ctx.stacks, fx: 'none' },
+        ]);
+      },
+    },
+  });
+
+  relic({
+    id: 'tinder_jar', name: '火种罐', rarity: 'common', school: 'fire', text: '每回合开始，随机 3 个敌人各 2 层燃烧。',
+    hooks: { onTurnStart(ctx) { ctx.run([{ op: 'status', area: { type: 'random', n: 3, unique: true }, status: 'burn', stacks: 2 }]); } },
+  });
+  relic({
+    id: 'warm_charm', name: '余温护符', rarity: 'common', school: 'fire', text: '燃烧的敌人死亡时获得 1 格挡（每回合最多 8）。',
+    hooks: { onKill(ctx, e) { if (e.status.burn > 0 && ctx.perTurn(8)) ctx.run([{ op: 'block', amount: 1 }]); } },
+  });
+  relic({
+    id: 'everburn_core', name: '永燃之芯', rarity: 'uncommon', school: 'fire', text: '每回合开始，所有燃烧的敌人燃烧 +1。',
+    hooks: { onTurnStart(ctx) { ctx.run([{ op: 'status', area: { type: 'marked', status: 'burn' }, status: 'burn', stacks: 1 }]); } },
+  });
+  relic({
+    id: 'phoenix_plume', name: '凤凰尾羽', rarity: 'rare', school: 'fire', text: '燃烧的敌人死亡时，周围 8 格获得 2 层燃烧。',
+    hooks: { onKill(ctx, e) { if (e.status.burn > 0) ctx.run([{ op: 'status', area: 'splash', status: 'burn', stacks: 2 }], POS(e)); } },
+  });
+
+  // ================= frost: powers (cards.md §7) and relics (relics.md §5) =================
+  power({
+    id: 'brittle', name: '冰脆', text: '对冻结敌人的伤害 +50%。',
+    // every damage source (cards, units, triggers, burn, explosions, push collisions); after the shock bonus (G11)
+    hooks: { modifyDamage(ctx, e, amount) { return e.status.freeze > 0 ? Math.floor(amount * (1 + 0.5 * ctx.stacks)) : amount; } },
+  });
+  power({
+    id: 'eternal_winter', name: '永冬', text: '每回合开始，随机 2 个敌人冻结 1 层。',
+    hooks: { onTurnStart(ctx) { ctx.run([{ op: 'status', area: { type: 'random', n: ctx.stacks, unique: true }, status: 'freeze', stacks: 1 }]); } },
+  });
+  power({
+    id: 'shatter', name: '碎冰', text: '碎裂会冻结周围 1 层，伤害 +3。',
+    // base rule (G.Combat shatter): a frozen enemy that dies hits the 8 cells around it. This power freezes them first
+    // (onKill runs before the shatter damage, so brittle applies and the chain goes on) and adds its stacks as damage.
+    hooks: {
+      onKill(ctx, e) { if (e.status.freeze > 0) ctx.run([{ op: 'status', area: 'splash', status: 'freeze', stacks: 1, fx: 'none' }], POS(e)); },
+      modifyShatter(ctx, e, amount) { return amount + ctx.stacks; },
+    },
+  });
+
+  power({
+    id: 'rime_armor', name: '霜甲', text: '被敌人攻击后，下回合开始冻结攻击者 1 层。',
+    // balance-4: cs.lastAttackers = the enemies that attacked the player in the last enemy turn (blocked or not). Applied at
+    // the player turn start, not at the hit: the enemy-turn decay would take a fresh 1-stack freeze straight back to 0.
+    // A boss (freeze resist 2) or a thaw-guarded attacker is chilled instead (G.Balance.frostChill).
+    hooks: {
+      onTurnStart(ctx) {
+        const uids = (ctx.cs.lastAttackers || []).slice();
+        for (const e of G.Combat.enemies(ctx.cs)) {
+          if (e.alive && uids.indexOf(e.uid) >= 0) ctx.run([{ op: 'status', area: 'single', status: 'freeze', stacks: ctx.stacks }], POS(e));
+        }
+      },
+    },
+  });
+
+  // 'front' = largest row; ties: closest to column 2, then smaller col (cards.md §5.1)
+  function frontEnemy(cs) {
+    let best = null;
+    for (const e of G.Combat.enemies(cs)) {
+      if (!best || e.row > best.row || (e.row === best.row && (Math.abs(e.col - 2) < Math.abs(best.col - 2)
+        || (Math.abs(e.col - 2) === Math.abs(best.col - 2) && e.col < best.col)))) best = e;
+    }
+    return best;
+  }
+  relic({
+    id: 'frost_crystal', name: '霜晶', rarity: 'common', school: 'frost', text: '每回合开始，冻结离你最近的敌人 2 层。',
+    hooks: {
+      onTurnStart(ctx) {
+        const e = frontEnemy(ctx.cs);
+        if (e) ctx.run([{ op: 'status', area: 'single', status: 'freeze', stacks: 2 }], POS(e));
+      },
+    },
+  });
+  relic({
+    id: 'glacial_mail', name: '冰川铠甲', rarity: 'common', school: 'frost', text: '每冻结一个敌人获得 1 格挡（每回合最多 3）。',
+    hooks: { onStatusApplied(ctx, e, status, stacks) { if (status === 'freeze' && stacks > 0 && ctx.perTurn(3)) ctx.run([{ op: 'block', amount: 1 }]); } },
+  });
+  relic({
+    id: 'cracked_ice', name: '裂冰', rarity: 'uncommon', school: 'frost', text: '冻结敌人死亡时抽 1 张（每回合最多 2），回合外顺延。',
+    hooks: { onKill(ctx, e) { if (e.status.freeze > 0 && ctx.perTurn(2)) ctx.run([{ op: 'draw', n: 1 }]); } },
+  });
+  relic({
+    id: 'steam_burst', name: '蒸汽爆炸', rarity: 'rare', school: 'frost', text: '冻结燃烧的敌人或点燃冻结的敌人时，造成 8 伤害。',
+    hooks: {
+      onStatusApplied(ctx, e, status, stacks) {
+        if (!(stacks > 0) || !e.alive) return;
+        const hit = (status === 'freeze' && e.status.burn > 0) || (status === 'burn' && e.status.freeze > 0);
+        if (hit && ctx.perTurnUid(e.uid)) ctx.run([{ op: 'damage', area: 'single', amount: 8 }], POS(e));
+      },
+    },
+  });
+
+  // ================= mech: powers (cards.md §7) and relics (relics.md §6) =================
+  power({
+    id: 'assembly_line', name: '装配线', text: '每回合开始，召唤 1 架火花无人机。',
+    // balance-2 round 4: no drone when the card is played any more (first drone = next turn start)
+    hooks: { onTurnStart(ctx) { ctx.run([{ op: 'summon', unit: 'spark_drone', n: ctx.stacks }]); } },
+  });
+  power({
+    id: 'incendiary_rounds', name: '燃烧弹药', text: '单位命中的敌人获得 1 层燃烧。',
+    hooks: {
+      onDamage(ctx, e, amount, info) {
+        if (info && info.source === 'unit' && e.alive) ctx.run([{ op: 'status', area: 'single', status: 'burn', stacks: ctx.stacks }], POS(e));
+      },
+    },
+  });
+  power({
+    id: 'overclock', name: '超频协议', text: '每回合结束，所有单位多开火 1 轮。',
+    // the engine's normal turn-end volley follows
+    hooks: { onTurnEnd(ctx) { ctx.run([{ op: 'unitsFire', times: ctx.stacks }]); } },
+  });
+
+  relic({
+    id: 'spare_parts', name: '备用零件', rarity: 'common', school: 'mech', text: '每场战斗开始时召唤 1 架火花无人机。',
+    hooks: { onCombatStart(ctx) { ctx.run([{ op: 'summon', unit: 'spark_drone', n: 1 }]); } },
+  });
+  relic({
+    id: 'scrap_magnet', name: '废铁磁铁', rarity: 'common', school: 'mech', text: '单位击杀敌人时获得 1 格挡（每回合最多 6）。',
+    hooks: { onKill(ctx, e, info) { if (info && info.source === 'unit' && ctx.perTurn(6)) ctx.run([{ op: 'block', amount: 1 }]); } },
+  });
+  relic({
+    id: 'emergency_battery', name: '应急电源', rarity: 'uncommon', school: 'mech', text: '回合开始时若至少有 4 个单位，获得 1 能量。',
+    hooks: { onTurnStart(ctx) { if (ctx.cs.units.length >= 4) ctx.run([{ op: 'energy', n: 1 }]); } },
+  });
+  relic({
+    id: 'adaptive_fcs', name: '自适应火控', rarity: 'rare', school: 'mech', text: '每打出一张机械牌，单位攻击 +1（每回合最多 3）。',
+    hooks: { onCardPlayed(ctx, card) { if (card.school === 'mech' && ctx.perTurn(3)) ctx.run([{ op: 'unitBuff', atk: 1 }]); } },
+  });
+})();

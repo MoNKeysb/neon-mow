@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05050f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="霓虹割草">
+<title>霓虹割草</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+<link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #05050f; overflow: hidden; }
+  body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  #game { display: block; width: 100vw; height: 100vh; height: 100dvh; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<!-- core (主控) -->
+<script src="src/core/ns.js"></script>
+<script src="src/core/rng.js"></script>
+<script src="src/core/events.js"></script>
+<script src="src/core/save.js"></script>
+<script src="src/core/meta.js"></script>
+
+<!-- engine (技能) -->
+<script src="src/engine/board.js"></script>
+<script src="src/engine/targeting.js"></script>
+<script src="src/engine/hooks.js"></script>
+<script src="src/engine/effects.js"></script>
+<script src="src/engine/combat.js"></script>
+<script src="src/engine/map.js"></script>
+<script src="src/engine/rewards.js"></script>
+<script src="src/engine/shop.js"></script>
+<script src="src/engine/run.js"></script>
+
+<!-- data (技能) -->
+<script src="src/data/cards.js"></script>
+<script src="src/data/enemies.js"></script>
+<script src="src/data/relics.js"></script>
+<script src="src/data/encounters.js"></script>
+<script src="src/data/events.js"></script>
+
+<!-- render (画面) -->
+<script src="src/render/canvas.js"></script>
+<script src="src/render/particles.js"></script>
+<script src="src/render/fx.js"></script>
+<script src="src/render/audio.js"></script>
+<script src="src/render/battle.js"></script>
+
+<!-- ui (画面) -->
+<script src="src/ui/screens.js"></script>
+<script src="src/ui/input.js"></script>
+<script src="src/ui/battle-ui.js"></script>
+<script src="src/ui/demo.js"></script>
+<script src="src/ui/menu.js"></script>
+<script src="src/ui/map-ui.js"></script>
+<script src="src/ui/reward-ui.js"></script>
+<script src="src/ui/shop-ui.js"></script>
+<script src="src/ui/rest-ui.js"></script>
+<script src="src/ui/event-ui.js"></script>
+<script src="src/ui/end-ui.js"></script>
+<script src="src/ui/codex-ui.js"></script>
+
+<script src="src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,384 @@
+// Meta progression (across runs): which cards / boss relics are unlocked, which cards have been seen, run counters.
+// Format: {v:1, unlocked:{cardId:true}, relics:{relicId:true}, seen:{cardId:true}, runs, wins, bestAct,
+//          cleared:{school:true}  (schools that cleared the game: run.starterSchool of a won run),
+//          newUnlocks:[cardId|relicId] (fresh unlocks the player has not looked at: menu red dot),
+//          viewed:{id:true}   (fresh unlocks seen in the codex: the red dot stays cleared on every device),
+//          done:[seed]        (runs already settled by finishRun, newest last, capped),
+//          last:{seed, cards, relics, groups}  (the last settlement, so the end screen can re-show it),
+//          vet:true           (migrated veteran: had played before meta progress existed)}
+// Local key 'neon-meta-v1' (localStorage when it works, else an in-memory map, like G.Save).
+// Cloud mirror (optional): attachRemote({get, set}). Merging is a UNION, never "newest wins": every id map is a union,
+// counters take the max. Writes go out one at a time (latest value wins) and every write first reads the cloud copy
+// and merges it in, so two devices / tabs never drop each other's unlocks.
+// Rule layer: no DOM, no Math.random (finishRun uses G.RNG seeded by run.seed), storage only through here / G.Save.
+(function () {
+  // ===================== UNLOCK RULES (balance-2.md §8). Edit this table freely. =====================
+  // Each batch: when `cond` holds (checked when a run ends, against the totals including that run) everything still
+  // locked in it unlocks. Cards / relics in no batch are unlocked from the start (new cards always show up).
+  //   cond kinds: {bossAct1:true} first act-1 boss beaten | {runs:n} runs finished | {wins:n} games cleared |
+  //               {cleared:school} cleared with that school (run.starterSchool) | {clearedSchools:n} | {any:[conds]}
+  //   reason(st): the line shown in the end-screen reveal ("击败第 1 幕首领 → …"); hint: the codex text on locked cards
+  const UNLOCK_RULES = [
+    // playtest-3 S2: the epic cards come in three smaller steps instead of all 10 after the first act-1 boss
+    { id: 'epic1', name: '史诗牌·引擎', cond: { any: [{ bossAct1: true }, { runs: 2 }] },
+      reason: (st) => (st.bestAct >= 2 || st.wins > 0 ? '击败第 1 幕首领' : '累计打完 2 局'),
+      hint: '击败第 1 幕首领或累计打完 2 局解锁', short: ['击败第1幕首领', '或打完2局'],
+      cards: ['storm_core', 'inferno', 'shatter', 'overclock'], relics: [] },
+    { id: 'epic2', name: '史诗牌·大招', cond: { any: [{ bossAct2: true }, { runs: 4 }] },
+      reason: (st) => (st.bestAct >= 3 || st.wins > 0 ? '击败第 2 幕首领' : '累计打完 4 局'),
+      hint: '击败第 2 幕首领或累计打完 4 局解锁', short: ['击败第2幕首领', '或打完4局'],
+      cards: ['thunder_god', 'hellfire', 'absolute_zero', 'drone_swarm'], relics: [] },
+    { id: 'epic3', name: '史诗牌·核心', cond: { any: [{ wins: 1 }, { runs: 6 }] },
+      reason: (st) => (st.wins > 0 ? '首次通关' : '累计打完 6 局'),
+      hint: '通关一次或累计打完 6 局解锁', short: ['通关一次', '或打完6局'],
+      cards: ['chain_explosion', 'overload_core'], relics: [] },
+    { id: 'combo_lightning', name: '雷电联动', cond: { cleared: 'lightning' }, reason: () => '雷电通关',
+      hint: '用雷电流派通关解锁', short: ['用雷电通关', '解锁'],
+      cards: ['plasma_arc'], relics: [] },  // cold_fracture: open from the start (playtest-3 G4)
+    { id: 'combo_fire', name: '火焰联动', cond: { cleared: 'fire' }, reason: () => '火焰通关',
+      hint: '用火焰流派通关解锁', short: ['用火焰通关', '解锁'],
+      cards: ['steam_blast', 'thaw_burst'], relics: [] },  // deploy_flamer: open from the start (playtest-3 G4)
+    { id: 'combo_frost', name: '冰霜联动', cond: { cleared: 'frost' }, reason: () => '冰霜通关',
+      hint: '用冰霜流派通关解锁', short: ['用冰霜通关', '解锁'],
+      cards: ['static_frost', 'rime_armor'], relics: [] },  // balance-4: rime_armor (霜甲); ice_wall is open from the start
+    { id: 'combo_mech', name: '机械联动', cond: { cleared: 'mech' }, reason: () => '机械通关',
+      hint: '用机械流派通关解锁', short: ['用机械通关', '解锁'],
+      cards: ['ember_recycle'], relics: [] },
+    { id: 'mix', name: '混搭牌', cond: { any: [{ wins: 2 }, { clearedSchools: 2 }] },
+      reason: (st) => (st.wins >= 2 ? '通关 2 次' : '2 个流派通关'),
+      hint: '通关 2 次，或用 2 个流派各通关一次解锁', short: ['通关2次或', '2流派通关'],
+      cards: ['catalyst', 'prism_burst', 'momentum', 'echo'], relics: ['elemental_prism', 'twin_reactor'] },
+  ];
+  // a run that meets no new condition still unlocks GUARANTEE.n cards early, from the first batch (in this order) that
+  // still has locked cards
+  const GUARANTEE = { rules: ['epic1', 'epic2', 'epic3', 'combo_lightning', 'combo_fire', 'combo_frost', 'combo_mech', 'mix'], n: 2, reason: '每局保底' };
+  // veterans (played before meta progress existed) get these batches at once
+  const VETERAN_RULES = ['epic1', 'epic2', 'epic3', 'mix']; // the owner had already cleared twice before meta progress existed
+  const DONE_CAP = 64;
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech'];
+
+  const LOCKED_START = [].concat.apply([], UNLOCK_RULES.map((r) => r.cards));
+  const LOCKED_RELICS = [].concat.apply([], UNLOCK_RULES.map((r) => r.relics));
+  const CARD_RULE = {}, RELIC_RULE = {};
+  for (const r of UNLOCK_RULES) { for (const id of r.cards) CARD_RULE[id] = r; for (const id of r.relics) RELIC_RULE[id] = r; }
+
+  const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+  function blank() {
+    return { v: 1, unlocked: {}, relics: {}, seen: {}, viewed: {}, cleared: {}, runs: 0, wins: 0, bestAct: 0, newUnlocks: [], done: [], last: null, vet: false };
+  }
+  function nat(x) { x = Math.floor(Number(x)); return Number.isFinite(x) && x > 0 ? Math.min(x, 1e9) : 0; }
+  function idSet(x) {
+    const out = {};
+    if (Array.isArray(x)) { for (const id of x) if (typeof id === 'string' && ID_RE.test(id)) out[id] = true; }
+    else if (x && typeof x === 'object') { for (const id of Object.keys(x)) if (x[id] && ID_RE.test(id)) out[id] = true; }
+    return out;
+  }
+  function idList(x) {
+    const out = [];
+    if (Array.isArray(x)) for (const id of x) if (typeof id === 'string' && ID_RE.test(id) && out.indexOf(id) < 0) out.push(id);
+    return out;
+  }
+  function seedList(x) {
+    const out = [];
+    if (Array.isArray(x)) for (const s of x) { const k = String(s); if ((typeof s === 'string' || typeof s === 'number') && k.length <= 32 && out.indexOf(k) < 0) out.push(k); }
+    return out.slice(-DONE_CAP);
+  }
+  function isFreshId(st, id) { return (st.unlocked[id] || st.relics[id]) && !st.viewed[id]; }
+  function sanitizeLast(l) {
+    if (!l || typeof l !== 'object' || (typeof l.seed !== 'string' && typeof l.seed !== 'number')) return null;
+    const groups = Array.isArray(l.groups) ? l.groups.filter((g) => g && typeof g === 'object').slice(0, 12).map((g) => ({
+      reason: typeof g.reason === 'string' ? g.reason.slice(0, 40) : '', name: typeof g.name === 'string' ? g.name.slice(0, 20) : '',
+      cards: idList(g.cards), relics: idList(g.relics) })) : [];
+    return { seed: String(l.seed), cards: idList(l.cards || l.ids), relics: idList(l.relics), groups };
+  }
+  // Any input (parsed JSON, garbage, older shapes) -> a valid meta object. Unknown / bad fields are dropped.
+  function sanitize(o) {
+    const d = blank();
+    if (!o || typeof o !== 'object' || Array.isArray(o) || o.v !== 1) return d;
+    d.unlocked = idSet(o.unlocked); d.relics = idSet(o.relics); d.seen = idSet(o.seen); d.viewed = idSet(o.viewed);
+    const cl = idSet(o.cleared); for (const s of SCHOOLS) if (cl[s]) d.cleared[s] = true;
+    d.runs = nat(o.runs); d.wins = nat(o.wins); d.bestAct = nat(o.bestAct);
+    d.newUnlocks = idList(o.newUnlocks).filter((id) => isFreshId(d, id));
+    d.done = seedList(o.done);
+    d.last = sanitizeLast(o.last);
+    d.vet = o.vet === true;
+    return d;
+  }
+  function parseRaw(raw) {
+    if (raw == null) return null;
+    try { const o = typeof raw === 'string' ? JSON.parse(raw) : raw; return o && o.v === 1 ? sanitize(o) : null; } catch (e) { return null; }
+  }
+  // Union merge (commutative for everything but `last`, which is only a display hint).
+  function merge(a, b) {
+    a = sanitize(a); b = sanitize(b);
+    const m = blank();
+    for (const k of ['unlocked', 'relics', 'seen', 'viewed', 'cleared']) m[k] = Object.assign({}, a[k], b[k]);
+    m.runs = Math.max(a.runs, b.runs); m.wins = Math.max(a.wins, b.wins); m.bestAct = Math.max(a.bestAct, b.bestAct);
+    m.newUnlocks = idList(a.newUnlocks.concat(b.newUnlocks)).filter((id) => isFreshId(m, id));
+    m.done = seedList(a.done.concat(b.done.filter((s) => a.done.indexOf(s) < 0)));
+    m.last = a.last || b.last;
+    m.vet = a.vet || b.vet;
+    return m;
+  }
+  function sameData(a, b) { return JSON.stringify(sanitize(a)) === JSON.stringify(sanitize(b)); }
+
+  // ---- conditions ----
+  function holds(c, st) {
+    if (!c) return false;
+    if (c.any) return c.any.some((x) => holds(x, st));
+    if (c.bossAct1) return st.bestAct >= 2 || st.wins > 0;
+    if (c.bossAct2) return st.bestAct >= 3 || st.wins > 0;
+    if (c.runs != null) return st.runs >= c.runs;
+    if (c.wins != null) return st.wins >= c.wins;
+    if (c.cleared) return !!st.cleared[c.cleared];
+    if (c.clearedSchools != null) return Object.keys(st.cleared).length >= c.clearedSchools;
+    return false;
+  }
+
+  // ---- local storage (same fallback as G.Save) ----
+  let storage = null, memory = null, state = null, freshLoad = false;
+  function memStore() {
+    if (!memory) {
+      const m = {};
+      memory = {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null),
+        setItem: (k, v) => { m[k] = String(v); },
+        removeItem: (k) => { delete m[k]; },
+      };
+    }
+    return memory;
+  }
+  function store() {
+    if (storage) return storage;
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        localStorage.setItem('__neon_probe', '1');
+        localStorage.removeItem('__neon_probe');
+        return localStorage;
+      }
+    } catch (e) {}
+    return memStore();
+  }
+  function S() {
+    if (!state) {
+      let raw = null;
+      try { raw = store().getItem(Meta.KEY); } catch (e) { raw = null; }
+      freshLoad = raw == null;
+      state = parseRaw(raw) || blank();
+    }
+    return state;
+  }
+  function persistLocal() {
+    const raw = JSON.stringify(state);
+    try { store().setItem(Meta.KEY, raw); } catch (e) { try { memStore().setItem(Meta.KEY, raw); } catch (e2) {} }
+  }
+  function commit() { persistLocal(); pushRemote(); }
+
+  // ---- cloud mirror: one write at a time, latest value wins; each write reads + merges the cloud copy first ----
+  let remote = null, dirty = false, writing = false, flushP = null;
+  function pushRemote() {
+    if (!remote) return;
+    dirty = true;
+    if (!writing) flushP = flush();
+  }
+  async function flush() {
+    if (writing || !remote) return;
+    writing = true;
+    try {
+      while (dirty) {
+        dirty = false;
+        try {
+          const rem = parseRaw(await remote.get());
+          if (rem) { const m = merge(S(), rem); if (!sameData(m, state)) { state = m; persistLocal(); } }
+        } catch (e) { /* offline: write our copy anyway */ }
+        try { await remote.set(JSON.stringify(S())); } catch (e) { /* refused: local copy stays */ }
+      }
+    } finally { writing = false; }
+  }
+
+  function cards() { return (G.Data && G.Data.cards) || {}; }
+  function relics() { return (G.Data && G.Data.relics) || {}; }
+  function schoolOf(id) { const d = cards()[id]; return (d && d.school) || 'neutral'; }
+  // the school a won run cleared with: run.starterSchool; older runs without it: the most common school in the deck
+  function runSchool(run) {
+    if (run.starterSchool && SCHOOLS.indexOf(run.starterSchool) >= 0) return run.starterSchool;
+    const n = {};
+    for (const c of run.deck || []) { const s = schoolOf(c && c.id); if (SCHOOLS.indexOf(s) >= 0) n[s] = (n[s] || 0) + 1; }
+    let best = null;
+    for (const s of SCHOOLS) if (n[s] && (!best || n[s] > n[best])) best = s;
+    return best;
+  }
+  // rules in `ids` order, with the combo batch of `school` moved up to where the first combo batch was
+  function schoolFirst(rules, school) {
+    const out = rules.slice();
+    const i = out.findIndex((r) => r.cond && r.cond.cleared === school), j = out.findIndex((r) => r.cond && r.cond.cleared);
+    if (school && i > j && j >= 0) out.splice(j, 0, out.splice(i, 1)[0]);
+    return out;
+  }
+  function lockedIn(rule, st) {
+    const c = cards(), r = relics();
+    return { cards: rule.cards.filter((id) => c[id] && !st.unlocked[id]), relics: rule.relics.filter((id) => r[id] && !st.relics[id]) };
+  }
+  function grant(st, ids, kind) {
+    for (const id of ids) {
+      if (kind === 'relic') st.relics[id] = true; else st.unlocked[id] = true;
+      if (st.newUnlocks.indexOf(id) < 0 && !st.viewed[id]) st.newUnlocks.push(id);
+    }
+  }
+
+  const Meta = G.Meta = {
+    KEY: 'neon-meta-v1',
+    UNLOCK_RULES, GUARANTEE, LOCKED_START, LOCKED_RELICS,
+    setStorage(s) { storage = s; state = null; },
+    reload() { state = null; return S(); },
+    get data() { return S(); },
+    // true when this device had no meta save at all when it was first read (first load of the meta version)
+    get freshLoad() { S(); return freshLoad; },
+    sanitize, merge, parseRaw, holds,
+    isUnlocked(id) { return !CARD_RULE[id] || !!S().unlocked[id]; },
+    isRelicUnlocked(id) { return !RELIC_RULE[id] || !!S().relics[id]; },
+    isSeen(id) { return !!S().seen[id]; },
+    // the batch that unlocks a card / relic (null when it is free from the start)
+    ruleOf(id) { return CARD_RULE[id] || RELIC_RULE[id] || null; },
+    // ids still locked (only ones that exist in the data), in table order
+    lockedCards() { const c = cards(), u = S().unlocked; return LOCKED_START.filter((id) => c[id] && !u[id]); },
+    lockedRelics() { const r = relics(), u = S().relics; return LOCKED_RELICS.filter((id) => r[id] && !u[id]); },
+    // ids: card id, {id} or arrays of them. Returns the ids that were new.
+    recordSeen(ids) {
+      const st = S(), c = cards(), fresh = [];
+      const list = Array.isArray(ids) ? ids : [ids];
+      for (const x of list) {
+        const id = x && typeof x === 'object' ? x.id : x;
+        if (typeof id !== 'string' || !c[id] || st.seen[id]) continue;
+        st.seen[id] = true; fresh.push(id);
+      }
+      if (fresh.length) commit();
+      return fresh;
+    },
+    // everything the player can see in a run right now: the deck + the cards on offer (reward / shop / starter pick)
+    recordRun(run) {
+      if (!run) return [];
+      const ids = (run.deck || []).map((c) => c && c.id);
+      const p = run.pending;
+      if (p && p.payload) {
+        if (p.kind === 'reward' || p.kind === 'starter') ids.push.apply(ids, p.payload.cardChoices || p.payload.choices || []);
+        if (p.kind === 'shop') for (const it of p.payload.items || []) if (it && it.kind === 'card') ids.push(it.id);
+      }
+      return Meta.recordSeen(ids);
+    },
+    // Settle a finished run (won or lost): counters, then every batch whose condition now holds unlocks; when none
+    // does, GUARANTEE unlocks one card early. Once per run.seed; a repeat call changes nothing and returns the same
+    // result again when it is the last settled run (so the end screen can re-enter).
+    // -> {cards:[id], relics:[id], groups:[{reason, name, cards, relics}]}
+    finishRun(run, result) {
+      const none = { cards: [], relics: [], groups: [] };
+      if (!run || run.seed == null) return none;
+      // dedupe key: run.uid (set at new game, acceptance-m4 S4: seeds alone can repeat); old saves fall back to the seed
+      const st = S(), key = run.uid != null ? String(run.uid) : String(run.seed);
+      if (st.done.indexOf(key) >= 0) return st.last && st.last.seed === key ? JSON.parse(JSON.stringify({ cards: st.last.cards, relics: st.last.relics, groups: st.last.groups })) : none;
+      const won = result === 'won' || run.over === 'won';
+      st.runs += 1;
+      if (won) st.wins += 1;
+      st.bestAct = Math.max(st.bestAct, Math.floor(run.act || 1));
+      if (won) { const s = runSchool(run); if (s) st.cleared[s] = true; }
+      const out = { cards: [], relics: [], groups: [] };
+      for (const rule of UNLOCK_RULES) {
+        if (!holds(rule.cond, st)) continue;
+        const l = lockedIn(rule, st);
+        if (!l.cards.length && !l.relics.length) continue;
+        grant(st, l.cards, 'card'); grant(st, l.relics, 'relic');
+        out.cards.push.apply(out.cards, l.cards); out.relics.push.apply(out.relics, l.relics);
+        out.groups.push({ reason: rule.reason(st), name: rule.name, cards: l.cards, relics: l.relics });
+      }
+      if (!out.groups.length) {
+        let rule = null, left = [];
+        const order = schoolFirst(GUARANTEE.rules.map((rid) => UNLOCK_RULES.find((x) => x.id === rid)).filter(Boolean), runSchool(run));
+        for (const r of order) {
+          const l = lockedIn(r, st).cards;
+          if (l.length) { rule = r; left = l; break; }
+        }
+        if (left.length) {
+          const seedNum = typeof run.seed === 'number' ? run.seed : hashSeed(key);
+          const rng = G.RNG.create(((seedNum >>> 0) ^ 0x6d657461) >>> 0);   // 'meta'
+          // prefer the school this run played
+          const sch = runSchool(run);
+          const mine = left.filter((id) => schoolOf(id) === sch);
+          const ids = rng.shuffle(mine).concat(rng.shuffle(left.filter((id) => schoolOf(id) !== sch))).slice(0, GUARANTEE.n);
+          grant(st, ids, 'card');
+          out.cards.push.apply(out.cards, ids);
+          out.groups.push({ reason: GUARANTEE.reason, name: rule.name, cards: ids, relics: [] });
+        }
+      }
+      st.done.push(key); if (st.done.length > DONE_CAP) st.done = st.done.slice(-DONE_CAP);
+      st.last = { seed: key, cards: out.cards.slice(), relics: out.relics.slice(), groups: JSON.parse(JSON.stringify(out.groups)) };
+      commit();
+      return out;
+    },
+    // Migration: a player who played before meta progress existed gets VETERAN_RULES at once (only on pristine
+    // meta data: no settled run, not migrated yet). Returns the unlocked ids, or [] when nothing happened.
+    migrateVeteran() {
+      const st = S();
+      if (st.vet || st.runs > 0 || st.done.length) return [];
+      st.vet = true;
+      const ids = [];
+      for (const rule of UNLOCK_RULES) {
+        if (VETERAN_RULES.indexOf(rule.id) < 0) continue;
+        const l = lockedIn(rule, st);
+        grant(st, l.cards, 'card'); grant(st, l.relics, 'relic');
+        ids.push.apply(ids, l.cards.concat(l.relics));
+      }
+      commit();
+      return ids;
+    },
+    // playtest-3 S2: the next things to unlock, for the end screen -> [{name, hint, n}] (table order, at most `max`);
+    // `school` (optional) puts that school's combo batch first among the combo batches
+    nextGoals(max, school) {
+      const st = S(), out = [];
+      for (const rule of schoolFirst(UNLOCK_RULES, school)) {
+        const l = lockedIn(rule, st), n = l.cards.length + l.relics.length;
+        if (!n || holds(rule.cond, st)) continue;
+        out.push({ name: rule.name, hint: rule.hint, n });
+        if (out.length >= (max || 2)) break;
+      }
+      return out;
+    },
+    // write the (possibly blank) data once so the next load is no longer "fresh"
+    touch() { S(); persistLocal(); },
+    // fresh unlocks the player has not looked at yet (menu red dot / codex highlight); cards and relics
+    newUnlocks() { const st = S(); return st.newUnlocks.filter((id) => isFreshId(st, id)); },
+    hasNew() { return Meta.newUnlocks().length > 0; },
+    markViewed() {
+      const st = S();
+      if (!st.newUnlocks.length) return;
+      for (const id of st.newUnlocks) st.viewed[id] = true;
+      st.newUnlocks = [];
+      commit();
+    },
+    // codex numbers: collected = unlocked and seen (cards only)
+    stats() {
+      const st = S(), ids = Object.keys(cards());
+      let collected = 0, unlocked = 0;
+      for (const id of ids) { if (Meta.isUnlocked(id)) { unlocked++; if (st.seen[id]) collected++; } }
+      return { collected, unlocked, total: ids.length, runs: st.runs, wins: st.wins, bestAct: st.bestAct, cleared: Object.keys(st.cleared) };
+    },
+    // remote = { get: async () => raw|null, set: async raw => void }. Merges the cloud copy into the local one
+    // (union) and writes the result back. Returns {changed, existed}: the cloud added something locally / a cloud
+    // copy existed at all.
+    async attachRemote(r) {
+      let raw = null, failed = false;
+      try { raw = await r.get(); } catch (e) { raw = null; failed = true; }
+      remote = r;
+      const rem = parseRaw(raw);
+      const before = S();
+      let changed = false;
+      if (rem) { const m = merge(before, rem); changed = !sameData(m, before); state = m; if (changed) persistLocal(); }
+      if (!rem || !sameData(rem, state)) pushRemote();
+      // existed: null = the read failed (unknown), not "the cloud has no meta" (acceptance-m4 S2)
+      return { changed, existed: failed ? null : !!rem };
+    },
+    get remoteAttached() { return !!remote; },
+    // tests: resolves when queued cloud writes are done
+    async idle() { while (flushP) { const p = flushP; await p; if (p === flushP) flushP = null; } },
+  };
+  function hashSeed(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+})();

@@ -1,0 +1,311 @@
+// Entry point: canvas + input init, start screen selection, main loop, landscape prompt, debug hooks.
+(function () {
+  // Params come from both location.search and location.hash ("?debug=1", "#debug", "#demo&seed=3"):
+  // the claude.ai host only passes the hash.
+  function parseParams() {
+    const m = new Map();
+    const add = (str) => {
+      str = String(str || '').replace(/^[?#]/, '');
+      for (const part of str.split(/[&;]/)) {
+        if (!part) continue;
+        const i = part.indexOf('=');
+        try { m.set(decodeURIComponent(i < 0 ? part : part.slice(0, i)), i < 0 ? '1' : decodeURIComponent(part.slice(i + 1))); } catch (e) { /* bad escape */ }
+      }
+    };
+    add(location.search); add(location.hash);
+    return { has: (k) => m.has(k) && m.get(k) !== '0' && m.get(k) !== 'false', get: (k) => (m.has(k) ? m.get(k) : null) };
+  }
+  const params = parseParams();
+  const DEMO = params.has('demo');
+  const DEBUG = params.has('debug');
+  const canvas = document.getElementById('game');
+  G.Canvas.init(canvas);
+  G.Input.init(canvas);
+  G.params = { demo: DEMO, debug: DEBUG, seed: params.get('seed'), battle: params.has('battle'), get: params.get, has: params.has };
+  // reduce-flash setting: ?noflash=1 or settings saved by the menu (localStorage 'neon-settings-v1')
+  try {
+    let rf = params.has('noflash');
+    if (!rf && typeof localStorage !== 'undefined') { const st = JSON.parse(localStorage.getItem('neon-settings-v1') || 'null'); rf = !!(st && st.reduceFlash); }
+    G.FX.reduceFlash = rf;
+  } catch (e) { /* storage blocked */ }
+
+  // ---------- run flow: run state -> screen ----------
+  // route(): run.over -> end; pending kind -> its screen (combat restarts the fight from the saved encounter);
+  // nothing pending on the boss node -> act transition; otherwise the map.
+  const STATS_KEY = 'neon-runstats-v1';
+  function loadStats(run) {
+    try { const s = JSON.parse(localStorage.getItem(STATS_KEY) || 'null'); if (s && run && s.seed === run.seed) return s; } catch (e) { /* ignore */ }
+    return { seed: run ? run.seed : 0, kills: 0, best: 0, fights: 0, elites: 0, bosses: 0, cards: 0 };
+  }
+  function saveStats() { try { localStorage.setItem(STATS_KEY, JSON.stringify(Flow.stats)); } catch (e) { /* ignore */ } }
+  const Flow = G.Flow = {
+    run: null, stats: null, last: null,
+    hasSave() { try { return G.Save.has(); } catch (e) { return false; } },
+    newGame(seed) {
+      if (seed == null) seed = params.get('seed') != null ? (parseInt(params.get('seed'), 10) || 1) : (Date.now() % 1000000);
+      Flow.run = G.Run.newRun(seed);
+      Flow.run.uid = seed + ':' + Date.now(); // unique per run: meta settles each run once (acceptance-m4 S4)
+      // cross-run unlocks (G.Meta): cards / relics still locked never show up this run (the engine filters them)
+      if (G.Meta) { Flow.run.locked = G.Meta.lockedCards(); Flow.run.lockedRelics = G.Meta.lockedRelics(); G.Save.save(Flow.run); }
+      Flow.stats = loadStats(null); Flow.stats.seed = seed; saveStats();
+      Flow.route();
+      return Flow.run;
+    },
+    resume() {
+      const run = G.Save.load();
+      if (!run) { G.Screens.go('menu'); return null; }
+      Flow.run = run; Flow.stats = loadStats(run);
+      Flow.route({ resumed: true });
+      return run;
+    },
+    route(ctx) {
+      const run = Flow.run;
+      ctx = ctx || {};
+      if (!run) return G.Screens.go('menu');
+      // codex: the deck and whatever is on offer (reward / shop / starter pick) count as seen
+      if (G.Meta && !run.over) { try { G.Meta.recordRun(run); } catch (e) { /* never block the flow */ } }
+      if (run.over) return G.Screens.go('end', Object.assign({ result: run.over }, ctx));
+      const p = run.pending;
+      if (!p) {
+        const cur = G.Run.currentNode(run);
+        if (cur && cur.type === 'boss') return G.Screens.go('act', ctx);
+        return G.Screens.go('map', ctx);
+      }
+      switch (p.kind) {
+        case 'starter': return G.Screens.go('starter', ctx);
+        case 'combat': return Flow.startCombat();
+        case 'reward': return G.Screens.go('reward', ctx);
+        case 'shop': return G.Screens.go('shop', ctx);
+        case 'rest': return G.Screens.go('rest', ctx);
+        case 'event': return G.Screens.go('event', ctx);
+        case 'chest': return G.Screens.go('chest', ctx);
+        default: return G.Screens.go('map', ctx);
+      }
+    },
+    enter(nodeId) {
+      const res = G.Run.enterNode(Flow.run, nodeId);
+      Flow.route({ entered: res && res.kind });
+      return res;
+    },
+    startCombat() {
+      const run = Flow.run, p = run.pending;
+      const cs = G.Combat.start(run, p.payload.encounter);
+      cs.nodeType = p.payload.type;
+      return G.Screens.go('battle', { source: G.BattleUI.realSource(cs, { onEnd: Flow.combatEnd }), run, nodeType: p.payload.type });
+    },
+    combatEnd(cs) {
+      const run = Flow.run;
+      if (!run || !run.pending || run.pending.kind !== 'combat') return Flow.route();
+      const st = Flow.stats || (Flow.stats = loadStats(run));
+      const type = run.pending.payload.type;
+      st.kills += (cs.stats && cs.stats.kills) || 0;
+      for (const r of (cs.stats && cs.stats.rounds) || []) st.best = Math.max(st.best, r.K || 0);
+      if (cs.status === 'won') { st.fights++; if (type === 'elite') st.elites++; if (type === 'boss') st.bosses++; }
+      saveStats();
+      const res = G.Run.finishCombat(run, cs);
+      Flow.last = res;
+      if (res.lost) return G.Screens.go('end', { result: 'lost' });
+      return G.Screens.go('reward', { res, fresh: true });
+    },
+    // quick standalone battle (no menu): ?battle=1, used by the hand-layout e2e
+    quickBattle() {
+      const run = G.Run.newRun((parseInt(params.get('seed'), 10) || Date.now()) % 100000);
+      const encs = G.Data.encounters && (G.Data.encounters[1] || G.Data.encounters['1']);
+      const enc = encs && (encs.normal || [])[0];
+      if (!enc) throw new Error('no encounter data');
+      const cs = G.Combat.start(run, enc);
+      G.Screens.go('battle', { source: G.BattleUI.realSource(cs, { restart: Flow.quickBattle }) });
+    },
+  };
+
+  // ---------- meta progress: migrating players from before it existed ----------
+  // First load of the meta version on this device (no 'neon-meta-v1' yet): an old run save or old run stats here
+  // means a veteran -> the first unlock batch at once (G.Meta.migrateVeteran). The cloud gets a second look in
+  // initCloudSave (no cloud meta doc, but a cloud run save). Otherwise: new player.
+  const metaFresh = !!(G.Meta && !DEMO && G.Meta.freshLoad);
+  if (metaFresh) {
+    let old = false;
+    try { old = localStorage.getItem('neon-run-v1') != null || localStorage.getItem(STATS_KEY) != null; } catch (e) { old = false; }
+    if (old) G.Meta.migrateVeteran(); else G.Meta.touch();
+  }
+
+  function startDemo() {
+    G.Screens.go('battle', { source: G.Demo.createSource({ autoplay: true, seed: 7 }) });
+  }
+  function boot() {
+    if (DEMO || !G.Combat) return startDemo();
+    if (G.params.battle || !G.Screens.has('menu')) {
+      try { return Flow.quickBattle(); } catch (e) { console.warn('Real battle unavailable, falling back to demo:', e); return startDemo(); }
+    }
+    G.Screens.go('menu', {});
+  }
+  boot();
+  initCloudSave();
+  initOffline();
+
+  // ---------- home-screen app (GitHub Pages): offline cache via sw.js ----------
+  // Only on http(s), as the top-level page, outside claude.ai: never inside the artifact frame (window.claude /
+  // a parent frame). ?nosw=1 skips it. Outside the artifact the saves are plain localStorage (G.Save / G.Meta).
+  // A new version takes over in the background (sw.js skipWaiting); if that happens while the menu is showing,
+  // the page reloads into it, otherwise the next launch (or the next visit to the menu) picks it up.
+  function initOffline() {
+    const P = G.PWA = { registered: false, updateReady: false, error: null };
+    try {
+      if (DEMO || params.has('nosw') || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+      if (!/^https?:$/.test(location.protocol)) return;
+      let framed = true;
+      try { framed = window.self !== window.top; } catch (e) { framed = true; }
+      if (framed || window.claude || /(^|\.)(claude\.ai|claudeusercontent\.com|anthropic\.com)$/.test(location.hostname)) return;
+      const hadController = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController) return; // first install: this page already runs the current files
+        P.updateReady = true;
+        if (G.Screens.currentName === 'menu' && !document.getElementById('neon-backup')) location.reload();
+      });
+      navigator.serviceWorker.register('sw.js').then((reg) => {
+        P.registered = true; P.reg = reg;
+        // an app resumed from the background never navigates: look for a new version when it comes back
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+      }).catch((e) => { P.error = (e && e.message) || String(e); console.warn('offline cache unavailable:', P.error); });
+    } catch (e) { P.error = e && e.message; }
+  }
+
+  // ---------- cloud save (claude.ai host only) ----------
+  // On a phone the frame's localStorage can be wiped when the app closes, so the save is mirrored
+  // to the viewer's own private db doc. If the cloud copy is newer, it is restored and the menu redrawn.
+  // The meta progression (unlocks / codex, G.Meta) goes to a second private doc data/users/<uid>/meta and is
+  // merged as a union (never "newest wins"), so two devices or tabs never lose each other's unlocks.
+  async function initCloudSave() {
+    if (DEMO || typeof window === 'undefined' || !window.claude || typeof window.claude.use !== 'function') return;
+    const timeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error('cloud save timeout')), ms));
+    const docApi = (ref) => ({
+      get: async () => { const snap = await ref.get(); const d = snap && snap.exists ? snap.data() : null; return d && typeof d.raw === 'string' ? d.raw : null; },
+      set: (raw) => ref.set({ raw }),
+      del: () => ref.delete(),
+    });
+    let db = null, uid = null, cloudSaveExisted = false, owner = false;
+    try {
+      const setup = (async () => {
+        const db = await window.claude.use('db');
+        const user = await window.claude.use('user');
+        if (!db || !user) throw new Error('db not available');
+        const uid = await user.id();
+        if (!uid) throw new Error('no user id');
+        // acceptance-m4 S1: the artifact's owner is the player who cleared twice before meta progress existed
+        let owner = false;
+        try { owner = typeof user.isOwner === 'function' && (await user.isOwner()) === true; } catch (e) { owner = false; }
+        return { db, uid, owner };
+      })();
+      ({ db, uid, owner } = await Promise.race([setup, timeout(10000)]));
+    } catch (e) {
+      console.warn('cloud save unavailable:', e && e.message);
+      return;
+    }
+    const saveP = (async () => {
+        try {
+          const api = docApi(db.doc('data/users/' + uid + '/save')), get0 = api.get;
+          let first = true;
+          api.get = async () => { const raw = await get0(); if (first) { first = false; cloudSaveExisted = raw != null; } return raw; };
+          const restored = await Promise.race([G.Save.attachRemote(api), timeout(10000)]);
+          if (restored && G.Screens.currentName === 'menu') G.Screens.go('menu', {});
+        } catch (e) { console.warn('cloud save unavailable:', e && e.message); }
+    })();
+    const metaP = (async () => {
+      if (!G.Meta) return;
+      try {
+        const res = await Promise.race([G.Meta.attachRemote(docApi(db.doc('data/users/' + uid + '/meta'))), timeout(10000)]);
+        // veteran check, cloud side: this device starts fresh, the cloud surely has no meta (a failed read is
+        // existed:null, acceptance-m4 S2), and the cloud holds an old run save or the viewer owns the artifact (S1:
+        // the owner played before meta progress existed; his run save is deleted whenever a run ends)
+        await saveP;
+        if (metaFresh && res && res.existed === false && (cloudSaveExisted || owner)) G.Meta.migrateVeteran();
+        // acceptance-m4 S3: a run started before the cloud meta merged in may lock cards that are unlocked by now.
+        // Re-derive (can only shrink the locked lists) and save.
+        const r = Flow.run;
+        if (r && !r.over && Array.isArray(r.locked)) {
+          const lc = new Set(G.Meta.lockedCards()), lr = new Set(G.Meta.lockedRelics());
+          const nl = r.locked.filter((id) => lc.has(id)), nr = (r.lockedRelics || []).filter((id) => lr.has(id));
+          if (nl.length !== r.locked.length || nr.length !== (r.lockedRelics || []).length) { r.locked = nl; r.lockedRelics = nr; G.Save.save(r); }
+        }
+      } catch (e) { console.warn('cloud meta unavailable:', e && e.message); }
+    })();
+    await Promise.all([saveP, metaP]);
+  }
+
+  if (DEBUG) {
+    window.__debug = {
+      get cs() { return G.Screens.currentName === 'battle' ? G.BattleUI.state.cs : null; },
+      get run() { return Flow.run || (G.BattleUI.state.cs && G.BattleUI.state.cs.run) || null; },
+      get screen() { return G.Screens.currentName; },
+      flow: Flow,
+      go: (name, ctx) => G.Screens.go(name, ctx),
+      newRun: (seed) => Flow.newGame(seed),
+      buttons: () => (G.UI ? G.UI.cssButtons() : []),
+      fps: 0,
+      winCombat() {
+        const cs = G.Screens.currentName === 'battle' ? G.BattleUI.state.cs : null;
+        if (!cs || cs.status !== 'playing') return false;
+        if (G.Combat && G.Combat.debugWin) { G.Combat.debugWin(cs); G.BattleUI.state.fastEnd = true; return true; }
+        return false;
+      },
+    };
+  }
+
+  // ---------- main loop ----------
+  const g = G.Canvas.ctx;
+  let last = performance.now();
+  let fpsAcc = 0, fpsN = 0, slow = 0, workAcc = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    let dt = (now - last) / 1000; last = now;
+    if (!(dt > 0)) dt = 0.016;
+    fpsAcc += dt; fpsN++;
+    if (fpsAcc >= 1) {
+      const fps = fpsN / fpsAcc, work = workAcc / fpsN;
+      if (window.__debug) { window.__debug.fps = Math.round(fps); window.__debug.frameMs = +work.toFixed(2); }
+      // adaptive particle quality: driven by our own per-frame JS cost (rAF rate alone is unreliable:
+      // background tabs / 30Hz power-save modes would wrongly drop quality)
+      if (work > 12) { slow++; if (slow >= 2) G.Particles.quality = Math.max(0.35, G.Particles.quality - 0.15); }
+      else { slow = 0; if (work < 8) G.Particles.quality = Math.min(1, G.Particles.quality + 0.05); }
+      fpsAcc = 0; fpsN = 0; workAcc = 0;
+    }
+    const t0 = performance.now();
+    dt = Math.min(dt, 0.1); // slow devices: keep game time close to real time (animations are time-based)
+    const blocked = G.Canvas.landscapeBlocked();
+    if (!blocked) {
+      try { G.Screens.call('update', dt); } catch (e) { console.error(e); }
+    }
+    G.Canvas.drawBackground(g);
+    if (blocked) {
+      G.Canvas.setScreen(g);
+      drawRotatePrompt(g, { W: G.Canvas.cssW, H: G.Canvas.cssH }, now / 1000);
+    } else {
+      G.Canvas.setLogical(g);
+      const L = G.Canvas.L;
+      g.save();
+      g.beginPath(); g.rect(0, 0, L.W, L.H); g.clip();
+      try { G.Screens.call('draw', g); } catch (e) { console.error(e); }
+      try { G.Audio.drawButton(g, L); } catch (e) { console.error(e); }
+      g.restore();
+    }
+    if (DEBUG && window.__debug) {
+      G.Canvas.setScreen(g);
+      g.font = '10px monospace'; g.fillStyle = 'rgba(100,255,100,0.7)'; g.textAlign = 'left'; g.textBaseline = 'bottom';
+      g.fillText(window.__debug.fps + 'fps ' + (window.__debug.frameMs || 0) + 'ms p:' + G.Particles.count + ' q:' + G.FX.pending + ' a:' + G.Audio.state, 4, G.Canvas.cssH - 2);
+    }
+    workAcc += performance.now() - t0;
+  }
+  function drawRotatePrompt(g, L, t) {
+    g.fillStyle = '#05050f'; g.fillRect(0, 0, L.W, L.H);
+    const cx = L.W / 2, cy = L.H / 2 - 50;
+    g.save(); g.translate(cx, cy); g.rotate(Math.sin(t * 2) * 0.5 - 0.5);
+    g.strokeStyle = '#44eeff'; g.lineWidth = 4; g.shadowColor = '#44eeff'; g.shadowBlur = 16;
+    g.beginPath(); g.roundRect ? g.roundRect(-40, -70, 80, 140, 12) : g.rect(-40, -70, 80, 140); g.stroke();
+    g.beginPath(); g.arc(0, 56, 5, 0, Math.PI * 2); g.stroke();
+    g.restore();
+    g.font = G.font(30, '900'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#ffffff'; g.fillText('请竖着拿', cx, cy + 130);
+    g.font = G.font(14, '600'); g.fillStyle = 'rgba(200,210,255,0.7)'; g.fillText('本游戏为竖屏设计', cx, cy + 168);
+  }
+  requestAnimationFrame(frame);
+})();

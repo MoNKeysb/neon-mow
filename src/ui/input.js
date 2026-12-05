@@ -1,0 +1,104 @@
+// Unified pointer input (touch + mouse). Converts to logical coordinates and dispatches to the current screen:
+//   onDown/onMove/onUp (raw), then exactly one of: onLongPress (held 400ms without moving),
+//   onSwipe(dx,dy,x0,y0,x1,y1) (moved > 12px), onTap(x,y).
+(function () {
+  const LONG_MS = 400, MOVE_TOL = 12;
+  let active = null; // {id, x0, y0, x, y, t0, timer, long, moved}
+  const I = {
+    enabled: true,
+    lastInputAt: -1e9,
+    init(canvas) {
+      canvas.addEventListener('pointerdown', down, { passive: false });
+      window.addEventListener('pointermove', move, { passive: false });
+      window.addEventListener('pointerup', up, { passive: false });
+      window.addEventListener('pointercancel', cancel);
+      canvas.addEventListener('contextmenu', e => e.preventDefault());
+      // stop iOS double-tap zoom / scroll bounce
+      canvas.addEventListener('touchstart', e => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+      document.addEventListener('gesturestart', e => e.preventDefault());
+      window.addEventListener('keydown', key);
+      // audio unlock must happen inside a user-activation event. Which events count differs per browser
+      // (iOS: touchend/click; Chrome touch: pointerup; desktop: pointerdown/mousedown/keydown) -> listen to all of them.
+      const unlock = () => { try { G.Audio.unlock(); } catch (e) { /* ignore */ } };
+      for (const ev of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'click', 'keydown']) {
+        window.addEventListener(ev, unlock, { capture: true, passive: true });
+      }
+      // mouse hover (desktop only) -> optional range preview; never required
+      canvas.addEventListener('pointermove', (e) => {
+        if (active || e.pointerType !== 'mouse' || blocked()) return;
+        const p = toL(e);
+        G.Screens.call('onHover', p.x, p.y);
+      });
+      canvas.addEventListener('pointerleave', () => G.Screens.call('onHover', -1e4, -1e4));
+      // mouse wheel / trackpad: scrollable screens (map, deck viewer)
+      canvas.addEventListener('wheel', (e) => {
+        if (blocked()) return;
+        const p = toL(e);
+        const scale = G.Canvas.L ? G.Canvas.L.scale : 1;
+        const dy = (e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) / scale;
+        if (G.Screens.call('onWheel', dy, p.x, p.y) !== false) e.preventDefault();
+      }, { passive: false });
+    },
+  };
+  function toL(e) {
+    const r = G.Canvas.el.getBoundingClientRect();
+    return G.Layout.toLogical(G.Canvas.L, e.clientX - r.left, e.clientY - r.top);
+  }
+  function blocked() { return !I.enabled || G.Canvas.landscapeBlocked(); }
+  function down(e) {
+    if (blocked()) return;
+    if (active) return; // single-pointer only
+    e.preventDefault();
+    const p = toL(e);
+    // pause / settings button sits above every screen (G.Pause; volume, mute, give up)
+    if (G.Audio.hitButton && G.Audio.hitButton(p.x, p.y) && !(G.Pause && G.Pause.open)) {
+      G.Audio.unlock();
+      if (G.Pause) G.Pause.toggle(); else G.Audio.toggleMute();
+      active = { id: e.pointerId, swallow: true, x0: p.x, y0: p.y, x: p.x, y: p.y };
+      return;
+    }
+    I.lastInputAt = performance.now();
+    active = { id: e.pointerId, x0: p.x, y0: p.y, x: p.x, y: p.y, t0: performance.now(), long: false, moved: false };
+    const a = active;
+    a.timer = setTimeout(() => {
+      if (active !== a || a.moved) return;
+      a.long = true;
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (err) { /* ignore */ } }
+      G.Screens.call('onLongPress', a.x, a.y);
+    }, LONG_MS);
+    G.Screens.call('onDown', p.x, p.y);
+  }
+  function move(e) {
+    if (!active || e.pointerId !== active.id || active.swallow) return;
+    e.preventDefault();
+    const p = toL(e);
+    active.x = p.x; active.y = p.y;
+    if (!active.moved && Math.hypot(p.x - active.x0, p.y - active.y0) > MOVE_TOL) { active.moved = true; clearTimeout(active.timer); }
+    G.Screens.call('onMove', p.x, p.y);
+  }
+  function up(e) {
+    if (!active || e.pointerId !== active.id) return;
+    e.preventDefault();
+    const a = active; active = null;
+    if (a.swallow) return;
+    clearTimeout(a.timer);
+    const p = toL(e);
+    I.lastInputAt = performance.now();
+    G.Screens.call('onUp', p.x, p.y);
+    if (a.long) return;
+    if (a.moved) G.Screens.call('onSwipe', p.x - a.x0, p.y - a.y0, a.x0, a.y0, p.x, p.y);
+    else G.Screens.call('onTap', p.x, p.y);
+  }
+  function cancel(e) {
+    if (!active || e.pointerId !== active.id) return;
+    const sw = active.swallow;
+    clearTimeout(active.timer); active = null;
+    if (sw) return;
+    G.Screens.call('onUp', -1e4, -1e4);
+  }
+  function key(e) {
+    if (e.key === 'm' || e.key === 'M') { G.Audio.toggleMute(); return; }
+    G.Screens.call('onKey', e.key);
+  }
+  G.Input = I;
+})();

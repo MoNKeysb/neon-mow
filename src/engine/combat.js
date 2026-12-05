@@ -1,0 +1,975 @@
+// Combat engine. Mutates cs and pushes events (docs/architecture.md section 6 / 7). No DOM, no Math.random.
+(function () {
+  // Per-action safety caps (one card play, one end-turn, one enemy phase, one player-turn start). Events are the main cap.
+  const LIMITS = { kills: 2000, hits: 4000, events: 5000, units: 6, cardsPerTurn: 80 }; // units: 8 -> 6 (balance-2) // cardsPerTurn: decisions.md Q7
+  // Clear-ratio stat (design.md 4.2.1, decisions.md): only rounds that start with B >= clearMinB enemies count.
+  const STATS = { clearMinB: 10 };
+  const STATUS_KEYS = ['burn', 'freeze', 'shock', 'weak'];
+
+  // ---------- small helpers ----------
+  // Events are never dropped (the renderer's model must stay in sync). Reaching the per-action cap marks the budget
+  // exhausted instead, which stops further damage / statuses / hooks / spawns for the rest of the action.
+  function emit(cs, type, data) {
+    const b = cs._budget;
+    if (b && ++b.events >= LIMITS.events) b.exhausted = true;
+    cs.events.push(type, data);
+  }
+  function resetBudget(cs) { cs._budget = { events: 0, hits: 0, kills: 0, exhausted: false }; }
+  function exhausted(cs) { return cs._budget.exhausted; }
+  function nextUid(cs) { cs._uid += 1; return cs._uid; }
+  function makeCard(cs, id, upgraded) { return { uid: nextUid(cs), id, upgraded: !!upgraded }; }
+  function enemies(cs) { return G.Board.enemies(cs.board); }
+  function fireHook(cs, name, ...args) {
+    G.Hooks.fire(cs, name, ...args);
+    resolveKills(cs);
+  }
+  // Run a trait timing on every enemy, bottom row first then left to right; skips enemies that died meanwhile.
+  function traitPass(cs, timing) {
+    for (const e of enemies(cs)) {
+      if (!e.alive) continue;
+      G.Traits.call(cs, e, timing);
+      resolveKills(cs);
+      if (cs.status !== 'playing') return;
+    }
+  }
+  function info(ctx) {
+    ctx = ctx || {};
+    const out = { source: ctx.source || 'card' };
+    if (ctx.card && ctx.card.id) out.cardId = ctx.card.id;
+    if (ctx.unit) out.unitUid = ctx.unit.uid;
+    if (ctx.owner) out.owner = ctx.owner;
+    if (ctx.chain) out.chain = true;     // balance-2: the hit comes from a chain op ("闪电")
+    if (ctx.shatter) out.shatter = true; // balance-2: the hit comes from the base shatter rule
+    return out;
+  }
+
+  // ---------- enemies ----------
+  function spawn(cs, defId, col, row) {
+    if (!G.Board.inBounds(col, row) || G.Board.get(cs.board, col, row)) return null;
+    if (cs._budget && cs._budget.exhausted) return null;
+    if (cs._fieldCleared) return null; // boss died: nothing may enter the board any more (e.g. splits still queued)
+    const def = G.Data.enemies[defId];
+    if (!def) throw new Error('unknown enemy: ' + defId);
+    const sc = cs.scale || { hp: 1, atk: 1 };
+    const hp = Math.max(1, Math.round(def.hp * (sc.hp || 1)));
+    const e = {
+      uid: nextUid(cs), def: def.id, name: def.name, tier: def.tier || 'normal',
+      hp, maxHp: hp, atk: Math.round((def.atk || 0) * (sc.atk || 1)),
+      col, row,
+      status: { burn: 0, freeze: 0, shock: 0, weak: 0 },
+      shield: scaled(cs, def.shield || 0, 'hp'), ranged: !!def.ranged, speed: def.speed != null ? def.speed : 1,
+      traits: (def.traits || []).slice(), alive: true,
+    };
+    if (def.shockCap != null) e.shockCap = def.shockCap; // qa 平衡请求 1: shock never goes above this (bosses)
+    G.Board.set(cs.board, col, row, e);
+    if (cs.phase === 'player' && cs._round) cs._round.added++;
+    emit(cs, 'spawn', {
+      uid: e.uid, def: def.id, col, row, hp: e.hp, maxHp: e.maxHp, atk: e.atk, shield: e.shield,
+      name: def.name, tier: e.tier, shape: def.shape, color: def.color, size: def.size || 1, ranged: e.ranged,
+    });
+    G.Traits.call(cs, e, 'onSpawn');
+    if (cs._entering) giveEntryShield(cs, e);
+    return e;
+  }
+
+  // Entry shield (qa 平衡请求 2): enemies that join the board mid-combat from a wave deploy or the queue refill (not the
+  // opening board, not trait spawns) get round(maxHp x G.Balance.entryShield.act[act]) extra shield for one round:
+  // it expires at the end of the enemy turn that closes the round they entered in (entered in the player phase of turn
+  // T -> end of enemy turn T; entered in the enemy phase of turn T -> end of enemy turn T+1). Damage eats it first.
+  function entryShieldShare(cs) {
+    const t = G.Balance && G.Balance.entryShield;
+    const act = (cs.run && cs.run.act) || 1;
+    const v = t && t.act ? t.act[act] : 0;
+    return v > 0 ? v : 0;
+  }
+  function giveEntryShield(cs, e) {
+    const n = Math.round(e.maxHp * entryShieldShare(cs));
+    if (!(n > 0) || !e.alive) return;
+    e.shield = (e.shield || 0) + n;
+    e.entryShield = n;
+    e.entryUntil = cs.phase === 'player' ? cs.turn : cs.turn + 1;
+    emit(cs, 'enemyShield', { uid: e.uid, shield: e.shield, added: n, entry: true });
+  }
+  function expireEntryShields(cs) {
+    for (const e of enemies(cs)) {
+      if (!(e.entryUntil <= cs.turn)) continue;
+      const left = Math.min(e.entryShield || 0, e.shield || 0);
+      e.entryShield = 0;
+      e.entryUntil = undefined;
+      if (left > 0) {
+        e.shield -= left;
+        emit(cs, 'enemyShield', { uid: e.uid, shield: e.shield, removed: left, expired: true });
+      }
+    }
+  }
+  // Run fn with spawns counted as "entering mid-combat" (only once the first player turn has begun).
+  function entering(cs, fn) {
+    const was = cs._entering;
+    cs._entering = cs.turn >= 1;
+    try { return fn(); } finally { cs._entering = was; }
+  }
+
+  // Encounter scaling for enemy parameters: kind 'hp' (hp, shield, explodeDamage, heal, auraShield...) or 'atk'
+  // (atk, selfDestruct...). Math.round, like hp/atk.
+  function scaled(cs, v, kind) {
+    const sc = cs.scale || {};
+    return Math.round(v * (sc[kind] || 1));
+  }
+
+  // Cell for an enemy with def.spawnAt (stationary bosses): that cell, else the nearest free cell in the same row,
+  // else any free cell of row 0. null when nothing is free.
+  function spawnAtCell(cs, def) {
+    const at = def.spawnAt;
+    if (!G.Board.get(cs.board, at.col, at.row)) return { col: at.col, row: at.row };
+    const cols = [];
+    for (let c = 0; c < G.COLS; c++) cols.push(c);
+    cols.sort((a, b) => Math.abs(a - at.col) - Math.abs(b - at.col) || a - b);
+    for (const c of cols) if (!G.Board.get(cs.board, c, at.row)) return { col: c, row: at.row };
+    const free = G.Board.emptyCols(cs.board, 0);
+    return free.length ? { col: free[0], row: 0 } : null;
+  }
+
+  function moveEnemy(cs, e, col, row) {
+    G.Board.set(cs.board, e.col, e.row, null);
+    e.col = col; e.row = row;
+    G.Board.set(cs.board, col, row, e);
+  }
+
+  // dealDamage (decisions.md G11): base -> + shock -> modifyDamage hooks (floor, >= 0) -> trait modifyIncoming (armor)
+  //  -> shield -> hp -> (dead) kill + queued onDeath/onKill, or (alive) trait onHit + onDamage hooks. Returns damage dealt.
+  function dealDamage(cs, e, amount, ctx) {
+    if (!e || !e.alive || !(amount > 0)) return 0;
+    const b = cs._budget;
+    if (b.exhausted || b.hits >= LIMITS.hits) { b.exhausted = true; return 0; }
+    b.hits++;
+    const inf = info(ctx);
+    let dmg = Math.floor(amount);
+    let crit = !!(ctx && ctx.crit);
+    if (dmg > 0 && e.status.shock > 0) { dmg += e.status.shock; crit = true; }
+    dmg = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyDamage', dmg, e, inf)));
+    dmg = Math.max(0, Math.floor(G.Traits.reduce(cs, e, 'modifyIncoming', dmg, inf)));
+    let absorbed = 0;
+    if (e.shield > 0) {
+      absorbed = Math.min(e.shield, dmg);
+      e.shield -= absorbed;
+      if (e.entryShield > 0) e.entryShield = Math.max(0, e.entryShield - absorbed); // entry shield goes first
+    }
+    e.hp -= dmg - absorbed;
+    cs.stats.damage += dmg - absorbed;
+    emit(cs, 'hit', {
+      uid: e.uid, col: e.col, row: e.row, amount: dmg, hpAfter: Math.max(0, e.hp), crit,
+      source: inf.source, shielded: absorbed, shield: e.shield,
+    });
+    if (e.hp <= 0) { killEnemy(cs, e, inf); return dmg; }
+    if (dmg > 0) {
+      G.Traits.call(cs, e, 'onHit', dmg, inf);
+      if (e.alive) G.Hooks.fire(cs, 'onDamage', e, dmg, inf);
+    }
+    return dmg;
+  }
+
+  // Removes the enemy right away (kill event now); traits' onDeath and onKill hooks run from the work queue.
+  // enemy.status keeps its values at the moment of death. cs.combo counts up in the queue (decisions.md S1).
+  function killEnemy(cs, e, inf) {
+    if (!e.alive) return;
+    e.alive = false;
+    e.hp = 0;
+    G.Board.set(cs.board, e.col, e.row, null);
+    if (cs.lock && cs.lock.uid === e.uid) cs.lock = null;
+    cs.stats.kills++;
+    cs.stats.killsAll++;
+    if (cs._round && cs._round.uids.has(e.uid)) { cs._round.kills++; updateClear(cs); }
+    emit(cs, 'kill', { uid: e.uid, col: e.col, row: e.row, def: e.def, source: inf.source });
+    e._killInfo = inf;
+    cs._killQueue.push(e);
+  }
+
+  // Silent removal (self-destruct, crushed, boss clear): kill{silent:true}; no stats, no onKill, no death traits.
+  function removeEnemy(cs, e) {
+    if (!e || !e.alive) return;
+    e.alive = false;
+    G.Board.set(cs.board, e.col, e.row, null);
+    if (cs.lock && cs.lock.uid === e.uid) cs.lock = null;
+    emit(cs, 'kill', { uid: e.uid, col: e.col, row: e.row, def: e.def, source: 'silent', silent: true });
+  }
+
+  // Kill work queue (no recursion). Hooks that kill more enemies just append to the queue.
+  // The hook nesting depth is reset while the queue runs, so where the first kill happened doesn't matter.
+  function resolveKills(cs) {
+    if (cs._resolving) return;
+    cs._resolving = true;
+    const savedDepth = cs._hookDepth;
+    cs._hookDepth = 0;
+    try {
+      while (cs._killQueue.length) {
+        const e = cs._killQueue.shift();
+        const b = cs._budget;
+        if (b.exhausted || b.kills >= LIMITS.kills) { b.exhausted = true; cs._killQueue.length = 0; break; }
+        b.kills++;
+        const inf = e._killInfo || { source: 'card' };
+        // combo goes up one kill at a time, right before that kill's onDeath / onKill: the k-th onKill reads combo = k.
+        cs.combo++;
+        emit(cs, 'combo', { count: cs.combo });
+        // balance-2 base rule "碎裂": an enemy that dies frozen shatters. The event goes out first, then the death
+        // traits / onKill hooks (which may freeze the neighbours), then the shatter damage itself.
+        const shat = e.status.freeze > 0 ? shatterStart(cs, e) : null;
+        G.Traits.call(cs, e, 'onDeath', inf);
+        G.Hooks.fire(cs, 'onKill', e, inf);
+        if (shat && cs.status === 'playing') shatterHit(cs, e, shat);
+        // N19: "after any enemy died" trait timing, for every enemy still on the board (bottom row first)
+        if (cs.status === 'playing') {
+          for (const o of enemies(cs)) if (o.alive) G.Traits.call(cs, o, 'onAnyDeath', e, inf);
+        }
+        if (cs.status !== 'playing') { cs._killQueue.length = 0; break; }
+      }
+    } finally {
+      cs._resolving = false;
+      cs._hookDepth = savedDepth;
+    }
+  }
+
+  // Shatter (balance-2, decisions M2): amount = max(min, round(maxHp x G.Balance.shatter.pct)), then the modifyShatter
+  // hooks (relics / powers). Hits the 8 cells around the death cell as source 'explode' with info.shatter = true (goes
+  // through shock / modifyDamage / armor / shield like any damage). Frozen neighbours that die shatter in turn.
+  function shatterStart(cs, e) {
+    const t = (G.Balance && G.Balance.shatter) || { pct: 0.5, min: 2 };
+    if (!(t.pct > 0) || exhausted(cs)) return null;
+    let amount = Math.max(t.min || 0, Math.round(e.maxHp * t.pct));
+    amount = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyShatter', amount, e)));
+    const cells = G.Targeting.cells(cs, 'splash', { col: e.col, row: e.row }).filter((c) => c.col !== e.col || c.row !== e.row);
+    emit(cs, 'shatter', { uid: e.uid, col: e.col, row: e.row, cells, amount });
+    return { amount, cells };
+  }
+  function shatterHit(cs, e, shat) {
+    if (!(shat.amount > 0)) return;
+    const hit = [];
+    for (const c of shat.cells) { const o = G.Board.get(cs.board, c.col, c.row); if (o) hit.push(o); }
+    for (const o of hit) {
+      if (exhausted(cs)) break;
+      dealDamage(cs, o, shat.amount, { source: 'explode', shatter: true });
+    }
+  }
+
+  // Apply a status from an effect: budget -> trait modifyStatus (<= 0 cancels silently) -> addStatus -> onStatusApplied.
+  function applyStatus(cs, e, status, stacks, ctx) {
+    if (!e || !e.alive || !(stacks > 0)) return;
+    const b = cs._budget;
+    if (b.exhausted || b.hits >= LIMITS.hits) { b.exhausted = true; return; }
+    b.hits++;
+    // balance-3 "解冻免疫": an enemy whose freeze just ran out can't be frozen again until its next enemy turn is over
+    if (status === 'freeze' && thawGuarded(e)) {
+      const ch = chillOn();
+      emit(cs, 'freezeImmune', ch ? { uid: e.uid, col: e.col, row: e.row, chill: true } : { uid: e.uid, col: e.col, row: e.row });
+      if (ch && !G.Balance._noGuardChill) chill(cs, e, 'guard');
+      return;
+    }
+    stacks = G.Traits.reduce(cs, e, 'modifyStatus', stacks, status);
+    if (!(stacks > 0)) {
+      if (status === 'freeze' && chillOn() && !G.Balance._noResistChill) chill(cs, e, 'resist'); // balance-4: freeze resist ate the whole freeze
+      return;
+    }
+    addStatus(cs, e, status, stacks);
+  }
+
+  // balance-4 rule "冻不住就冻僵" (G.Balance.frostChill): a freeze that can't land (thaw guard, or modifyStatus such as
+  // freezeResist takes it to <= 0) gives 1 weak instead, but only up to G.Balance.frostChillCap weak (weak from other
+  // sources is left alone). The weak is added silently: no onStatusApplied (a chill is not a freeze, so glacial_mail /
+  // superconductor / steam_burst stay quiet, and no future "on weak" hook fires on every failed freeze).
+  // Events: chill{uid, col, row, reason:'guard'|'resist', added, stacks} (always), then status{weak} when added > 0.
+  function chillOn() { return !!(G.Balance && G.Balance.frostChill); }
+  function chill(cs, e, reason) {
+    const cap = G.Balance.frostChillCap != null ? G.Balance.frostChillCap : 1;
+    const rest = G.Balance.frostChillRest || 0;
+    const resting = e.chillRest != null && cs.turn <= e.chillRest;
+    const added = resting ? 0 : Math.min(1, Math.max(0, cap - (e.status.weak || 0)));
+    emit(cs, 'chill', Object.assign({ uid: e.uid, col: e.col, row: e.row, reason, added, stacks: (e.status.weak || 0) + added }, resting ? { rest: true } : {}));
+    if (added > 0) {
+      addStatus(cs, e, 'weak', added, { silent: true });
+      if (rest > 0) e.chillRest = cs.turn + rest;
+    }
+  }
+
+  // balance-3 rule "解冻免疫" (balance-2 section 7 item 1, option a): when an enemy's freeze runs out on its own (the
+  // enemy-turn decay takes it from 1 to 0), it is immune to freeze until the end of the NEXT enemy turn, so it acts at
+  // least once before it can be frozen again. Topping up a freeze that is still running is not affected; neither is a
+  // card that removes the freeze (winter_grip / thaw_burst). e.thawGuard = the turn whose enemy turn ends the immunity.
+  // Events: thawGuard{uid, on:true, until} when it starts, thawGuard{uid, on:false} when it ends (removed from the board
+  // = gone too), freezeImmune{uid, col, row} for every freeze that it blocks.
+  function thawGuarded(e) { return e.thawGuard != null && !!(G.Balance && G.Balance.thawGuard); }
+  function updateThawGuards(cs) {
+    for (const e of enemies(cs)) {
+      if (e.thawGuard != null && e.thawGuard <= cs.turn) {
+        e.thawGuard = undefined;
+        emit(cs, 'thawGuard', { uid: e.uid, on: false });
+      }
+    }
+  }
+
+  // Low-level status change (n may be negative). Always emits `status`; {silent:true} skips onStatusApplied.
+  function addStatus(cs, e, status, n, opts) {
+    if (!e || !e.alive || !n) return;
+    if (n > 0 && status === 'shock' && e.shockCap != null) {
+      n = Math.min(n, e.shockCap - (e.status.shock || 0)); // shockCap: only the stacks that fit land (and count)
+      if (n <= 0) return;
+    }
+    e.status[status] = Math.max(0, (e.status[status] || 0) + n);
+    emit(cs, 'status', { uid: e.uid, status, stacks: e.status[status], added: n });
+    if (!(opts && opts.silent) && n > 0) G.Hooks.fire(cs, 'onStatusApplied', e, status, n);
+  }
+
+  // Enemy-side helpers for traits (heal / shield / boss intent); each emits its §7 event.
+  function healEnemy(cs, e, n) {
+    if (!e || !e.alive || !(n > 0)) return 0;
+    const before = e.hp;
+    e.hp = Math.min(e.maxHp, e.hp + Math.floor(n));
+    if (e.hp === before) return 0; // nothing healed: no event
+    emit(cs, 'enemyHeal', { uid: e.uid, amount: e.hp - before, hpAfter: e.hp });
+    return e.hp - before;
+  }
+  function shieldEnemy(cs, e, n) {
+    if (!e || !e.alive || !(n > 0)) return 0;
+    e.shield = (e.shield || 0) + Math.floor(n);
+    emit(cs, 'enemyShield', { uid: e.uid, shield: e.shield, added: Math.floor(n) });
+    return Math.floor(n);
+  }
+  function intent(cs, e, step, action, extra) {
+    emit(cs, 'intent', Object.assign({ uid: e.uid, step, action }, extra || {}));
+  }
+
+  function setStatus(cs, e, status, value) {
+    const added = value - (e.status[status] || 0);
+    e.status[status] = value;
+    emit(cs, 'status', { uid: e.uid, status, stacks: value, added });
+  }
+
+  // ---------- player ----------
+  function damagePlayer(cs, amount, src) {
+    const blocked = Math.min(cs.block, amount);
+    cs.block -= blocked;
+    const dmg = amount - blocked;
+    cs.hp -= dmg;
+    emit(cs, 'playerHit', { amount: dmg, blocked, hpAfter: Math.max(0, cs.hp), uid: src ? src.uid : null });
+    checkLost(cs);
+  }
+
+  // An enemy attacks the player for `amount` (enemyAttack + playerHit). Used by the normal attack step and by traits.
+  function attackPlayer(cs, e, amount) {
+    if (!cs.lastAttackers) cs.lastAttackers = [];
+    if (cs.lastAttackers.indexOf(e.uid) < 0) cs.lastAttackers.push(e.uid); // balance-4: rime_armor reads it next turn
+    emit(cs, 'enemyAttack', { uid: e.uid, amount });
+    damagePlayer(cs, amount, e);
+  }
+
+  function endRound(cs) {
+    const r = cs._round;
+    if (!r) return;
+    cs.stats.rounds.push({ turn: r.turn, B: r.startCount, K: r.kills });
+    cs._round = null;
+  }
+
+  function checkLost(cs) {
+    if (cs.hp <= 0 && cs.status === 'playing') {
+      cs.status = 'lost';
+      cs._killQueue.length = 0;
+      endRound(cs);
+      emit(cs, 'lost', {});
+    }
+  }
+
+  function drawCards(cs, n) {
+    let drawn = 0;
+    const uids = [];
+    let burnLeft = cs.draw.length + cs.discard.length; // a full hand burns each card at most once per draw call
+    for (let i = 0; i < n; i++) {
+      if (cs.hand.length >= G.HAND_LIMIT && burnLeft-- <= 0) break;
+      if (!cs.draw.length) {
+        if (!cs.discard.length) break;
+        cs.draw = cs.rng.shuffle(cs.discard);
+        cs.discard = [];
+        emit(cs, 'shuffle', { n: cs.draw.length });
+      }
+      const c = cs.draw.shift();
+      if (cs.hand.length >= G.HAND_LIMIT) {
+        // playtest-1 P1: a full hand sends the drawn card to the discard pile (handFull{card} for the renderer)
+        cs.discard.push(c);
+        emit(cs, 'handFull', { card: c.id, uid: c.uid });
+        continue;
+      }
+      cs.hand.push(c);
+      uids.push(c.uid);
+      drawn++;
+    }
+    emit(cs, 'draw', { n: drawn, uids });
+    return drawn;
+  }
+
+  // ---------- waves ----------
+  // Place `list` into the empty cells of the top `rows` rows, row 0 first, left to right, in list order.
+  // Enemies with def.spawnAt go to their own cell first and don't use a slot. Returns the ids that didn't fit.
+  function deploy(cs, list, rows, from) {
+    from = Math.max(0, Math.min(G.ROWS - 1, from || 0));
+    const rest = [];
+    const seq = [];
+    for (const id of list) {
+      const def = G.Data.enemies[id];
+      if (!def) throw new Error('unknown enemy: ' + id);
+      if (def.spawnAt) {
+        const cell = spawnAtCell(cs, def);
+        if (!(cell && spawn(cs, id, cell.col, cell.row))) rest.push(id);
+      } else seq.push(id);
+    }
+    let i = 0;
+    for (let r = from; r < Math.min(from + rows, G.ROWS) && i < seq.length; r++) {
+      for (let c = 0; c < G.COLS && i < seq.length; c++) {
+        if (G.Board.get(cs.board, c, r)) continue;
+        if (!spawn(cs, seq[i], c, r)) break;
+        i++;
+      }
+    }
+    return rest.concat(seq.slice(i));
+  }
+
+  // Start wave n: waveStart event, deploy (wave.deploy; the first wave defaults to 1 row), the rest joins the queue.
+  // onWaveStart fires once the wave is on the board: right away if it deployed, else after the next refill.
+  function startWave(cs, n) {
+    const w = cs.waves[n - 1] || { enemies: [] };
+    const list = (w.enemies || []).slice();
+    cs.wave = n;
+    cs.waveTimer = w.timer || 0;
+    if (cs.phase === 'enemy') cs._waveStartedThisTurn = true;
+    emit(cs, 'waveStart', { wave: n, total: cs.waves.length, count: list.length, queue: cs.queue.length + list.length });
+    const rows = w.deploy != null ? w.deploy : (n === 1 ? 1 : 0);
+    const rest = rows > 0 ? entering(cs, () => deploy(cs, list, rows, w.startRow)) : list;
+    for (const id of rest) cs.queue.push(id);
+    if (rows > 0 || !list.length) fireHook(cs, 'onWaveStart', n);
+    else cs._pendingWaveStart = n;
+  }
+
+  // Fill empty top-row cells from the queue (random columns from cs.rng). An id is only taken off the queue once spawned.
+  function refill(cs) {
+    if (!exhausted(cs)) entering(cs, () => refillQueue(cs));
+    if (cs._pendingWaveStart) {
+      const n = cs._pendingWaveStart;
+      cs._pendingWaveStart = 0;
+      fireHook(cs, 'onWaveStart', n);
+    }
+  }
+  function refillQueue(cs) {
+    const cols = cs.rng.shuffle(G.Board.emptyCols(cs.board, 0));
+    for (const c of cols) {
+      if (!cs.queue.length) break;
+      const def = G.Data.enemies[cs.queue[0]];
+      const cell = def && def.spawnAt ? spawnAtCell(cs, def) : { col: c, row: 0 };
+      if (!cell || !spawn(cs, cs.queue[0], cell.col, cell.row)) break;
+      cs.queue.shift();
+    }
+  }
+
+  // Board and queue empty: release the next wave (it may deploy right away), or win when no waves remain.
+  // A player at 0 hp always loses, even if the same action cleared the board.
+  function checkWaveOrWin(cs) {
+    if (cs.status !== 'playing') return;
+    if (cs.hp <= 0) { checkLost(cs); return; }
+    let guard = 0;
+    while (G.Board.count(cs.board) === 0 && cs.queue.length === 0 && guard++ < 100) {
+      if (cs.wave < cs.waves.length) { startWave(cs, cs.wave + 1); if (cs.status !== 'playing') return; continue; }
+      cs.status = 'won';
+      endRound(cs);
+      emit(cs, 'won', {});
+      return;
+    }
+  }
+
+  // Removes every enemy silently, empties the queue and skips the remaining waves (boss death, debug win).
+  function clearField(cs) {
+    for (const e of enemies(cs)) removeEnemy(cs, e);
+    cs._fieldCleared = true;
+    cs.queue.length = 0;
+    cs.wave = cs.waves.length;
+    cs._pendingWaveStart = 0;
+  }
+
+  function updateClear(cs) {
+    const r = cs._round;
+    if (r && r.startCount >= STATS.clearMinB) {
+      const ratio = Math.min(1, r.kills / r.startCount);
+      if (ratio > cs.stats.maxClearRatio) cs.stats.maxClearRatio = ratio;
+    }
+  }
+
+  // ---------- units ----------
+  // Aim table: fn(cs, unit, unitDef) -> {col,row} | null. Deterministic except 'random'.
+  const aims = {
+    // largest row; ties: closest to the middle column, then smaller col
+    front(cs) {
+      let best = null;
+      for (const e of enemies(cs)) {
+        if (!best || e.row > best.row || (e.row === best.row && (Math.abs(e.col - 2) < Math.abs(best.col - 2)
+          || (Math.abs(e.col - 2) === Math.abs(best.col - 2) && e.col < best.col)))) best = e;
+      }
+      return best && { col: best.col, row: best.row };
+    },
+    // N17: 'front' among enemies that aren't frozen; all frozen -> plain 'front'
+    frontUnfrozen(cs) {
+      let best = null;
+      for (const e of enemies(cs)) {
+        if (e.status.freeze > 0 || thawGuarded(e)) continue; // balance-3: skip the ones that can't be frozen right now
+        if (!best || e.row > best.row || (e.row === best.row && (Math.abs(e.col - 2) < Math.abs(best.col - 2)
+          || (Math.abs(e.col - 2) === Math.abs(best.col - 2) && e.col < best.col)))) best = e;
+      }
+      return best ? { col: best.col, row: best.row } : aims.front(cs);
+    },
+    random(cs) {
+      const e = cs.rng.pick(enemies(cs));
+      return e ? { col: e.col, row: e.row } : null;
+    },
+    // column with the most enemies, aimed at its bottom-most enemy; ties: lower bottom-most enemy, then smaller col
+    denseLane(cs) {
+      let best = null;
+      for (let c = 0; c < G.COLS; c++) {
+        let n = 0, low = -1;
+        for (let r = 0; r < G.ROWS; r++) if (G.Board.get(cs.board, c, r)) { n++; low = r; }
+        if (!n) continue;
+        if (!best || n > best.n || (n === best.n && low > best.row)) best = { n, col: c, row: low };
+      }
+      return best && { col: best.col, row: best.row };
+    },
+    // enemy whose 3x3 neighbourhood holds the most enemies; ties: larger row, then smaller col
+    cluster(cs) {
+      let best = null;
+      for (const e of enemies(cs)) {
+        let n = 0;
+        for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if (G.Board.get(cs.board, e.col + dc, e.row + dr)) n++;
+        if (!best || n > best.n || (n === best.n && (e.row > best.row || (e.row === best.row && e.col < best.col)))) {
+          best = { n, col: e.col, row: e.row };
+        }
+      }
+      return best && { col: best.col, row: best.row };
+    },
+  };
+
+  // One unit fires once: aim (def.aim, default 'front'), announce unitFire{cells}, run def.fire with source 'unit'.
+  // 'atk' in fire params = this unit's current atk. The announced cells are exactly the first effect's cells
+  // (random areas are pre-rolled and the rng rewound, so the shot hits what was announced).
+  function fireUnit(cs, u) {
+    const def = G.Data.units[u.id];
+    if (!def || !def.fire || cs.status !== 'playing' || exhausted(cs)) return false;
+    if (!G.Board.count(cs.board)) return false;
+    const aim = aims[def.aim || 'front'];
+    if (!aim) throw new Error('unknown aim: ' + def.aim);
+    // N17 lock: every unit except 'cluster' aimers shoots the locked enemy, with def.lockFire when it has one
+    const locked = cs.lock && def.aim !== 'cluster' ? enemies(cs).find((e) => e.uid === cs.lock.uid) : null;
+    const target = locked ? { col: locked.col, row: locked.row } : aim(cs, u, def);
+    if (!target) return false;
+    const fire = locked && def.lockFire ? def.lockFire : def.fire;
+    const effs = Array.isArray(fire) ? fire : [fire];
+    const ctx = { target, card: null, source: 'unit', unit: u, quietArea: true };
+    const first = effs[0];
+    let cells = [target];
+    if (first.area && first.op !== 'chain') {
+      const st = cs.rng.getState();
+      cells = G.Targeting.cells(cs, first.area, target, ctx);
+      cs.rng = G.RNG.fromState(st);
+    }
+    emit(cs, 'unitFire', { uid: u.uid, unit: u.id, target, cells, locked: !!locked });
+    G.Effects.run(cs, effs, ctx);
+    return true;
+  }
+
+  // +atk to every unit for this combat; temp (N17) = cs.unitTempAtk, added when units fire, reset at player turn start.
+  function buffUnits(cs, atk, temp) {
+    if (!cs.units.length || !atk) return;
+    if (temp) cs.unitTempAtk = (cs.unitTempAtk || 0) + atk;
+    else for (const u of cs.units) u.atk += atk;
+    emit(cs, 'unitBuff', temp ? { uids: cs.units.map((u) => u.uid), atk, temp: true } : { uids: cs.units.map((u) => u.uid), atk });
+  }
+
+  // ---------- turn flow ----------
+  function startPlayerTurn(cs) {
+    if (cs.status !== 'playing') return;
+    endRound(cs);
+    cs.phase = 'player';
+    resetBudget(cs);
+    cs.turn++;
+    if (cs.turn > 1) cs.block = 0; // block from onCombatStart survives into turn 1
+    cs.energy = G.ENERGY_PER_TURN;
+    cs.combo = 0;
+    cs.turnCardsPlayed = 0; // N16 per:'cardsPlayed'
+    cs.lock = null;         // N17: lock and temporary unit atk last until the next player turn
+    cs.unitTempAtk = 0;
+    emit(cs, 'turnStart', { turn: cs.turn, block: cs.block });
+    emit(cs, 'energy', { value: cs.energy });
+    drawCards(cs, cs.turn === 1 ? Math.max(G.DRAW_PER_TURN, cs._innate || 0) : G.DRAW_PER_TURN);
+    // balance-4 "顺延": energy / draw earned outside the player phase (effects.js ops.energy / ops.draw) land now
+    const co = cs.carry;
+    if (co && (co.energy > 0 || co.draw > 0)) {
+      cs.carry = { energy: 0, draw: 0 };
+      emit(cs, 'carryOver', { energy: co.energy, draw: co.draw });
+      if (co.energy > 0) { cs.energy += co.energy; emit(cs, 'energy', { value: cs.energy }); }
+      if (co.draw > 0) drawCards(cs, co.draw);
+    }
+    const uids = new Set(enemies(cs).map((e) => e.uid));
+    cs._round = { turn: cs.turn, uids, startCount: uids.size, kills: 0, added: 0 };
+    fireHook(cs, 'onTurnStart');
+    if (cs.status !== 'playing') return;
+    traitPass(cs, 'onPlayerTurnStart');
+    checkWaveOrWin(cs);
+  }
+
+  function enemyTurn(cs) {
+    cs.phase = 'enemy';
+    cs._waveStartedThisTurn = false;
+    resetBudget(cs);
+    emit(cs, 'enemyTurn', {});
+    cs.lastAttackers = []; // balance-4: the enemies that attack the player during this enemy turn
+    const B = G.Board;
+
+    // 1. burn
+    for (const e of enemies(cs)) {
+      if (!e.alive || !(e.status.burn > 0)) continue;
+      const amt = e.status.burn;
+      emit(cs, 'burnTick', { uid: e.uid, amount: amt });
+      dealDamage(cs, e, amt, { source: 'burn' });
+      if (e.alive) setStatus(cs, e, 'burn', e.status.burn - 1);
+    }
+    resolveKills(cs);
+    checkWaveOrWin(cs);
+    if (cs.status !== 'playing') return;
+
+    // 2. trait timing before attacks
+    traitPass(cs, 'onEnemyTurnStart');
+    if (cs.status !== 'playing') return;
+
+    // 3. attacks: traits may replace them (onAttack -> true); else bottom row + ranged. Frozen enemies skip.
+    for (const e of enemies(cs)) {
+      if (!e.alive || e.status.freeze > 0) continue;
+      const handled = G.Traits.call(cs, e, 'onAttack').some(Boolean);
+      resolveKills(cs);
+      if (cs.status !== 'playing') return;
+      if (handled || !e.alive) continue;
+      if (e.row !== G.ROWS - 1 && !e.ranged) continue;
+      const amount = e.status.weak > 0 ? Math.floor(e.atk * 0.75) : e.atk;
+      if (amount <= 0) continue;
+      attackPlayer(cs, e, amount);
+      if (cs.status !== 'playing') return;
+    }
+
+    // 4. move, bottom rows first. Traits: move() -> true takes over; modifyMove(steps) -> steps.
+    for (let r = G.ROWS - 2; r >= 0; r--) {
+      for (let c = 0; c < G.COLS; c++) {
+        const e = B.get(cs.board, c, r);
+        if (!e || e.status.freeze > 0) continue;
+        if (G.Traits.call(cs, e, 'move').some(Boolean)) continue;
+        const steps = G.Traits.reduce(cs, e, 'modifyMove', e.speed);
+        let nr = r;
+        for (let s = 0; s < steps; s++) {
+          if (nr + 1 >= G.ROWS || B.get(cs.board, c, nr + 1)) break;
+          nr++;
+        }
+        if (nr === r) continue;
+        moveEnemy(cs, e, c, nr);
+        emit(cs, 'move', { uid: e.uid, from: { col: c, row: r }, to: { col: c, row: nr } });
+      }
+    }
+
+    // 5. status decay (balance-3: immunities from the last thaw end first; a freeze that runs out now starts one)
+    updateThawGuards(cs);
+    for (const e of enemies(cs)) {
+      if (e.status.freeze > 0) {
+        setStatus(cs, e, 'freeze', e.status.freeze - 1);
+        if (e.status.freeze === 0 && G.Balance && G.Balance.thawGuard) {
+          e.thawGuard = cs.turn + 1;
+          emit(cs, 'thawGuard', { uid: e.uid, col: e.col, row: e.row, on: true, until: e.thawGuard });
+        }
+      }
+      if (e.status.weak > 0) setStatus(cs, e, 'weak', e.status.weak - 1);
+    }
+
+    // 6. refill top row (an empty board + empty queue releases the next wave first)
+    checkWaveOrWin(cs);
+    if (cs.status !== 'playing') return;
+    refill(cs);
+
+    // 7. wave timer
+    if (!cs._waveStartedThisTurn && cs.wave < cs.waves.length && cs.waveTimer > 0) {
+      cs.waveTimer--;
+      if (cs.waveTimer <= 0) startWave(cs, cs.wave + 1);
+    }
+    cs._waveStartedThisTurn = false;
+
+    // 7b. entry shields of the round that ends now expire (before auras / swarm shields are set again)
+    expireEntryShields(cs);
+
+    // 8. trait timing at the end of the enemy turn, then the very last step (swarmShield)
+    traitPass(cs, 'onEnemyTurnEnd');
+    if (cs.status !== 'playing') return;
+    traitPass(cs, 'onEnemyTurnFinal');
+    checkWaveOrWin(cs);
+  }
+
+  // ---------- public API ----------
+  function start(run, encounter, opts_noRetry) {
+    encounter = encounter || { id: 'empty', waves: [] };
+    const seed = ((run.rngState != null ? run.rngState : run.seed || 1) ^ 0x2545f491) >>> 0;
+    const cs = {
+      run,
+      rng: G.RNG.create(seed),
+      events: G.Events.create(),
+      board: G.Board.create(),
+      encounter: encounter.id,
+      queue: [],
+      wave: 0,
+      waves: (encounter.waves || []).map((w) => Object.assign({}, w, { enemies: (w.enemies || []).slice(), timer: w.timer || 0 })),
+      waveTimer: 0,
+      hand: [], draw: [], discard: [], exhaust: [],
+      energy: 0, block: 0, hp: run.hp, maxHp: run.maxHp,
+      powers: {}, units: [],
+      relics: (run.relics || []).slice(),
+      relicState: JSON.parse(JSON.stringify(run.relicState || {})),
+      turn: 0, combo: 0, turnCardsPlayed: 0, lock: null, unitTempAtk: 0, lastAttackers: [], carry: { energy: 0, draw: 0 },
+      phase: 'player',
+      status: 'playing',
+      scale: encounter.scale || { hp: 1, atk: 1 },
+      stats: {
+        kills: 0, killsAll: 0, cardsPlayed: 0, attackCardsPlayed: 0, attackCards: 0, energySpent: 0, killsByCard: [],
+        maxClearRatio: 0, rounds: [], damage: 0, cardLog: [],
+      },
+      _uid: 0, _killQueue: [], _resolving: false, _hookDepth: 0, _round: null, _pendingWaveStart: 0,
+    };
+    resetBudget(cs);
+    begin(cs, run);
+    // playtest-1 S3: the run's own pending combat is journaled (see journal below); a saved journal is replayed now.
+    const p = run.pending;
+    if (p && p.kind === 'combat' && p.payload && p.payload.encounter === encounter && encounter.waves) {
+      // acceptance-m4 M1: a journal written under other combat rules (an older build) would replay into a different
+      // fight - drop it and restart this fight from node entry instead.
+      if (p.payload.rv !== RULES_VERSION) { p.payload.log = []; p.payload.check = null; p.payload.rv = RULES_VERSION; }
+      const log = p.payload.log || (p.payload.log = []);
+      if (log.length) {
+        replay(cs, log, p.payload.check);
+        // a replay that went off track never ends the run: restart the fight from node entry (no log)
+        if (cs.resumed.mismatch && !opts_noRetry) {
+          p.payload.log = []; p.payload.check = null;
+          const fresh = start(run, encounter, true);
+          fresh.resumed = { actions: 0, mismatch: true, restarted: true, intents: [] };
+          return fresh;
+        }
+      }
+      cs._journal = { run, payload: p.payload, log: p.payload.log };
+      if (cs.status === 'lost') persist(cs);
+    }
+    return cs;
+  }
+
+  // Everything start() does before the first player action.
+  function begin(cs, run) {
+    for (const id of cs.relics) {
+      const def = G.Data.relics[id];
+      if (def && def.counter != null && cs.relicState[id] === undefined) cs.relicState[id] = def.counter;
+    }
+    const cards = (run.deck || []).map((c) => makeCard(cs, c.id, c.upgraded));
+    // innate cards go on top (in shuffled order); turn 1 draws at least that many (decisions.md S3)
+    const shuffled = cs.rng.shuffle(cards);
+    const innate = shuffled.filter((c) => G.Cards.resolve(c).innate);
+    cs.draw = innate.concat(shuffled.filter((c) => !innate.includes(c)));
+    cs._innate = innate.length;
+    emit(cs, 'combatStart', { encounter: cs.encounter, waves: cs.waves.length });
+    fireHook(cs, 'onCombatStart');
+    if (cs.status !== 'playing') return;
+    if (cs.waves.length) startWave(cs, 1);
+    if (cs.status !== 'playing') return;
+    refill(cs);
+    fireHook(cs, 'onCombatReady');
+    if (cs.status !== 'playing') return;
+    traitPass(cs, 'onCombatReady');
+    checkWaveOrWin(cs);
+    startPlayerTurn(cs);
+  }
+
+  // ---------- journal: mid-combat reload (playtest-1 S3) ----------
+  // Bump RULES_VERSION whenever a change can make the same (run, encounter, log) play out differently (cards, enemies,
+  // relics, combat rules): saved journals from other versions are dropped and the fight restarts (acceptance-m4 M1).
+  const RULES_VERSION = 'm4c';
+  // A combat started from the run's own pending combat (G.Combat.start(run, run.pending.payload.encounter)) appends every
+  // accepted action to run.pending.payload.log and saves the run right away:
+  //   ['p', handIndex] / ['p', handIndex, col, row]   playCard        ['e'] endTurn        ['w'] debugWin
+  // The combat is a pure function of (run at node entry, encounter, log): run.hp / deck / relics / rngState don't change
+  // until finishCombat, and all combat randomness comes from cs.rng seeded by run.rngState. So starting the same pending
+  // combat again (after a reload) replays the log and lands on exactly the state before the reload - same hp, same hand,
+  // same draw order, same rng. Nothing can be gained by reloading. A lost combat clears the save at once (like
+  // finishCombat does on a loss), so there is no save to go back to. Clones never journal.
+  // payload.check = [turn, hp, energy, hand, enemies, rng] after the last action; a replay that disagrees sets
+  // cs.resumed.mismatch (should never happen; kept as a tripwire).
+  function checkOf(cs) {
+    return [cs.turn, cs.hp, cs.energy, cs.hand.length, G.Board.count(cs.board), cs.rng.getState()];
+  }
+  function journal(cs, entry) {
+    const j = cs._journal;
+    if (!j) return;
+    j.log.push(entry);
+    persist(cs);
+  }
+  function persist(cs) {
+    const j = cs._journal;
+    if (!j || !j.run.pending || j.run.pending.payload !== j.payload) return; // combat already finished
+    j.payload.check = checkOf(cs);
+    if (cs.status === 'lost') {
+      G.Save.clear();
+      // acceptance-m4 S6: settle the run's meta progress now, not only when the results screen shows up 2 s later
+      // (the app may be closed during the defeat animation). finishRun dedupes, so the results screen call is safe.
+      if (G.Meta && G.Meta.finishRun) { try { G.Meta.finishRun(j.run, 'lost'); } catch (e) { /* meta must never break combat */ } }
+    } else G.Save.save(j.run);
+  }
+  function replay(cs, log, check) {
+    let bad = false;
+    for (const a of log) {
+      if (cs.status !== 'playing') { bad = true; break; }
+      if (a[0] === 'p') {
+        const res = playCard(cs, a[1], a.length > 2 ? { col: a[2], row: a[3] } : null);
+        if (!res.ok) bad = true;
+      } else if (a[0] === 'e') endTurn(cs);
+      else if (a[0] === 'w') debugWin(cs);
+      else bad = true;
+    }
+    // the replay's events are dropped: the renderer builds its model from cs (G.FX.reset withEnemies). The latest boss
+    // intents are kept in cs.resumed.intents so the screen can show them again.
+    const evs = cs.events.drain();
+    const last = {};
+    for (const ev of evs) if (ev.type === 'intent') last[ev.uid] = ev;
+    const alive = new Set(enemies(cs).map((e) => e.uid));
+    cs.events = G.Events.create();
+    if (check && JSON.stringify(check) !== JSON.stringify(checkOf(cs))) bad = true;
+    cs.resumed = { actions: log.length, mismatch: bad, intents: Object.keys(last).map((k) => last[k]).filter((ev) => alive.has(ev.uid)) };
+  }
+
+  function validTargets(cs, handIndex) {
+    const inst = cs.hand[handIndex];
+    if (!inst) return [];
+    return G.Targeting.validTargets(cs, G.Cards.resolve(inst));
+  }
+
+  function playCard(cs, handIndex, target) {
+    if (cs.status !== 'playing' || cs.phase !== 'player') return { ok: false, reason: 'status' };
+    const inst = cs.hand[handIndex];
+    if (!inst) return { ok: false, reason: 'target' };
+    const card = G.Cards.resolve(inst);
+    if (card.unplayable) return { ok: false, reason: 'status' };
+    if (cs.energy < (card.cost || 0)) return { ok: false, reason: 'energy' };
+    if ((cs.turnCardsPlayed || 0) >= LIMITS.cardsPerTurn) return { ok: false, reason: 'limit' }; // Q7: infinite-loop guard
+    let tgt = null;
+    if (card.target && card.target !== 'none') {
+      if (!target) return { ok: false, reason: 'target' };
+      const ok = G.Targeting.validTargets(cs, card).some((c) => c.col === target.col && c.row === target.row);
+      if (!ok) return { ok: false, reason: 'target' };
+      tgt = { col: target.col, row: target.row };
+    }
+    resetBudget(cs);
+    const toExhaust = !!(card.exhaust || card.type === 'power');
+    cs.energy -= card.cost || 0;
+    cs.stats.energySpent += card.cost || 0;
+    cs.hand.splice(handIndex, 1);
+    const killsBefore = cs.stats.kills;
+    emit(cs, 'cardPlayed', { card: { id: inst.id, upgraded: inst.upgraded }, uid: inst.uid, target: tgt, cost: card.cost || 0, exhaust: toExhaust });
+    emit(cs, 'energy', { value: cs.energy });
+    cs.stats.cardsPlayed++;
+    if (card.type === 'attack') { cs.stats.attackCardsPlayed++; cs.stats.attackCards++; }
+    card.uid = inst.uid;
+    G.Effects.run(cs, card.effects, { target: tgt, card, source: 'card' });
+    if (toExhaust) cs.exhaust.push(inst);
+    else cs.discard.push(inst);
+    if (cs.status !== 'lost') fireHook(cs, 'onCardPlayed', card, tgt);
+    cs.turnCardsPlayed = (cs.turnCardsPlayed || 0) + 1;
+    const kills = cs.stats.kills - killsBefore;
+    if (card.type === 'attack') cs.stats.killsByCard.push(kills);
+    cs.stats.cardLog.push({ id: inst.id, upgraded: inst.upgraded, type: card.type, school: card.school, kills, turn: cs.turn });
+    checkWaveOrWin(cs);
+    journal(cs, tgt ? ['p', handIndex, tgt.col, tgt.row] : ['p', handIndex]);
+    return { ok: true };
+  }
+
+  function endTurn(cs) {
+    if (cs.status !== 'playing' || cs.phase !== 'player') return;
+    runEndTurn(cs);
+    journal(cs, ['e']);
+  }
+  function runEndTurn(cs) {
+    resetBudget(cs);
+    cs.phase = 'enemy';
+    fireHook(cs, 'onTurnEnd');
+    if (cs.status !== 'playing') return;
+    for (const u of cs.units.slice()) {
+      fireUnit(cs, u);
+      if (cs.status !== 'playing') return;
+    }
+    checkWaveOrWin(cs);
+    if (cs.status !== 'playing') return;
+    const keep = [];
+    let n = 0;
+    for (const c of cs.hand) {
+      if (G.Cards.resolve(c).retain) keep.push(c);
+      else { cs.discard.push(c); n++; }
+    }
+    cs.hand = keep;
+    emit(cs, 'discard', { n });
+    enemyTurn(cs);
+    if (cs.status !== 'playing') return;
+    startPlayerTurn(cs);
+  }
+
+  // Debug helper (for window.__debug.winCombat): silently clears the field, then wins.
+  function debugWin(cs) {
+    if (cs.status !== 'playing') return;
+    clearField(cs);
+    checkWaveOrWin(cs);
+    journal(cs, ['w']);
+  }
+
+  // Independent copy of a combat for look-ahead (simulator / AI). Contract (decisions 12-05, simulator request):
+  //  - cs.run is shared (the engine only reads it during a combat); everything else is deep-copied,
+  //  - the rng continues from the same state; the event bus is a new, empty one,
+  //  - objects referenced from several places (an enemy in board.grid and in the kill queue...) stay shared in the copy,
+  //  - Sets / Maps are copied; functions are shared.
+  function clone(cs) {
+    const seen = new Map();
+    const tag = (x) => Object.prototype.toString.call(x);
+    function copy(x) {
+      if (x === null || typeof x !== 'object') return x;
+      if (seen.has(x)) return seen.get(x);
+      let out;
+      const t = tag(x);
+      if (t === '[object Array]') {
+        out = new Array(x.length); seen.set(x, out);
+        for (let i = 0; i < x.length; i++) out[i] = copy(x[i]);
+      } else if (t === '[object Set]') {
+        out = new Set(); seen.set(x, out);
+        for (const v of x) out.add(copy(v));
+      } else if (t === '[object Map]') {
+        out = new Map(); seen.set(x, out);
+        for (const [k, v] of x) out.set(copy(k), copy(v));
+      } else {
+        out = {}; seen.set(x, out);
+        for (const k of Object.keys(x)) out[k] = copy(x[k]);
+      }
+      return out;
+    }
+    const out = {};
+    for (const k of Object.keys(cs)) {
+      if (k === 'run') out.run = cs.run;
+      else if (k === 'rng') out.rng = G.RNG.fromState(cs.rng.getState());
+      else if (k === 'events') out.events = G.Events.create();
+      else if (k === '_journal') out._journal = null; // look-ahead copies never write the save
+      else out[k] = copy(cs[k]);
+    }
+    return out;
+  }
+
+  G.Combat = {
+    LIMITS, STATS, STATUS_KEYS, RULES_VERSION, clone,
+    start, playCard, endTurn, validTargets, enemies, dealDamage,
+    // helpers used by effects / hooks / traits / tests
+    emit, spawn, scaled, moveEnemy, applyStatus, thawGuarded, addStatus, removeEnemy, healEnemy, shieldEnemy, intent, clearField, resolveKills, drawCards, damagePlayer,
+    attackPlayer, checkLost, checkWaveOrWin, makeCard, nextUid, debugWin, fireUnit, buffUnits, killEnemy, deploy, startWave,
+    registerAim(name, fn) { aims[name] = fn; },
+    hasAim(name) { return !!aims[name]; },
+  };
+})();

@@ -1,0 +1,222 @@
+// Reward rolls: gold, card choices, relics, main school. Randomness comes from the rng passed in (from run.rngState).
+// Rules: docs/content/balance.md §2.2, §2.5, §2.6. Numbers live in G.Balance (run.js).
+(function () {
+  const RARITIES = ['common', 'uncommon', 'rare'];
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech'];
+  const TEST_ID = /^t[0-9]*_/; // engine-test fixtures (t_ / t2_ / t6_ ...) never show up in rewards or shops
+
+  // Cards that can show up as rewards / in shops: not starter, not flagged noReward, and (when `act` is given) not
+  // before the card's minAct. Optional rarity / school filters.
+  function cardPool(rarity, school, act) {
+    const out = [];
+    for (const id of Object.keys(G.Data.cards)) {
+      const c = G.Data.cards[id];
+      if (c.rarity === 'starter' || c.noReward || TEST_ID.test(id)) continue;
+      if (rarity && c.rarity !== rarity) continue;
+      if (school && c.school !== school) continue;
+      if (act != null && c.minAct && act < c.minAct) continue;
+      out.push(id);
+    }
+    return out;
+  }
+
+  // Meta unlocks (G.Meta, written at run start): ids that must not be offered this run. A fresh Set each call.
+  function lockedCards(run) { return new Set((run && run.locked) || []); }
+
+  // School card counts of the deck (neutral excluded).
+  function schoolCounts(run) {
+    const count = {};
+    for (const c of run.deck) {
+      const d = G.Data.cards[c.id];
+      if (d && d.school && d.school !== 'neutral') count[d.school] = (count[d.school] || 0) + 1;
+    }
+    return count;
+  }
+  // The school picked at the start of the run: run.starterSchool (set by G.Run.chooseStarter); older saves fall back to
+  // the school of the first starter-rarity school card still in the deck. null when unknown.
+  function starterSchool(run) {
+    if (run.starterSchool) return run.starterSchool;
+    for (const c of run.deck) {
+      const d = G.Data.cards[c.id];
+      if (d && d.rarity === 'starter' && d.school && d.school !== 'neutral') return d.school;
+    }
+    return null;
+  }
+  // Main school (decisions.md balance-2 M1): the starter school counts G.Balance.starterSchoolBonus (3) extra cards, so
+  // another school only takes over once it has strictly more cards than "starter school cards + 3". Ties go to the
+  // starter school, then to the school of the most recently added card. null when the deck has no school card and no
+  // starter school is known.
+  function mainSchool(run) {
+    const count = schoolCounts(run);
+    const start = starterSchool(run);
+    const bonus = G.Balance.starterSchoolBonus || 0;
+    const score = (s) => (count[s] || 0) + (s === start ? bonus : 0);
+    const schools = Object.keys(count);
+    if (start && !schools.includes(start)) schools.push(start);
+    if (!schools.length) return null;
+    const max = Math.max(...schools.map(score));
+    if (start && score(start) === max) return start;
+    for (let i = run.deck.length - 1; i >= 0; i--) {
+      const d = G.Data.cards[run.deck[i].id];
+      if (d && d.school !== 'neutral' && score(d.school) === max) return d.school;
+    }
+    return schools.find((s) => score(s) === max) || null;
+  }
+  // Second school (mixing, decisions.md balance-2 M1): the non-main school with the most cards, at least
+  // G.Balance.secondSchoolMin (2) of them; ties -> most recently added. null when there is none.
+  function secondSchool(run) {
+    const main = mainSchool(run);
+    const count = schoolCounts(run);
+    let max = 0;
+    for (const s of Object.keys(count)) if (s !== main && count[s] > max) max = count[s];
+    if (max < (G.Balance.secondSchoolMin || 2)) return null;
+    for (let i = run.deck.length - 1; i >= 0; i--) {
+      const d = G.Data.cards[run.deck[i].id];
+      if (d && d.school !== 'neutral' && d.school !== main && count[d.school] === max) return d.school;
+    }
+    return null;
+  }
+
+  // One card: roll rarity with `weights`, pick from the pool filtered by school; fall back to any rarity of that
+  // school, then to the unfiltered pool. `skip` = ids not allowed. null when nothing is left.
+  // Freshness (decisions.md balance-2 M8): a card already offered this run (run.seenCards[id] = times offered) gets
+  // weight mult^times (never below min), so every run shows more different cards. No seen card in the pool = plain pick.
+  function freshWeight(seen, id) {
+    const F = G.Balance.freshness;
+    const n = (seen && seen[id]) || 0;
+    if (!F || !n) return 1;
+    return Math.max(F.min, Math.pow(F.mult, n));
+  }
+  function pickFresh(rng, pool, seen) {
+    if (!seen || !pool.some((id) => seen[id] > 0)) return rng.pick(pool);
+    const w = {};
+    for (const id of pool) w[id] = freshWeight(seen, id);
+    return G.Map.weightedPick(rng, w);
+  }
+  function markSeen(run, ids) {
+    if (!run.seenCards) run.seenCards = {};
+    for (const id of ids) run.seenCards[id] = (run.seenCards[id] || 0) + 1;
+  }
+
+  function pickCard(rng, weights, school, skip, act, seen) {
+    const ok = (id) => !skip.has(id);
+    const rarity = G.Map.weightedPick(rng, weights);
+    let pool = cardPool(rarity, school, act).filter(ok);
+    if (!pool.length && school) pool = cardPool(null, school, act).filter(ok);
+    if (!pool.length) pool = cardPool(rarity, null, act).filter(ok);
+    if (!pool.length) pool = cardPool(null, null, act).filter(ok);
+    return pool.length ? pickFresh(rng, pool, seen) : null;
+  }
+
+  // n distinct card ids, no school filter.
+  function pickCards(rng, n, weights, exclude, act) {
+    const skip = new Set(exclude || []);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const id = pickCard(rng, weights, null, skip, act);
+      if (!id) break;
+      out.push(id); skip.add(id);
+    }
+    return out;
+  }
+
+  // Rarity weights for a combat reward: base table, plus rarePerAct for every act after the first (fight / elite only,
+  // taken from common). A table keyed by act ({1: {...}, 2: {...}}, e.g. cardRarity.boss) is read for run.act (falls back
+  // to the nearest lower act).
+  function rarityWeights(type, act) {
+    const B = G.Balance;
+    let t = B.cardRarity[type] || B.cardRarity.fight;
+    if (t[1] && typeof t[1] === 'object') { let a = act || 1; while (a > 1 && !t[a]) a--; t = t[a] || t[1]; }
+    const w = Object.assign({}, t);
+    if (type !== 'boss') {
+      const bonus = Math.min(w.common || 0, B.rarePerAct * Math.max(0, (act || 1) - 1));
+      w.common = (w.common || 0) - bonus;
+      w.rare = (w.rare || 0) + bonus;
+    }
+    return w;
+  }
+
+  // Combat card reward: {cardChoices:[id,id,id], upgraded:[bool,bool,bool]}. Slot 1 comes from the main school with
+  // G.Balance.mainSchoolSlot chance. Each card may come upgraded (G.Balance.rewardUpgrade[act], not for boss rewards).
+  // First elite of the run (balance.md §2.5, review suggestion 6): slot 1 is a main-school uncommon power the deck
+  // doesn't have yet, innate engines first; else another main-school uncommon card not in the deck. null = roll normally.
+  function eliteGuarantee(run, rng) {
+    const main = mainSchool(run);
+    if (!main) return null;
+    const owned = new Set(run.deck.map((c) => c.id));
+    const locked = lockedCards(run);
+    const uncommon = cardPool('uncommon', main, run.act).filter((id) => !owned.has(id) && !locked.has(id));
+    const powers = uncommon.filter((id) => G.Data.cards[id].type === 'power');
+    const innate = powers.filter((id) => G.Data.cards[id].innate);
+    const pool = innate.length ? innate : powers.length ? powers : uncommon;
+    return pool.length ? rng.pick(pool) : null;
+  }
+
+  function cardReward(run, rng, type) {
+    const B = G.Balance;
+    const w = rarityWeights(type, run.act);
+    const main = mainSchool(run);
+    const second = secondSchool(run);
+    const skip = lockedCards(run); // meta unlocks: run.locked never shows up (architecture.md, G.Run run.locked)
+    const cardChoices = [];
+    const first = type === 'elite' && B.firstEliteGuarantee && !run.firstEliteDone ? eliteGuarantee(run, rng) : null;
+    if (first) { cardChoices.push(first); skip.add(first); }
+    for (let i = cardChoices.length; i < B.cardChoices; i++) {
+      let school = null;
+      if (i === 0 && main && rng.chance(B.mainSchoolSlot)) school = main;
+      else if (i === 1 && second && rng.chance(B.secondSchoolSlot || 0)) school = second; // slot 2 leans to the mix-in school
+      const id = pickCard(rng, w, school, skip, run.act, run.seenCards);
+      if (!id) break;
+      cardChoices.push(id); skip.add(id);
+    }
+    markSeen(run, cardChoices);
+    const p = type === 'boss' ? 0 : (B.rewardUpgrade[run.act] || 0);
+    const upgraded = cardChoices.map((id) => p > 0 && !!G.Data.cards[id].upgrade && rng.chance(p));
+    return { cardChoices, upgraded };
+  }
+  function cardChoices(run, rng, type) { return cardReward(run, rng, type).cardChoices; }
+
+  // Unowned relic. rarity: fixed ('boss', ...) or null to roll G.Balance.relicRarity. opts.tilt: chance to restrict the
+  // pool to the main school + neutral. Falls back to any unowned non-boss relic (any relic when asking for 'boss').
+  function randomRelic(run, rng, rarity, opts) {
+    const owned = new Set(run.relics);
+    const lockedR = new Set(run.lockedRelics || []);
+    const all = Object.keys(G.Data.relics).filter((id) => !owned.has(id) && !lockedR.has(id) && !TEST_ID.test(id));
+    const r = rarity || G.Map.weightedPick(rng, G.Balance.relicRarity);
+    const main = opts && opts.tilt ? mainSchool(run) : null;
+    const tilt = main && rng.chance(opts.tilt);
+    let pool = all.filter((id) => G.Data.relics[id].rarity === r);
+    if (tilt) {
+      const t = pool.filter((id) => [main, 'neutral'].includes(G.Data.relics[id].school));
+      if (t.length) pool = t;
+    }
+    if (!pool.length) pool = all.filter((id) => G.Data.relics[id].rarity !== 'boss');
+    if (!pool.length && rarity === 'boss') pool = all;
+    return pool.length ? rng.pick(pool) : null;
+  }
+
+  // Boss relic choices (decisions.md balance-2 M7): up to n unowned boss relics. School boss relics are only offered
+  // for schools the deck has cards of (or the starter school); when that leaves fewer than n, the rest fills up.
+  function bossRelics(run, rng, n) {
+    const count = schoolCounts(run);
+    const start = starterSchool(run);
+    const lockedR = new Set(run.lockedRelics || []);
+    const all = Object.keys(G.Data.relics).filter((id) => G.Data.relics[id].rarity === 'boss' && !run.relics.includes(id) && !lockedR.has(id) && !TEST_ID.test(id));
+    const fits = (id) => { const s = G.Data.relics[id].school; return !s || s === 'neutral' || s === start || count[s] > 0; };
+    const pool = all.filter(fits);
+    const rest = all.filter((id) => !fits(id));
+    const picks = [];
+    while (picks.length < n && pool.length) picks.push(pool.splice(rng.int(0, pool.length - 1), 1)[0]);
+    while (picks.length < n && rest.length) picks.push(rest.splice(rng.int(0, rest.length - 1), 1)[0]);
+    return picks;
+  }
+
+  // Gold range per combat type and act: G.Balance.goldReward[type][act] = [lo, hi].
+  function gold(rng, type, act) {
+    const t = G.Balance.goldReward[type] || G.Balance.goldReward.fight;
+    const range = t[act] || t[1];
+    return rng.int(range[0], range[1]);
+  }
+
+  G.Rewards = { RARITIES, SCHOOLS, cardPool, lockedCards, mainSchool, secondSchool, starterSchool, schoolCounts, bossRelics, pickCard, pickCards, freshWeight, markSeen, rarityWeights, cardReward, cardChoices, randomRelic, gold };
+})();

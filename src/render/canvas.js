@@ -1,0 +1,195 @@
+// Canvas setup: portrait logical frame (390 wide), devicePixelRatio, layout, cached glow sprites, side background.
+(function () {
+  const W = 390, H_BASE = 844, H_MIN = 680, H_MAX = 900;
+  const COLS = G.COLS || 5, ROWS = G.ROWS || 7;
+
+  // ---------- Layout ----------
+  // frame is in CSS pixels (screen); every other rect is in logical units relative to the frame
+  // (x in 0..W, y in 0..H). Logical -> screen: sx = frame.x + x * scale.
+  const Layout = {
+    W, H_BASE,
+    // insets: CSS-px safe-area insets {top,bottom} (notch / home indicator), optional
+    compute(w, h, insets) {
+      w = Math.max(1, w); h = Math.max(1, h);
+      insets = insets || { top: 0, bottom: 0 };
+      const ratioH = h * W / w;
+      // phones: logical height follows the aspect ratio (680..900);
+      // wide screens (desktop/tablet): letterbox, using the window height (680..844) so short windows stay legible
+      const H = ratioH < H_MIN ? Math.round(Math.max(H_MIN, Math.min(H_BASE, h))) : Math.round(Math.min(H_MAX, ratioH));
+      const scale = Math.min(w / W, h / H);
+      const fw = W * scale, fh = H * scale;
+      const frame = { x: Math.round((w - fw) / 2), y: Math.round((h - fh) / 2), w: fw, h: fh };
+      // safe area only matters where the frame touches the screen edge
+      const st = frame.y < (insets.top || 0) ? Math.ceil(((insets.top || 0) - frame.y) / scale) : 0;
+      const sb = (h - frame.y - fh) < (insets.bottom || 0) ? Math.ceil(((insets.bottom || 0) - (h - frame.y - fh)) / scale) : 0;
+      const Hc = H - st - sb;
+
+      const topBar = { x: 0, y: st, w: W, h: 56 };
+      const queueH = 22, playerH = 66;
+      const cardW = Hc < 760 ? 64 : 74, cardH = Math.round(cardW * 1.4);
+      const handH = cardH + 46;
+      const avail = Hc - topBar.h - queueH - playerH - handH;
+      const cell = Math.max(40, Math.floor(Math.min((W - 20) / COLS, avail / ROWS)));
+      const extra = Math.max(0, Hc - (topBar.h + queueH + cell * ROWS + playerH + handH));
+      const gap1 = Math.round(extra * 0.3), gap2 = Math.round(extra * 0.4);
+      const bw = cell * COLS, bh = cell * ROWS;
+      const queue = { x: Math.round((W - bw) / 2), y: st + topBar.h + gap1, w: bw, h: queueH };
+      const board = { x: Math.round((W - bw) / 2), y: queue.y + queueH, cell, w: bw, h: bh, cols: COLS, rows: ROWS };
+      const pcy = board.y + bh + gap2 + playerH / 2;
+      const player = { x: W / 2, y: pcy, r: 22 };
+      const endBtn = { x: W - 12 - 100, y: Math.round(pcy - 24), w: 100, h: 48 };
+      const drawPile = { x: 8, y: Math.round(pcy - 24), w: 48, h: 48 };
+      const discardPile = { x: 60, y: Math.round(pcy - 24), w: 48, h: 48 };
+      const hand = { x: 0, y: H - sb - handH, w: W, h: handH, cardW, cardH };
+      return { W, H, scale, frame, safe: { top: st, bottom: sb }, topBar, queue, board, player, endBtn, drawPile, discardPile, hand };
+    },
+    toLogical(L, sx, sy) { return { x: (sx - L.frame.x) / L.scale, y: (sy - L.frame.y) / L.scale }; },
+    cellCenter(L, col, row) {
+      const b = L.board;
+      return { x: b.x + (col + 0.5) * b.cell, y: b.y + (row + 0.5) * b.cell };
+    },
+    cellAt(L, x, y) {
+      const b = L.board;
+      const col = Math.floor((x - b.x) / b.cell), row = Math.floor((y - b.y) / b.cell);
+      if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return null;
+      return { col, row };
+    },
+    inRect(r, x, y, pad) { pad = pad || 0; return x >= r.x - pad && y >= r.y - pad && x <= r.x + r.w + pad && y <= r.y + r.h + pad; },
+  };
+  G.Layout = Layout;
+
+  // ---------- Colors ----------
+  G.Colors = {
+    bg: '#05050f', cyan: '#44eeff', pink: '#ff33aa', yellow: '#ffee44', orange: '#ff8a2a', red: '#ff3b5c',
+    blue: '#5ab8ff', ice: '#9fe6ff', violet: '#b37bff', green: '#6dff9a', white: '#ffffff',
+    school: { lightning: '#ffe14a', fire: '#ff6a2a', frost: '#5fd4ff', mech: '#7dff8a', neutral: '#d8deff' },
+    rgba(hex, a) {
+      const n = parseInt(hex.slice(1), 16);
+      const r = hex.length === 4 ? ((n >> 8) & 15) * 17 : (n >> 16) & 255;
+      const g = hex.length === 4 ? ((n >> 4) & 15) * 17 : (n >> 8) & 255;
+      const b = hex.length === 4 ? (n & 15) * 17 : n & 255;
+      return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+    },
+  };
+  G.FONT = '"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif';
+  G.font = (size, weight) => (weight || '600') + ' ' + size + 'px ' + G.FONT;
+
+  // ---------- Canvas ----------
+  const glowCache = {};
+  const C = {
+    el: null, ctx: null, cssW: 0, cssH: 0, dpr: 1, L: null, bg: null, listeners: [],
+    isTouch: false,
+    init(el) {
+      C.el = el;
+      C.ctx = el.getContext('2d');
+      C.isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints || 0) > 0;
+      C.resize();
+      window.addEventListener('resize', C.resize);
+      window.addEventListener('orientationchange', () => setTimeout(C.resize, 120));
+    },
+    resize() {
+      const el = C.el;
+      const cw = Math.max(1, el.clientWidth || window.innerWidth), ch = Math.max(1, el.clientHeight || window.innerHeight);
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      C.cssW = cw; C.cssH = ch; C.dpr = dpr;
+      el.width = Math.round(cw * dpr); el.height = Math.round(ch * dpr);
+      C.L = Layout.compute(cw, ch, C.safeInsets());
+      C.bg = null;
+      for (const k in glowCache) delete glowCache[k];
+      for (const fn of C.listeners) fn(C.L);
+    },
+    onResize(fn) { C.listeners.push(fn); },
+    // CSS env(safe-area-inset-*) measured with a hidden probe element
+    safeInsets() {
+      try {
+        let d = C._probe;
+        if (!d) {
+          d = C._probe = document.createElement('div');
+          d.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)';
+          document.body.appendChild(d);
+        }
+        const cs = getComputedStyle(d);
+        return { top: parseFloat(cs.paddingTop) || 0, bottom: parseFloat(cs.paddingBottom) || 0 };
+      } catch (e) { return { top: 0, bottom: 0 }; }
+    },
+    // landscape phone -> "please hold upright"
+    landscapeBlocked() { return C.isTouch && C.cssW > C.cssH && C.cssH < 600; },
+    // pixel ratio from logical units to device pixels
+    px() { return C.L.scale * C.dpr; },
+    setScreen(g) { g.setTransform(C.dpr, 0, 0, C.dpr, 0, 0); },
+    setLogical(g) { const s = C.px(); g.setTransform(s, 0, 0, s, C.L.frame.x * C.dpr, C.L.frame.y * C.dpr); },
+    drawBackground(g) {
+      if (!C.bg) C.bg = buildBackground();
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+      g.drawImage(C.bg, 0, 0);
+    },
+    // Radial glow sprite (64x64 white-hot core fading to color). Draw with 'lighter'.
+    glow(color) {
+      let s = glowCache[color];
+      if (s) return s;
+      s = document.createElement('canvas'); s.width = s.height = 64;
+      const x = s.getContext('2d');
+      const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+      gr.addColorStop(0, G.Colors.rgba(color, 1));
+      gr.addColorStop(0.25, G.Colors.rgba(color, 0.55));
+      gr.addColorStop(0.6, G.Colors.rgba(color, 0.15));
+      gr.addColorStop(1, G.Colors.rgba(color, 0));
+      x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
+      glowCache[color] = s;
+      return s;
+    },
+    makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.ceil(w)); c.height = Math.max(1, Math.ceil(h)); return c; },
+  };
+
+  function buildBackground() {
+    const L = C.L, dpr = C.dpr;
+    const c = C.makeCanvas(C.cssW * dpr, C.cssH * dpr);
+    const g = c.getContext('2d');
+    g.fillStyle = '#030309'; g.fillRect(0, 0, c.width, c.height);
+    const f = { x: L.frame.x * dpr, y: L.frame.y * dpr, w: L.frame.w * dpr, h: L.frame.h * dpr };
+    const sideW = f.x, sideH = c.height - f.h;
+    if (sideW > 4 || sideH > 4) {
+      // neon perspective grid on the sides (desktop / tablet)
+      const cx = c.width / 2, horizon = c.height * 0.58;
+      g.save();
+      g.lineWidth = Math.max(1, dpr);
+      for (let i = -40; i <= 40; i++) {
+        const xb = cx + i * 90 * dpr;
+        g.strokeStyle = i % 2 ? 'rgba(255,51,170,0.13)' : 'rgba(68,238,255,0.13)';
+        g.beginPath(); g.moveTo(cx + i * 14 * dpr, horizon); g.lineTo(xb, c.height); g.stroke();
+      }
+      for (let k = 0; k < 18; k++) {
+        const y = horizon + Math.pow(k / 18, 2.2) * (c.height - horizon);
+        g.strokeStyle = 'rgba(255,51,170,' + (0.05 + 0.14 * k / 18) + ')';
+        g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke();
+      }
+      // upper flat grid
+      g.strokeStyle = 'rgba(68,238,255,0.06)';
+      const step = 48 * dpr;
+      for (let x = (cx % step); x < c.width; x += step) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, horizon); g.stroke(); }
+      for (let y = horizon; y > 0; y -= step) { g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke(); }
+      // horizon sun glow
+      const sg = g.createRadialGradient(cx, horizon, 0, cx, horizon, c.width * 0.5);
+      sg.addColorStop(0, 'rgba(255,51,170,0.22)'); sg.addColorStop(0.4, 'rgba(110,40,200,0.10)'); sg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = sg; g.fillRect(0, 0, c.width, c.height);
+      g.restore();
+      // frame glow border
+      g.save();
+      g.shadowColor = '#44eeff'; g.shadowBlur = 30 * dpr;
+      g.strokeStyle = 'rgba(68,238,255,0.7)'; g.lineWidth = 2 * dpr;
+      g.strokeRect(f.x - 1 * dpr, f.y - 1 * dpr, f.w + 2 * dpr, f.h + 2 * dpr);
+      g.restore();
+    }
+    // frame interior
+    const fg = g.createRadialGradient(f.x + f.w * 0.5, f.y + f.h * 0.35, 0, f.x + f.w * 0.5, f.y + f.h * 0.35, f.h * 0.75);
+    fg.addColorStop(0, '#170d3a'); fg.addColorStop(0.55, '#0a0820'); fg.addColorStop(1, '#05050f');
+    g.fillStyle = fg; g.fillRect(f.x, f.y, f.w, f.h);
+    // faint scanlines
+    g.fillStyle = 'rgba(255,255,255,0.018)';
+    for (let y = f.y; y < f.y + f.h; y += 4 * dpr) g.fillRect(f.x, y, f.w, dpr);
+    return c;
+  }
+
+  G.Canvas = C;
+})();

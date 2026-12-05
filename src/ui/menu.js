@@ -1,0 +1,412 @@
+// Main menu (new game / continue), starter pick (run.pending 'starter'), act transition (after the boss).
+(function () {
+  const UI = G.UI, Col = G.Colors;
+  const run = () => G.Flow && G.Flow.run;
+  const SETTINGS_KEY = 'neon-settings-v1';
+  function loadSettings() { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function saveSettings(s) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (e) { /* ignore */ } }
+
+  // ---------------- main menu ----------------
+  const M = { save: null, drift: [], t: 0, zapT: 1.2 };
+  const SHAPES = ['diamond', 'triangle', 'hex', 'square', 'star', 'circle', 'cross'];
+  const COLORS = ['#ff33aa', '#44eeff', '#ffe14a', '#ff8a2a', '#7dff8a', '#b37bff'];
+  UI.screen('menu', {
+    enter() {
+      // a new version of the home-screen app took over while a run was going: load it now that we are back here
+      if (G.PWA && G.PWA.updateReady && typeof location !== 'undefined') { G.PWA.updateReady = false; location.reload(); return; }
+      M.save = null;
+      try { M.save = G.Save.load(); } catch (e) { M.save = null; }
+      M.t = 0; M.zapT = 1.2;
+      M.drift = [];
+      for (let i = 0; i < 14; i++) M.drift.push(newDrift(true));
+      M.settings = loadSettings();
+    },
+    update(dt) {
+      M.t += dt;
+      const L = UI.L();
+      for (const d of M.drift) { d.y += d.vy * dt; d.r += d.vr * dt; if (d.y > L.H + 30) Object.assign(d, newDrift(false)); }
+      // every so often a bolt zaps one of the drifting shapes (shatters it)
+      M.zapT -= dt;
+      if (M.zapT <= 0) {
+        M.zapT = 1.4 + Math.random() * 1.6;
+        const cand = M.drift.filter(d => d.y > 120 && d.y < L.H * 0.55);
+        if (cand.length) {
+          const d = cand[(Math.random() * cand.length) | 0];
+          UI.burst(d.x, d.y, d.color, 16, { kind: 'shard', speed: [80, 260], life: [0.3, 0.7] });
+          UI.burst(d.x, d.y, '#ffffff', 8, { speed: [150, 380], life: [0.1, 0.25] });
+          M.bolt = { x0: L.W / 2 + (Math.random() - 0.5) * 60, y0: 120, x1: d.x, y1: d.y, t: 0, color: d.color };
+          Object.assign(d, newDrift(false));
+        }
+      }
+      if (M.bolt) { M.bolt.t += dt; if (M.bolt.t > 0.22) M.bolt = null; }
+    },
+    draw(g, L) {
+      const t = M.t;
+      UI.backdrop(g, L, '#ff33aa', t);
+      // drifting enemy shapes
+      for (const d of M.drift) {
+        g.save(); g.globalAlpha = d.a;
+        g.translate(d.x, d.y); g.rotate(d.r);
+        const spr = G.BattleRender.enemySprite(d.shape, d.color, d.s, 'base', d.p);
+        g.drawImage(spr, -d.s / 2, -d.s / 2, d.s, d.s);
+        g.restore();
+      }
+      if (M.bolt) {
+        const b = M.bolt;
+        g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 1 - b.t / 0.22;
+        g.strokeStyle = b.color; g.lineWidth = 3; g.shadowColor = b.color; g.shadowBlur = 12;
+        g.beginPath(); g.moveTo(b.x0, b.y0);
+        for (let i = 1; i < 6; i++) { const k = i / 6; g.lineTo(b.x0 + (b.x1 - b.x0) * k + (Math.random() - 0.5) * 22, b.y0 + (b.y1 - b.y0) * k); }
+        g.lineTo(b.x1, b.y1); g.stroke(); g.restore();
+      }
+      const st = L.safe ? L.safe.top : 0, sb = L.safe ? L.safe.bottom : 0;
+      // title
+      const ty = st + Math.max(110, L.H * 0.2);
+      const k = Math.min(1, t / 0.6), pop = UI.easeOutBack(k);
+      g.save(); g.translate(L.W / 2, ty); g.scale(pop, pop);
+      const flick = (Math.sin(t * 23) > 0.96) ? 0.6 : 1;
+      g.globalAlpha = flick;
+      UI.neonText(g, '霓虹割草', 0, 0, 54, '#ff33aa');
+      g.globalAlpha = 1;
+      g.restore();
+      UI.text(g, 'NEON  MOWER', L.W / 2, ty + 40, 13, Col.rgba('#44eeff', 0.9), 'center', '900');
+      UI.text(g, '成群敌人压下来，用范围牌一口气割掉', L.W / 2, ty + 66, 13, 'rgba(210,220,255,0.75)', 'center', '600');
+      // buttons
+      const bw = 250, bx = (L.W - bw) / 2;
+      let by = Math.max(ty + 110, L.H - sb - 304);
+      const s = M.save;
+      if (s) {
+        UI.button(g, 'continue', bx, by, bw, 62, '继续', { primary: true, color: '#44eeff', size: 20, sub: '第 ' + s.act + ' 幕 · 第 ' + (s.floor || 0) + ' 层 · 生命 ' + s.hp + '/' + s.maxHp });
+        by += 76;
+        UI.button(g, 'new', bx, by, bw, 52, '新游戏', { color: '#ff33aa', size: 17 });
+      } else {
+        UI.button(g, 'new', bx, by, bw, 62, '新游戏', { primary: true, color: '#ff33aa', size: 20, sub: '9 张初始牌 + 1 张流派牌' });
+      }
+      by += s ? 66 : 76;
+      const rf = G.FX && G.FX.reduceFlash != null ? !!G.FX.reduceFlash : !!(M.settings && M.settings.reduceFlash);  // the pause menu can change it too
+      // bottom row (thumb zone): codex (with a red dot for unseen unlocks) + reduce flash
+      const cw = 146, fw = bw - cw - 10;
+      const meta = G.Meta ? G.Meta.stats() : null;
+      UI.button(g, 'codex', bx, by, cw, 48, '图鉴', { color: '#b37bff', size: 16, sub: meta ? meta.collected + ' / ' + meta.total : '' });
+      if (G.Meta && G.Meta.hasNew()) {
+        const n = G.Meta.newUnlocks().length, dx = bx + cw - 6, dy = by + 6, pr = 1 + 0.12 * Math.sin(t * 6);
+        g.save();
+        g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.5; g.drawImage(G.Canvas.glow('#ff3b5c'), dx - 18, dy - 18, 36, 36);
+        g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+        const rx = n > 9 ? 12 : 9;  // playtest-3 N2: two digits fit (99+ above that)
+        g.beginPath(); g.ellipse ? g.ellipse(dx, dy, rx * pr, 9 * pr, 0, 0, Math.PI * 2) : g.arc(dx, dy, rx * pr, 0, Math.PI * 2); g.fillStyle = '#ff2a55'; g.fill();
+        g.lineWidth = 1.5; g.strokeStyle = '#ffffff'; g.stroke();
+        g.restore();
+        UI.text(g, n > 99 ? '99+' : String(n), dx, dy + 0.5, 10, '#ffffff', 'center', '900');
+      }
+      UI.button(g, 'flash', bx + cw + 10, by, fw, 48, '减少闪光', { color: '#9aa3c8', size: 12, sub: rf ? '开' : '关' });
+      // save backup (move progress between the claude.ai artifact and the home-screen app, or to a new phone)
+      by += 58;
+      const hw = (bw - 10) / 2;
+      UI.button(g, 'export', bx, by, hw, 48, '导出存档', { color: '#7dff8a', size: 14 });
+      UI.button(g, 'import', bx + hw + 10, by, hw, 48, '导入存档', { color: '#ffe14a', size: 14 });
+      UI.text(g, 'v' + (G.VERSION || '1'), L.W - 10, L.H - sb - 10, 10, 'rgba(150,160,200,0.4)', 'right', '600');
+    },
+    onButton(id) {
+      if (id === 'continue') { G.Audio.play('pick'); G.Flow.resume(); }
+      else if (id === 'new') {
+        if (M.save) {
+          UI.openConfirm({ title: '开始新游戏？', text: '当前进度（第 ' + M.save.act + ' 幕 第 ' + (M.save.floor || 0) + ' 层）会被覆盖。', ok: '开始', okColor: '#ff33aa', color: '#ff33aa',
+            onOk() { G.Audio.play('pick'); G.Flow.newGame(); } });
+        } else { G.Audio.play('pick'); G.Flow.newGame(); }
+      } else if (id === 'codex') { G.Audio.play('select'); G.Screens.go('codex', { from: 'menu' });
+      } else if (id === 'flash') {
+        M.settings = Object.assign({}, M.settings, { reduceFlash: !(G.FX && G.FX.reduceFlash != null ? G.FX.reduceFlash : M.settings && M.settings.reduceFlash) });
+        saveSettings(M.settings); G.FX.reduceFlash = !!M.settings.reduceFlash; G.Audio.play('click');
+      } else if (id === 'export') { G.Audio.play('select'); Backup.openExport();
+      } else if (id === 'import') { G.Audio.play('select'); Backup.openImport(); }
+    },
+  });
+
+  // ---------------- save backup dialog (DOM: the code must be selectable / pasteable) ----------------
+  // Export: the code (G.Save.Backup) goes to the clipboard; when the clipboard is refused (e.g. inside the claude.ai
+  // frame) the text stays on screen, selected, for a long-press copy. Import: paste -> check -> confirm -> overwrite.
+  // Looks like the canvas dialogs (dark panel, neon border, gradient buttons); every button is >= 48 CSS px tall.
+  const Backup = G.MenuBackup = {
+    el: null,
+    isOpen() { return !!Backup.el; },
+    close() {
+      if (!Backup.el) return;
+      Backup.el.remove(); Backup.el = null;
+      if (G.Input) G.Input.enabled = true;
+    },
+    // {title, color, text, value, readonly, placeholder, buttons:[{id, label, color, primary, hidden}], onButton(id)}
+    open(o) {
+      Backup.close();
+      if (G.Input) G.Input.enabled = false; // the canvas underneath ignores pointer input while the dialog is up
+      const color = o.color || '#44eeff';
+      const root = document.createElement('div');
+      root.id = 'neon-backup';
+      root.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:20;background:rgba(3,3,12,0.86);display:flex;align-items:center;justify-content:center;' +
+        'padding:calc(env(safe-area-inset-top) + 12px) 12px calc(env(safe-area-inset-bottom) + 12px);box-sizing:border-box;font-family:' + G.FONT + ';color:#fff;touch-action:manipulation';
+      const panel = document.createElement('div');
+      panel.style.cssText = 'width:100%;max-width:366px;max-height:100%;overflow:auto;box-sizing:border-box;padding:18px 14px 14px;border-radius:12px;' +
+        'background:rgba(10,10,32,0.96);border:1.5px solid ' + color + ';box-shadow:0 0 28px ' + Col.rgba(color, 0.3) + ', inset 0 0 18px ' + Col.rgba(color, 0.08);
+      const title = document.createElement('div');
+      title.textContent = o.title;
+      title.style.cssText = 'text-align:center;font-size:18px;font-weight:900;margin-bottom:10px;text-shadow:0 0 10px ' + color;
+      const text = document.createElement('div');
+      text.className = 'nb-text';
+      text.style.cssText = 'font-size:13px;font-weight:600;line-height:1.5;color:rgba(220,228,255,0.92);margin-bottom:10px;white-space:pre-line';
+      text.textContent = o.text || '';
+      const ta = document.createElement('textarea');
+      ta.className = 'nb-code';
+      ta.value = o.value || '';
+      ta.readOnly = !!o.readonly;
+      ta.placeholder = o.placeholder || '';
+      ta.spellcheck = false; ta.autocomplete = 'off'; ta.setAttribute('autocapitalize', 'off'); ta.setAttribute('autocorrect', 'off');
+      // 16px: iOS zooms into smaller inputs on focus. Selectable even though the page body is not.
+      ta.style.cssText = 'display:block;width:100%;height:150px;box-sizing:border-box;resize:none;padding:8px;border-radius:8px;border:1px solid ' + Col.rgba(color, 0.6) + ';' +
+        'background:rgba(0,0,0,0.45);color:#dfe6ff;font:16px/1.3 ui-monospace,Menlo,Consolas,monospace;word-break:break-all;overflow-wrap:anywhere;' +
+        '-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;outline:none';
+      const status = document.createElement('div');
+      status.className = 'nb-status';
+      status.style.cssText = 'min-height:20px;margin:8px 2px 10px;font-size:13px;font-weight:800;line-height:1.45;white-space:pre-line';
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:10px';
+      const btns = {};
+      for (const b of o.buttons || []) {
+        const c = b.color || '#9aa3c8';
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'nb-btn';
+        el.dataset.id = b.id;
+        el.textContent = b.label;
+        el.style.cssText = 'flex:1;min-height:48px;padding:6px 8px;border-radius:12px;border:' + (b.primary ? 2 : 1.4) + 'px solid ' + c + ';' +
+          'background:linear-gradient(' + Col.rgba(c, b.primary ? 0.32 : 0.16) + ',rgba(10,8,30,0.92));color:#fff;font:900 16px ' + G.FONT + ';' +
+          (b.primary ? 'box-shadow:0 0 16px ' + Col.rgba(c, 0.35) + ';' : '') + 'cursor:pointer;-webkit-tap-highlight-color:transparent' + (b.hidden ? ';display:none' : '');
+        el.addEventListener('click', (e) => { e.preventDefault(); try { G.Audio.play('click'); } catch (err) { /* ignore */ } o.onButton(b.id); });
+        btns[b.id] = el;
+        row.appendChild(el);
+      }
+      panel.append(title, text, ta, status, row);
+      root.appendChild(panel);
+      // keep pointer events away from the canvas input (it listens on window)
+      for (const ev of ['pointerdown', 'pointerup', 'pointermove']) root.addEventListener(ev, (e) => e.stopPropagation());
+      root.addEventListener('keydown', (e) => e.stopPropagation());
+      document.body.appendChild(root);
+      Backup.el = root;
+      return {
+        root, ta, btns,
+        setText(t) { text.textContent = t; },
+        setStatus(t, c) { status.textContent = t || ''; status.style.color = c || '#7dff8a'; },
+        setButtons(list) { // [{id, label?, hidden?}]
+          for (const b of list) { const el = btns[b.id]; if (!el) continue; if (b.label != null) el.textContent = b.label; el.style.display = b.hidden ? 'none' : ''; }
+        },
+      };
+    },
+    // copy: async clipboard first, then the old execCommand path (works inside a tap handler on iOS), else false
+    async copy(text, ta) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) { await navigator.clipboard.writeText(text); return true; }
+      } catch (e) { /* refused (frame policy / no user gesture): fall back */ }
+      try {
+        if (ta) {
+          const ro = ta.readOnly; ta.readOnly = false;
+          ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length);
+          const ok = document.execCommand && document.execCommand('copy');
+          ta.readOnly = ro;
+          if (ok) return true;
+        }
+      } catch (e) { /* not supported */ }
+      return false;
+    },
+    selectAll(ta) { try { ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); } catch (e) { /* ignore */ } },
+    openExport() {
+      let code = '';
+      try { code = G.Save.Backup.exportCode(); } catch (e) { code = ''; }
+      const d = Backup.open({
+        title: '导出存档', color: '#7dff8a', readonly: true, value: code,
+        text: '这段文字码包含：当前这一局、图鉴和解锁进度、设置。\n在另一处（例如主画面 App）点「导入存档」粘贴即可。',
+        buttons: [{ id: 'close', label: '关闭', color: '#9aa3c8' }, { id: 'copy', label: '复制', color: '#7dff8a', primary: true }],
+        onButton(id) {
+          if (id === 'close') return Backup.close();
+          if (id === 'copy') tryCopy();
+        },
+      });
+      const fail = () => { d.setStatus('无法自动复制。请长按上面的文字 →「全选」→「拷贝」。', '#ffe14a'); Backup.selectAll(d.ta); };
+      function tryCopy() {
+        Backup.copy(code, d.ta).then((ok) => {
+          if (!Backup.el || Backup.el !== d.root) return;
+          if (ok) d.setStatus('已复制到剪贴板（共 ' + code.length + ' 个字符）。'); else fail();
+        });
+      }
+      if (!code) { d.setStatus('读取存档失败。', '#ff3b5c'); return; }
+      tryCopy();
+    },
+    openImport() {
+      let pending = null;
+      const d = Backup.open({
+        title: '导入存档', color: '#ffe14a', readonly: false, placeholder: '在这里长按 →「粘贴」，贴入以 NEON1. 开头的存档码',
+        text: '粘贴在别处「导出存档」得到的文字码，再点「检查」。',
+        buttons: [{ id: 'close', label: '取消', color: '#9aa3c8' }, { id: 'paste', label: '粘贴', color: '#44eeff' },
+          { id: 'check', label: '检查', color: '#ffe14a', primary: true }, { id: 'ok', label: '确认覆盖', color: '#ff33aa', primary: true, hidden: true }],
+        onButton(id) {
+          if (id === 'close') return Backup.close();
+          if (id === 'paste') return paste();
+          if (id === 'check') return check();
+          if (id === 'ok') return apply();
+        },
+      });
+      if (!(navigator.clipboard && navigator.clipboard.readText)) d.setButtons([{ id: 'paste', hidden: true }]);
+      d.ta.addEventListener('input', () => { if (pending) { pending = null; d.setButtons([{ id: 'ok', hidden: true }, { id: 'check', hidden: false }]); d.setStatus(''); } });
+      function paste() {
+        navigator.clipboard.readText().then((t) => { d.ta.value = t || ''; check(); })
+          .catch(() => d.setStatus('无法读取剪贴板。请长按输入框 →「粘贴」。', '#ffe14a'));
+      }
+      function check() {
+        const res = G.Save.Backup.decode(d.ta.value);
+        if (!res.ok) { pending = null; d.setStatus(res.error, '#ff3b5c'); return; }
+        pending = res;
+        const i = res.info, lines = [];
+        lines.push(i.run ? '当前这一局：第 ' + i.run.act + ' 幕 第 ' + i.run.floor + ' 层，生命 ' + i.run.hp + '/' + i.run.maxHp
+          : i.runSkipped ? '当前这一局：来自不同版本，不导入（本机的这一局保留）' : '当前这一局：没有（本机进行中的局会被清掉）');
+        if (i.meta) lines.push('进度：打完 ' + i.meta.runs + ' 局，通关 ' + i.meta.wins + ' 次，解锁 ' + i.meta.unlocked + ' 项（会和本机进度合并，不会变少）');
+        if (res.data.at) { const dt = new Date(res.data.at); lines.push('导出时间：' + dt.getFullYear() + '-' + (dt.getMonth() + 1) + '-' + dt.getDate() + ' ' + dt.getHours() + ':' + String(dt.getMinutes()).padStart(2, '0')); }
+        lines.push('确认后会覆盖本机的这一局和设置。');
+        d.setStatus(lines.join('\n'), '#dfe6ff');
+        d.setButtons([{ id: 'check', hidden: true }, { id: 'paste', hidden: true }, { id: 'ok', hidden: false }]);
+      }
+      function apply() {
+        if (!pending) return;
+        let done = false;
+        try { done = G.Save.Backup.apply(pending.data); } catch (e) { done = false; }
+        pending = null;
+        if (!done) { d.setStatus('导入失败。', '#ff3b5c'); return; }
+        // settings that are live in memory
+        try {
+          const st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+          if (st && G.FX) G.FX.reduceFlash = !!st.reduceFlash;
+        } catch (e) { /* storage blocked */ }
+        G.Screens.go('menu', {}); // redraw: continue button, codex count
+        d.setText('');
+        d.ta.style.display = 'none';
+        d.setStatus('导入完成。', '#7dff8a');
+        d.setButtons([{ id: 'ok', hidden: true }, { id: 'paste', hidden: true }, { id: 'close', label: '完成' }]);
+      }
+      setTimeout(() => { if (Backup.el === d.root) d.ta.focus(); }, 50);
+    },
+  };
+  function newDrift(initial) {
+    const L = UI.L();
+    return {
+      x: 20 + Math.random() * (L.W - 40), y: initial ? Math.random() * L.H : -30 - Math.random() * 80,
+      vy: 14 + Math.random() * 26, r: Math.random() * 6, vr: (Math.random() - 0.5) * 0.8,
+      s: 24 + Math.random() * 26, a: 0.25 + Math.random() * 0.35,
+      shape: SHAPES[(Math.random() * SHAPES.length) | 0], color: COLORS[(Math.random() * COLORS.length) | 0], p: (Math.random() * 6) | 0,
+    };
+  }
+
+  // ---------------- starter pick ----------------
+  const S = { sel: -1, done: 0, enterT: 0 };
+  function starterLayout(L, n, hb) {
+    const st = L.safe ? L.safe.top : 0, sb = L.safe ? L.safe.bottom : 0;
+    hb = hb || S.hb || st + 62;
+    const cw = Math.min(112, Math.floor((L.W - 24 - (n - 1) * 10) / Math.max(1, n))), ch = Math.round(cw * 1.4);
+    const avail = L.H - sb - 90 - (hb + 78);
+    const top = hb + 78 + Math.max(0, Math.floor((avail - ch - 160) * 0.35)), gap = (L.W - n * cw) / (n + 1);
+    return { cw, ch, top, gap, sb, cx: (i) => gap + i * (cw + gap) + cw / 2, cy: top + ch / 2 + 10 };
+  }
+  UI.screen('starter', {
+    run,
+    enter() { S.sel = -1; S.done = 0; S.enterT = 0; const r = run(); if (G.Meta && r) { try { G.Meta.recordRun(r); } catch (e) { /* codex only */ } } },
+    update(dt) {
+      S.enterT += dt;
+      if (S.done > 0) { S.done -= dt; if (S.done <= 0) G.Flow.route(); }
+    },
+    draw(g, L) {
+      const r = run();
+      if (!r || !r.pending || r.pending.kind !== 'starter') { UI.backdrop(g, L, '#44eeff', UI.t); return; }
+      UI.backdrop(g, L, '#44eeff', UI.t);
+      const hb = S.hb = UI.header(g, L, r);
+      UI.title(g, L, '选择流派', '从三张流派牌里选一张加入牌组', '#44eeff', hb + 30);
+      const ch = r.pending.payload.choices || [];
+      const lay = starterLayout(L, ch.length, hb);
+      ch.forEach((id, i) => {
+        const def = UI.cardDef({ id, upgraded: false }) || { school: 'neutral' };
+        const k = Math.min(1, Math.max(0, (S.enterT - i * 0.08) / 0.35)), e = UI.easeOutBack(k);
+        const sel = S.sel === i;
+        const x = lay.cx(i), y = lay.cy - (sel ? 14 : 0) + (1 - e) * 80;
+        const color = Col.school[def.school] || '#44eeff';
+        UI.drawCard(g, { id, upgraded: false }, x, y, lay.cw, lay.ch, { alpha: k, scale: (sel ? 1.08 : 1), glow: sel ? 0.55 + 0.2 * Math.sin(UI.t * 5) : 0 });
+        UI.text(g, UI.SCHOOL_NAME[def.school] || '', x, lay.cy + lay.ch / 2 + 24, 14, color, 'center', '900');
+        UI.button(g, 'card:' + i, x - lay.cw / 2, y - lay.ch / 2, lay.cw, lay.ch, id, { hidden: true, data: { card: { id, upgraded: false }, i } });
+      });
+      // description of the selected card
+      const dy = lay.cy + lay.ch / 2 + 46;
+      if (S.sel >= 0) {
+        const def = UI.cardDef({ id: ch[S.sel], upgraded: false }) || {};
+        const color = Col.school[def.school] || '#44eeff';
+        g.font = G.font(13, '600');
+        const lines = UI.wrap(g, def.text || '', L.W - 64, 4);
+        UI.panel(g, 20, dy, L.W - 40, 40 + lines.length * 19, color);
+        UI.text(g, def.name || ch[S.sel], 34, dy + 18, 15, '#ffffff', 'left', '900');
+        lines.forEach((ln, i) => UI.text(g, ln, 34, dy + 40 + i * 19, 13, 'rgba(220,228,255,0.92)', 'left', '600'));
+      } else {
+        UI.text(g, '点击卡牌查看，长按看详情', L.W / 2, dy + 14, 13, 'rgba(200,210,255,0.6)');
+      }
+      const sb = lay.sb;
+      UI.button(g, 'take', (L.W - 240) / 2, L.H - sb - 78, 240, 56, S.sel >= 0 ? '选择 ' + ((UI.cardDef({ id: ch[S.sel] }) || {}).name || '') : '选择一张', { primary: S.sel >= 0, enabled: S.sel >= 0 && S.done <= 0, color: '#44eeff', size: 18 });
+    },
+    onButton(id, b) {
+      const r = run();
+      if (id.startsWith('card:')) {
+        const i = b.data.i;
+        if (S.sel === i) return take(r);
+        S.sel = i; G.Audio.play('select');
+      } else if (id === 'take') take(r);
+    },
+    onTap() { if (S.sel >= 0) { S.sel = -1; G.Audio.play('click'); } },
+  });
+  function take(r) {
+    if (S.done > 0 || S.sel < 0 || !r || !r.pending || r.pending.kind !== 'starter') return;
+    const id = r.pending.payload.choices[S.sel];
+    const L = UI.L(), lay = starterLayout(L, r.pending.payload.choices.length);
+    const res = G.Run.chooseStarter(r, id);
+    if (!res.ok) return;
+    G.Audio.play('pick');
+    const x = lay.cx(S.sel), y = lay.cy - 14;
+    UI.flyCard({ id, upgraded: false }, x, y, lay.cw, lay.ch);
+    UI.burst(x, y, Col.school[(UI.cardDef({ id }) || {}).school] || '#44eeff', 24, { speed: [100, 340] });
+    S.sel = -1; S.done = 0.7;
+  }
+
+  // ---------------- act transition (boss beaten, reward handled) ----------------
+  const A = { t: 0, busy: false };
+  UI.screen('act', {
+    run,
+    enter() { A.t = 0; A.busy = false; const L = UI.L(); UI.confetti(L, ['#ffe14a', '#44eeff', '#ff33aa', '#7dff8a'], 4); G.Audio.play('victory'); },
+    update(dt) { A.t += dt; },
+    draw(g, L) {
+      const r = run();
+      UI.backdrop(g, L, '#ffe14a', UI.t);
+      if (!r) return;
+      UI.header(g, L, r);
+      const last = r.act >= ((G.Balance && G.Balance.acts) || 3);
+      const cy = L.H * 0.36, k = UI.easeOutBack(Math.min(1, A.t / 0.5));
+      g.save(); g.translate(L.W / 2, cy); g.scale(k, k);
+      UI.neonText(g, last ? '最终首领 击破' : '第 ' + r.act + ' 幕 通关', 0, 0, 32, '#ffe14a');
+      g.restore();
+      const heal = Math.floor((r.maxHp - r.hp) * ((G.Balance && G.Balance.actHealPct) || 0.5));
+      const lines = last ? ['霓虹都市的最后一道防线已经崩塌。'] : ['前方是更深的霓虹区，敌人更多更强。', heal > 0 ? '进入下一幕前恢复 ' + heal + ' 点生命。' : '你状态完好。'];
+      lines.forEach((ln, i) => UI.text(g, ln, L.W / 2, cy + 46 + i * 22, 14, 'rgba(220,228,255,0.85)', 'center', '600'));
+      const sb = L.safe ? L.safe.bottom : 0;
+      UI.button(g, 'next', (L.W - 260) / 2, L.H - sb - 96, 260, 60, last ? '查看结算' : '进入第 ' + (r.act + 1) + ' 幕', { primary: true, color: '#ffe14a', size: 19, enabled: !A.busy });
+    },
+    onButton(id) {
+      if (id !== 'next' || A.busy) return;
+      const r = run();
+      const res = G.Run.nextAct(r);
+      if (!res.ok) { G.Flow.route(); return; }
+      A.busy = true;
+      if (res.victory) G.Audio.play('victory');  // the map plays 'wave' itself on actIntro (was played twice)
+      if (res.victory) G.Flow.route({ result: 'won' });
+      else G.Screens.go('map', { actIntro: true });
+    },
+  });
+})();

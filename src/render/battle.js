@@ -1,0 +1,808 @@
+// Battle scene renderer: board grid, enemies (pre-rendered glowing geometry sprites), player ring, top bar, queue strip.
+// Reads the FX display model (G.FX.model), never the engine state directly.
+(function () {
+  const C = () => G.Canvas;
+  const Col = G.Colors;
+  const spriteCache = {};
+  let gridCache = null, gridKey = '';
+  let ringCache = null, ringKey = '';
+
+  G.Canvas.onResize(() => { for (const k in spriteCache) delete spriteCache[k]; gridCache = null; ringCache = null; });
+
+  const FALLBACK_ENEMY = { id: '?', name: '未知', shape: 'diamond', color: '#ff33aa', hp: 1, atk: 1, tier: 'normal', size: 1 };
+  function resolveEnemy(def) {
+    if (def && typeof def === 'object') return def;
+    const d = (G.Data && G.Data.enemies && G.Data.enemies[def]) || (G.Demo && G.Demo.enemies && G.Demo.enemies[def]);
+    return d || Object.assign({}, FALLBACK_ENEMY, { id: def, name: String(def) });
+  }
+
+  function shapePath(g, shape, r) {
+    g.beginPath();
+    switch (shape) {
+      case 'triangle': g.moveTo(-r * 0.95, -r * 0.62); g.lineTo(r * 0.95, -r * 0.62); g.lineTo(0, r * 0.95); g.closePath(); break;
+      case 'hex': for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); } g.closePath(); break;
+      case 'square': g.rect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44); break;
+      case 'circle': g.arc(0, 0, r * 0.85, 0, Math.PI * 2); break;
+      case 'cross': { const a = r * 0.32, b = r * 0.9; g.moveTo(-a, -b); g.lineTo(a, -b); g.lineTo(a, -a); g.lineTo(b, -a); g.lineTo(b, a); g.lineTo(a, a); g.lineTo(a, b); g.lineTo(-a, b); g.lineTo(-a, a); g.lineTo(-b, a); g.lineTo(-b, -a); g.lineTo(-a, -a); g.closePath(); break; }
+      case 'star': for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * rr, Math.sin(a) * rr); } g.closePath(); break;
+      default: g.moveTo(0, -r); g.lineTo(r * 0.78, 0); g.lineTo(0, r); g.lineTo(-r * 0.78, 0); g.closePath();
+    }
+  }
+
+  // Glowing enemy sprite: rendered once per (shape,color,size,variant) with shadowBlur, then blitted.
+  function enemySprite(shape, color, logicalSize, variant, pattern) {
+    const px = C().px();
+    pattern = variant === 'base' ? (pattern | 0) : 0;
+    if (variant === 'white') color = '#fff'; // silhouette: one cache entry per shape/size
+    const key = shape + '|' + color + '|' + logicalSize + '|' + variant + '|' + pattern;
+    let s = spriteCache[key];
+    if (s) return s;
+    const dim = Math.ceil(logicalSize * px);
+    s = C().makeCanvas(dim, dim);
+    const g = s.getContext('2d');
+    g.translate(dim / 2, dim / 2);
+    const r = dim * 0.27;
+    const lw = Math.max(1.5, dim * 0.05);
+    const c = variant === 'white' ? '#ffffff' : variant === 'ice' ? '#bff4ff' : color;
+    g.lineJoin = 'round';
+    if (variant === 'ice') {
+      shapePath(g, shape, r * 1.12);
+      g.fillStyle = 'rgba(150,230,255,0.35)'; g.fill();
+      g.shadowColor = '#9fe6ff'; g.shadowBlur = dim * 0.12;
+      g.strokeStyle = '#dff9ff'; g.lineWidth = lw * 0.8; g.stroke();
+      g.shadowBlur = 0;
+      g.strokeStyle = 'rgba(255,255,255,0.7)'; g.lineWidth = lw * 0.4;
+      g.beginPath(); g.moveTo(-r * 0.3, -r * 0.5); g.lineTo(r * 0.1, -r * 0.1); g.moveTo(r * 0.2, r * 0.1); g.lineTo(r * 0.45, r * 0.4); g.stroke();
+      return (spriteCache[key] = s);
+    }
+    // outer glow passes
+    g.shadowColor = c; g.shadowBlur = dim * 0.16;
+    shapePath(g, shape, r);
+    g.fillStyle = variant === 'white' || variant === 'tint' ? Col.rgba(c, 0.9) : Col.rgba(c, 0.16);
+    g.fill();
+    g.strokeStyle = c; g.lineWidth = lw; g.stroke();
+    g.shadowBlur = dim * 0.06; g.stroke();
+    g.shadowBlur = 0;
+    // inner pattern: tells apart different enemies that share a shape/color family
+    if (variant === 'base') {
+      g.strokeStyle = Col.rgba(c, 0.75); g.lineWidth = lw * 0.6; g.lineCap = 'round';
+      g.fillStyle = '#ffffff';
+      switch (pattern % 6) {
+        case 1: // cross
+          g.beginPath(); g.moveTo(-r * 0.42, 0); g.lineTo(r * 0.42, 0); g.moveTo(0, -r * 0.42); g.lineTo(0, r * 0.42); g.stroke();
+          g.globalAlpha = 0.9; g.beginPath(); g.arc(0, 0, lw * 0.6, 0, Math.PI * 2); g.fill(); break;
+        case 2: // three dots
+          g.globalAlpha = 0.9;
+          for (let i = 0; i < 3; i++) { const a = -Math.PI / 2 + i * Math.PI * 2 / 3; g.beginPath(); g.arc(Math.cos(a) * r * 0.32, Math.sin(a) * r * 0.32, lw * 0.6, 0, Math.PI * 2); g.fill(); }
+          break;
+        case 3: // rotated inner echo, hollow
+          g.save(); g.rotate(Math.PI / 4); g.scale(0.55, 0.55); shapePath(g, shape, r); g.restore(); g.stroke(); break;
+        case 4: // bars
+          g.beginPath(); g.moveTo(-r * 0.38, -r * 0.16); g.lineTo(r * 0.38, -r * 0.16); g.moveTo(-r * 0.38, r * 0.16); g.lineTo(r * 0.38, r * 0.16); g.stroke(); break;
+        case 5: // eye: ring + pupil
+          g.beginPath(); g.arc(0, 0, r * 0.3, 0, Math.PI * 2); g.stroke();
+          g.globalAlpha = 0.95; g.beginPath(); g.arc(0, 0, lw * 0.9, 0, Math.PI * 2); g.fill(); break;
+        default: // inner echo + core
+          g.save(); g.scale(0.5, 0.5); shapePath(g, shape, r); g.restore();
+          g.stroke();
+          g.globalAlpha = 0.85;
+          g.beginPath(); g.arc(0, 0, lw * 0.75, 0, Math.PI * 2); g.fill();
+      }
+      g.globalAlpha = 1;
+    }
+    return (spriteCache[key] = s);
+  }
+
+  function buildGrid(L) {
+    const px = C().px(), b = L.board, pad = 12;
+    const cv = C().makeCanvas((b.w + pad * 2) * px, (b.h + pad * 2) * px);
+    const g = cv.getContext('2d');
+    g.scale(px, px); g.translate(pad, pad);
+    const cell = b.cell;
+    // lanes
+    for (let c = 0; c < b.cols; c++) {
+      const lg = g.createLinearGradient(0, 0, 0, b.h);
+      lg.addColorStop(0, 'rgba(68,238,255,0.015)'); lg.addColorStop(1, c % 2 ? 'rgba(68,238,255,0.05)' : 'rgba(180,90,255,0.05)');
+      g.fillStyle = lg; g.fillRect(c * cell + 1, 0, cell - 2, b.h);
+    }
+    // danger row (contact row)
+    const dg = g.createLinearGradient(0, (b.rows - 1) * cell, 0, b.h);
+    dg.addColorStop(0, 'rgba(255,40,90,0.02)'); dg.addColorStop(1, 'rgba(255,40,90,0.14)');
+    g.fillStyle = dg; g.fillRect(0, (b.rows - 1) * cell, b.w, cell);
+    // cell lines
+    g.strokeStyle = 'rgba(68,238,255,0.10)'; g.lineWidth = 1;
+    g.beginPath();
+    for (let c = 1; c < b.cols; c++) { g.moveTo(c * cell, 0); g.lineTo(c * cell, b.h); }
+    for (let r = 1; r < b.rows; r++) { g.moveTo(0, r * cell); g.lineTo(b.w, r * cell); }
+    g.stroke();
+    // intersection crosses
+    g.strokeStyle = 'rgba(68,238,255,0.45)'; g.lineWidth = 1.2;
+    g.beginPath();
+    for (let c = 0; c <= b.cols; c++) for (let r = 0; r <= b.rows; r++) {
+      const x = c * cell, y = r * cell, k = 4;
+      g.moveTo(x - k, y); g.lineTo(x + k, y); g.moveTo(x, y - k); g.lineTo(x, y + k);
+    }
+    g.stroke();
+    // outer frame with glow
+    g.shadowColor = '#44eeff'; g.shadowBlur = 10;
+    g.strokeStyle = 'rgba(68,238,255,0.55)'; g.lineWidth = 1.5;
+    g.strokeRect(0, 0, b.w, b.h);
+    g.shadowBlur = 0;
+    // defense line under the last row
+    g.shadowColor = '#ff3b5c'; g.shadowBlur = 12;
+    g.strokeStyle = 'rgba(255,59,92,0.9)'; g.lineWidth = 2;
+    g.setLineDash([8, 6]);
+    g.beginPath(); g.moveTo(0, b.h + 0.5); g.lineTo(b.w, b.h + 0.5); g.stroke();
+    g.setLineDash([]);
+    g.shadowBlur = 0;
+    return { cv, pad };
+  }
+
+  function buildRing(L) {
+    const px = C().px(), R = L.player.r, size = R * 4;
+    const cv = C().makeCanvas(size * px, size * px);
+    const g = cv.getContext('2d');
+    g.scale(px, px); g.translate(size / 2, size / 2);
+    g.shadowColor = '#44eeff'; g.shadowBlur = 18;
+    g.strokeStyle = '#44eeff'; g.lineWidth = 3;
+    g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.stroke();
+    g.shadowBlur = 8; g.lineWidth = 1.5; g.strokeStyle = '#c8fbff';
+    g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.stroke();
+    g.shadowBlur = 0;
+    const ig = g.createRadialGradient(0, 0, 0, 0, 0, R);
+    ig.addColorStop(0, 'rgba(68,238,255,0.35)'); ig.addColorStop(0.7, 'rgba(68,238,255,0.06)'); ig.addColorStop(1, 'rgba(68,238,255,0.18)');
+    g.fillStyle = ig; g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.fill();
+    return { cv, size };
+  }
+
+  // ----- small vector glyphs -----
+  function glyph(g, kind, x, y, s, color) {
+    g.save(); g.translate(x, y);
+    g.strokeStyle = color; g.fillStyle = color; g.lineWidth = Math.max(1, s * 0.16); g.lineJoin = 'round'; g.lineCap = 'round';
+    g.beginPath();
+    switch (kind) {
+      case 'burn': g.moveTo(0, -s * 0.6); g.quadraticCurveTo(s * 0.55, -s * 0.05, s * 0.32, s * 0.4); g.quadraticCurveTo(0, s * 0.62, -s * 0.32, s * 0.4); g.quadraticCurveTo(-s * 0.5, 0, 0, -s * 0.6); g.fill(); break;
+      case 'freeze': for (let i = 0; i < 3; i++) { const a = i * Math.PI / 3; g.moveTo(Math.cos(a) * s * 0.55, Math.sin(a) * s * 0.55); g.lineTo(-Math.cos(a) * s * 0.55, -Math.sin(a) * s * 0.55); } g.stroke(); break;
+      case 'shock': g.moveTo(s * 0.15, -s * 0.6); g.lineTo(-s * 0.3, s * 0.05); g.lineTo(s * 0.05, s * 0.05); g.lineTo(-s * 0.15, s * 0.6); g.lineTo(s * 0.35, -s * 0.1); g.lineTo(0, -s * 0.1); g.closePath(); g.fill(); break;
+      case 'weak': g.arc(0, 0, s * 0.42, 0, Math.PI * 2); g.moveTo(-s * 0.3, s * 0.3); g.lineTo(s * 0.3, -s * 0.3); g.stroke(); break;
+      case 'shield': g.moveTo(0, -s * 0.6); g.lineTo(s * 0.5, -s * 0.35); g.lineTo(s * 0.42, s * 0.2); g.lineTo(0, s * 0.62); g.lineTo(-s * 0.42, s * 0.2); g.lineTo(-s * 0.5, -s * 0.35); g.closePath(); g.stroke(); break;
+      case 'energy': g.moveTo(s * 0.12, -s * 0.62); g.lineTo(-s * 0.32, s * 0.08); g.lineTo(0, s * 0.08); g.lineTo(-s * 0.12, s * 0.62); g.lineTo(s * 0.32, -s * 0.08); g.lineTo(0, -s * 0.08); g.closePath(); g.fill(); break;
+      case 'heart': g.moveTo(0, s * 0.5); g.bezierCurveTo(-s * 0.9, -s * 0.1, -s * 0.35, -s * 0.75, 0, -s * 0.25); g.bezierCurveTo(s * 0.35, -s * 0.75, s * 0.9, -s * 0.1, 0, s * 0.5); g.fill(); break;
+      case 'gold': g.moveTo(0, -s * 0.55); g.lineTo(s * 0.45, 0); g.lineTo(0, s * 0.55); g.lineTo(-s * 0.45, 0); g.closePath(); g.fill(); break;
+      case 'sword': g.moveTo(-s * 0.45, s * 0.45); g.lineTo(s * 0.45, -s * 0.45); g.moveTo(-s * 0.45, s * 0.05); g.lineTo(-s * 0.05, s * 0.45); g.stroke(); break;
+    }
+    g.restore();
+  }
+  const STATUS_COLOR = { burn: '#ff7a2a', freeze: '#9fe6ff', shock: '#c58bff', weak: '#a0a0c0' };
+  const STATUS_KEYS = ['burn', 'freeze', 'shock', 'weak'];
+  // polish-2: frozen = encased in ice. Blue cast on the sprite, a shape-matching ice shell slightly larger than it,
+  // a sparkle running around the rim. (The cell keeps its frost outline + corners.)
+  function drawIce(g, e, x, y, dw, logical, shape, rot, time) {
+    g.save();
+    g.translate(x, y); if (rot) g.rotate(rot);
+    g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.3;
+    g.drawImage(enemySprite(shape, '#6fd8ff', logical, 'tint'), -dw / 2, -dw / 2, dw, dw);
+    g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.92;
+    const sw = dw * 1.14;
+    g.drawImage(enemySprite(shape, '#bff4ff', logical, 'ice'), -sw / 2, -sw / 2, sw, sw);
+    const a = time * 1.3 + e.seed, rr = sw * 0.3, s = 2.5 + 1.5 * Math.abs(Math.sin(time * 3 + e.seed));
+    const sx = Math.cos(a) * rr, sy = Math.sin(a) * rr;
+    g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.9;
+    g.strokeStyle = '#ffffff'; g.lineWidth = 1.2;
+    g.beginPath(); g.moveTo(sx - s, sy); g.lineTo(sx + s, sy); g.moveTo(sx, sy - s); g.lineTo(sx, sy + s); g.stroke();
+    g.restore();
+  }
+  // fx-3 骤融: the ice shell melts into fire over ~0.5 s (e.thawT 1 -> 0, set by FX): it swells, goes orange-hot
+  // from the bottom up and fades, leaving the sprite with an orange glow.
+  function drawThaw(g, e, x, y, dw, logical, shape, rot) {
+    const k = e.thawT, m = 1 - k;
+    g.save();
+    g.translate(x, y); if (rot) g.rotate(rot);
+    const sw = dw * (1.14 + m * 0.3);
+    g.globalAlpha = 0.85 * k * k;
+    g.drawImage(enemySprite(shape, '#bff4ff', logical, 'ice'), -sw / 2, -sw / 2, sw, sw);
+    g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = Math.sin(Math.min(1, m * 1.3) * Math.PI) * 0.55;
+    g.drawImage(enemySprite(shape, '#ff7a1a', logical, 'tint'), -sw / 2, -sw / 2, sw, sw);
+    g.globalAlpha = 0.5 * k;
+    g.drawImage(C().glow('#ff8a2a'), -dw * 0.8, -dw * 0.8 - m * dw * 0.3, dw * 1.6, dw * 1.6);
+    g.restore();
+  }
+  function shieldChip(g, x, y, v) {
+    const txt = String(v);
+    g.font = G.font(10, '900');
+    const w = g.measureText(txt).width + 17, h = 14;
+    g.save();
+    g.fillStyle = 'rgba(12,40,90,0.94)'; g.strokeStyle = '#5ab8ff'; g.lineWidth = 1;
+    g.beginPath(); g.roundRect ? g.roundRect(x, y - h / 2, w, h, 7) : g.rect(x, y - h / 2, w, h); g.fill(); g.stroke();
+    glyph(g, 'shield', x + 7, y, 8, '#9fd4ff');
+    g.fillStyle = '#e6f4ff'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(txt, x + 12, y + 0.5);
+    g.restore();
+  }
+
+  function easeOutBack(t) { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); }
+  function easeInOut(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
+
+  // Current animated position of an enemy view (handles move tweens and attack lunge)
+  function enemyPos(L, e) {
+    let p = G.Layout.cellCenter(L, e.col, e.row);
+    if (e.mv) {
+      const a = G.Layout.cellCenter(L, e.mv.from.col, e.mv.from.row);
+      const k = easeInOut(Math.min(1, e.mv.t / e.mv.dur));
+      p = { x: a.x + (p.x - a.x) * k, y: a.y + (p.y - a.y) * k };
+    }
+    if (e.lunge > 0) {
+      const k = Math.sin(e.lunge * Math.PI) * 0.35 * L.board.cell;
+      const dx = L.player.x - p.x, dy = L.player.y - p.y, d = Math.hypot(dx, dy) || 1;
+      p = { x: p.x + dx / d * k, y: p.y + dy / d * k };
+    }
+    // knockback along the impact direction (fast out, spring back)
+    if (e.knock > 0) { const k = Math.sin(e.knock * Math.PI * 0.5) * L.board.cell * 0.13; p = { x: p.x + (e.kdx || 0) * k, y: p.y + (e.kdy != null ? e.kdy : -0.5) * k }; }
+    return p;
+  }
+
+  // pattern index: def.pattern, else order of appearance among enemy defs sharing the same shape
+  let patIdx = null, patN = -1;
+  function patternOf(def) {
+    if (def.pattern != null) return def.pattern | 0;
+    const all = Object.assign({}, (G.Demo && G.Demo.enemies) || {}, (G.Data && G.Data.enemies) || {});
+    const ids = Object.keys(all);
+    if (!patIdx || patN !== ids.length) {
+      patIdx = {}; patN = ids.length;
+      const per = {};
+      for (const id of ids) { const sh = all[id].shape || 'diamond'; per[sh] = (per[sh] || 0); patIdx[id] = per[sh]++; }
+    }
+    return patIdx[def.id] || 0;
+  }
+  function hash(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+  function outlined(g, txt, x, y, size, color, align) {
+    g.font = G.font(size, '800'); g.textAlign = align || 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+    g.lineWidth = 3; g.strokeStyle = 'rgba(8,2,18,0.95)'; g.strokeText(txt, x, y);
+    g.fillStyle = color; g.fillText(txt, x, y);
+  }
+  function traitName(t) { return typeof t === 'string' ? t : t && (t.id || t.type || t.name) || ''; }
+  function drawTraits(g, e, x, y, r, cell, time, color) {
+    const tr = e.traits && e.traits.length ? e.traits : (e.defObj.traits || []);
+    if (!tr.length) return;
+    g.save();
+    for (const t0 of tr) {
+      const t = traitName(t0);
+      if (t === 'explodeOnDeath') {
+        // fuse: orange sparking dot on top
+        const fx = x + r * 0.5, fy = y - r * 0.72;
+        g.strokeStyle = '#ffb04a'; g.lineWidth = 1.5;
+        g.beginPath(); g.moveTo(x + r * 0.2, y - r * 0.45); g.quadraticCurveTo(x + r * 0.55, y - r * 0.5, fx, fy); g.stroke();
+        g.globalCompositeOperation = 'lighter';
+        const s = 9 + 4 * Math.sin(time * 16 + e.seed);
+        g.drawImage(C().glow('#ffb04a'), fx - s / 2, fy - s / 2, s, s);
+        g.globalCompositeOperation = 'source-over';
+      } else if (t === 'split') {
+        g.strokeStyle = 'rgba(255,255,255,0.75)'; g.lineWidth = 1.2;
+        g.beginPath(); g.moveTo(x - r * 0.05, y - r * 0.55); g.lineTo(x + r * 0.08, y - r * 0.15); g.lineTo(x - r * 0.06, y + r * 0.1); g.lineTo(x + r * 0.05, y + r * 0.5); g.stroke();
+      } else if (t === 'armor' || t === 'armored') {
+        g.strokeStyle = Col.rgba('#c8d0ff', 0.8); g.lineWidth = 1.4;
+        g.strokeRect(x - r * 0.95, y - r * 0.95, r * 1.9, r * 1.9);
+        g.strokeRect(x - r * 0.83, y - r * 0.83, r * 1.66, r * 1.66);
+      } else if (t === 'heal' || t === 'healer' || t === 'regen') {
+        const hx = x - r * 0.7, hy = y + r * 0.55;
+        g.fillStyle = '#6dff9a';
+        g.fillRect(hx - 4.5, hy - 1.5, 9, 3); g.fillRect(hx - 1.5, hy - 4.5, 3, 9);
+      } else if (t === 'summon' || t === 'summoner') {
+        g.fillStyle = color; g.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < 3; i++) { const a = time * 2.2 + i * 2.094; g.beginPath(); g.arc(x + Math.cos(a) * r * 1.05, y + Math.sin(a) * r * 1.05, 2.2, 0, Math.PI * 2); g.fill(); }
+        g.globalCompositeOperation = 'source-over';
+      } else if (t === 'slow') {
+        g.fillStyle = 'rgba(160,200,255,0.8)';
+        g.fillRect(x - r * 0.5, y + r * 0.78, r, 2);
+      }
+    }
+    g.restore();
+  }
+
+  // fx-3: 6 unit slots (balance-2 cap 8 -> 6), 3 per side flanking the player: an inner pair stacked with more room
+  // (y ±17) and one outer slot on the centre line, alternating right / left so the bar fills symmetrically.
+  // Outer edge stays clear of the piles (x <= 108) and the end-turn button (x >= 278).
+  const SLOT_ORDER = [[1, 0, -1], [-1, 0, -1], [1, 0, 1], [-1, 0, 1], [1, 1, 0], [-1, 1, 0]];
+  function unitSlot(L, i) {
+    const s = SLOT_ORDER[i % SLOT_ORDER.length], p = L.player;
+    return { x: p.x + s[0] * (s[1] ? 66 : 42), y: p.y + s[2] * 17 };
+  }
+  function crown(g, x, y, w, color) {
+    g.save();
+    g.fillStyle = color; g.strokeStyle = 'rgba(8,2,18,0.9)'; g.lineWidth = 1.5; g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(x - w / 2, y + w * 0.3); g.lineTo(x - w / 2, y - w * 0.15); g.lineTo(x - w / 4, y + w * 0.08); g.lineTo(x, y - w * 0.32);
+    g.lineTo(x + w / 4, y + w * 0.08); g.lineTo(x + w / 2, y - w * 0.15); g.lineTo(x + w / 2, y + w * 0.3); g.closePath();
+    g.stroke(); g.fill();
+    g.restore();
+  }
+  // boss intent plate (pattern step): [name] [sword N] [summon xN] [shield N]
+  function intentPlate(g, L, x, y, it, color, time) {
+    const a = it.action || {};
+    const parts = [];
+    if (a.attack) parts.push({ k: 'sword', v: a.attack, c: '#ff5a78' });
+    if (a.summon && a.summon.length) parts.push({ k: 'summon', v: '×' + a.summon.length, c: '#ff8af0' });
+    if (a.shieldSelf) parts.push({ k: 'shield', v: a.shieldSelf, c: '#9fd4ff' });
+    if (a.shieldAll) parts.push({ k: 'shield', v: '全体' + a.shieldAll, c: '#9fd4ff' });
+    const name = it.name || a.name || '';
+    g.font = G.font(11, '900');
+    let w = 10;
+    const widths = parts.map(p => { const tw = g.measureText(String(p.v)).width + 18; w += tw; return tw; });
+    g.font = G.font(10, '800');
+    const nw = name ? g.measureText(name).width + 10 : 0;
+    w = Math.max(w, nw + 8, 30);
+    const h = name ? 30 : 18;
+    const bx = Math.max(4, Math.min(L.W - w - 4, x - w / 2)), by = y - h;
+    const fresh = Math.max(0, 1 - (time - (it.at || 0)) * 2);
+    g.save();
+    g.fillStyle = 'rgba(14,4,22,0.92)';
+    g.beginPath(); g.roundRect ? g.roundRect(bx, by, w, h, 6) : g.rect(bx, by, w, h); g.fill();
+    g.strokeStyle = parts.length && parts[0].k === 'sword' ? '#ff3b5c' : color; g.lineWidth = 1.2 + fresh * 2; g.stroke();
+    let cy = by + h - 9;
+    if (name) { outlined(g, name, bx + w / 2, by + 8, 10, '#ffe0f0', 'center'); }
+    let cx = bx + (w - widths.reduce((a, b) => a + b, 0)) / 2 + 4;
+    parts.forEach((p, i) => {
+      if (p.k === 'summon') { g.fillStyle = p.c; for (let k = 0; k < 3; k++) { g.beginPath(); g.arc(cx + 2 + k * 3, cy, 1.8, 0, Math.PI * 2); g.fill(); } }
+      else glyph(g, p.k, cx + 5, cy, 10, p.c);
+      outlined(g, p.v, cx + 13, cy + 0.5, 11, '#ffffff', 'left');
+      cx += widths[i];
+    });
+    g.restore();
+  }
+
+  // build the sprites an enemy will need (base, hit/death silhouette) when it spawns, not on its first hit
+  function prewarm(def) {
+    const L = C().L; if (!L || !def) return;
+    const tier = def.tier || 'normal', ts = tier === 'boss' ? 1.35 : tier === 'elite' ? 1.12 : 1;
+    const logical = Math.round(L.board.cell * 1.3 * Math.min(1.6, (def.size || 1) * ts));
+    const shape = def.shape || 'diamond';
+    enemySprite(shape, def.color || '#ff33aa', logical, 'base', patternOf(def));
+    enemySprite(shape, '#fff', logical, 'white');
+  }
+
+  const R = {
+    resolveEnemy, patternOf, prewarm, enemySprite, glyph, enemyPos, shapePath, STATUS_COLOR, unitSlot, crown,
+    relicRect: null, powerRect: null,
+    drawBoard(g, L, shakeX, shakeY) {
+      const px = C().px();
+      const key = px + '|' + L.board.cell + '|' + L.board.x;
+      if (!gridCache || gridKey !== key) { gridCache = buildGrid(L); gridKey = key; }
+      const b = L.board;
+      g.drawImage(gridCache.cv, b.x - gridCache.pad, b.y - gridCache.pad, b.w + gridCache.pad * 2, b.h + gridCache.pad * 2);
+    },
+    // highlight cells: map "c,r" -> true ; style: {color, pulse}
+    drawCellHighlights(g, L, cells, color, alpha, t) {
+      if (!cells || !cells.length) return;
+      const b = L.board, s = b.cell;
+      g.save();
+      g.globalCompositeOperation = 'lighter';
+      g.fillStyle = Col.rgba(color, Math.min(0.5, 0.16 * alpha));
+      g.strokeStyle = Col.rgba(color, Math.min(1, 0.9 * alpha));
+      g.lineWidth = 1.5;
+      g.beginPath();
+      for (const c of cells) g.rect(b.x + c.col * s + 3, b.y + c.row * s + 3, s - 6, s - 6);
+      g.fill(); g.stroke();
+      // corner brackets
+      g.lineWidth = 2.5; g.beginPath();
+      const k = s * 0.2;
+      for (const c of cells) {
+        const x0 = b.x + c.col * s + 4, y0 = b.y + c.row * s + 4, x1 = x0 + s - 8, y1 = y0 + s - 8;
+        g.moveTo(x0, y0 + k); g.lineTo(x0, y0); g.lineTo(x0 + k, y0);
+        g.moveTo(x1 - k, y0); g.lineTo(x1, y0); g.lineTo(x1, y0 + k);
+        g.moveTo(x1, y1 - k); g.lineTo(x1, y1); g.lineTo(x1 - k, y1);
+        g.moveTo(x0 + k, y1); g.lineTo(x0, y1); g.lineTo(x0, y1 - k);
+      }
+      g.stroke();
+      g.restore();
+    },
+    drawEnemies(g, L, model, time) {
+      const cell = L.board.cell;
+      const list = model.enemyList;
+      const lastRow = L.board.rows - 1;
+      // pass 1: contact-row danger glow (under everything)
+      g.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (e.dying > 0 || e.spawnT < 1 || e.status.freeze > 0) continue;
+        if (e.row !== lastRow && !(e.defObj.ranged || e.ranged)) continue;
+        const p = enemyPos(L, e);
+        g.globalAlpha = 0.22 + 0.16 * Math.sin(time * 5 + e.seed);
+        g.drawImage(C().glow('#ff2050'), p.x - cell * 0.62, p.y - cell * 0.3, cell * 1.24, cell * 1.05);
+      }
+      g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        const def = e.defObj;
+        const p = enemyPos(L, e);
+        const tier = def.tier || 'normal';
+        const tierScale = tier === 'boss' ? 1.35 : tier === 'elite' ? 1.12 : 1;
+        const sz = Math.min(1.6, (def.size || 1) * tierScale);
+        let scale = 1, alpha = 1, yOff = 0;
+        if (e.spawnT < 1) { const k = Math.min(1, e.spawnT); scale = Math.max(0.01, easeOutBack(k)); yOff = -(1 - k) * cell * 0.7; alpha = Math.min(1, k * 2); }
+        if (e.dying > 0) { scale = e.silent ? Math.max(0.2, 1 - e.dying * 2) : 1 + e.dying * 2.5; alpha = Math.max(0, 1 - e.dying * 5.5); }
+        const frozen = e.status.freeze > 0;
+        const bob = frozen || e.dying > 0 ? 0 : Math.sin(time * 3 + e.seed) * cell * 0.03;
+        const pulse = frozen ? 1 : 1 + Math.sin(time * 4 + e.seed * 2) * 0.03;
+        const chg = e.charge > 0 ? e.charge : 0;
+        const logical = Math.round(cell * 1.3 * sz);
+        const dw = logical * scale * pulse * (1 + chg * 0.18) * (1 + Math.min(1, e.flash || 0) * 0.08);
+        const x = p.x, y = p.y + bob + yOff;
+        const shape = def.shape || 'diamond', color = def.color || '#ff33aa';
+        const pat = patternOf(def);
+        const r0 = cell * 0.44 * sz;
+        // boss / elite aura
+        if (e.dying <= 0 && tier !== 'normal') {
+          g.save(); g.translate(x, y); g.globalCompositeOperation = 'lighter';
+          if (tier === 'boss') {
+            g.globalAlpha = 0.35 + 0.1 * Math.sin(time * 2);
+            g.drawImage(C().glow(color), -r0 * 1.9, -r0 * 1.9, r0 * 3.8, r0 * 3.8);
+            g.globalAlpha = 0.85; g.strokeStyle = color; g.lineWidth = 2;
+            g.setLineDash([6, 5]); g.rotate(time * 0.8);
+            g.beginPath(); g.arc(0, 0, r0 * 1.12, 0, Math.PI * 2); g.stroke();
+            g.rotate(-time * 1.8); g.setLineDash([2, 7]); g.globalAlpha = 0.6;
+            g.beginPath(); g.arc(0, 0, r0 * 1.25, 0, Math.PI * 2); g.stroke();
+            g.setLineDash([]);
+          } else {
+            g.globalAlpha = 0.55; g.strokeStyle = color; g.lineWidth = 1.2;
+            g.beginPath(); g.arc(0, 0, r0 * 1.05, 0, Math.PI * 2); g.stroke();
+          }
+          g.restore();
+        }
+        // status outline (qa Q7: icon + outline + stack count; never tint the whole enemy)
+        if (e.dying <= 0 && e.spawnT >= 1) {
+          const sc = frozen ? STATUS_COLOR.freeze : e.status.burn > 0 ? STATUS_COLOR.burn : e.status.shock > 0 ? STATUS_COLOR.shock : null;
+          if (sc) {
+            const bx0 = L.board.x + e.col * cell + 3, by0 = L.board.y + e.row * cell + 3, bs = cell - 6;
+            g.save();
+            g.strokeStyle = sc; g.lineWidth = frozen ? 2 : 1.5;
+            g.globalAlpha = frozen ? 0.9 : 0.55 + 0.25 * Math.sin(time * 8 + e.seed);
+            g.beginPath(); g.roundRect ? g.roundRect(bx0, by0, bs, bs, 6) : g.rect(bx0, by0, bs, bs); g.stroke();
+            if (frozen) { // frost corners
+              g.lineWidth = 2.5; g.globalAlpha = 1; const k = bs * 0.22;
+              g.beginPath();
+              g.moveTo(bx0, by0 + k); g.lineTo(bx0, by0); g.lineTo(bx0 + k, by0);
+              g.moveTo(bx0 + bs - k, by0 + bs); g.lineTo(bx0 + bs, by0 + bs); g.lineTo(bx0 + bs, by0 + bs - k);
+              g.stroke();
+            }
+            g.restore();
+          } else if (e.thawGuard) {
+            // balance-3 解冻免疫: thin dashed cyan box + a struck-through snowflake in the top-left corner
+            const bx0 = L.board.x + e.col * cell + 3, by0 = L.board.y + e.row * cell + 3, bs = cell - 6;
+            g.save();
+            g.strokeStyle = '#9fe6ff'; g.lineWidth = 1.2; g.globalAlpha = 0.6;
+            g.setLineDash([4, 4]); g.lineDashOffset = -time * 8;
+            g.beginPath(); g.roundRect ? g.roundRect(bx0, by0, bs, bs, 6) : g.rect(bx0, by0, bs, bs); g.stroke();
+            g.setLineDash([]); g.globalAlpha = 0.95;
+            const ix = bx0 + 8, iy = by0 + 8;
+            glyph(g, 'freeze', ix, iy, 9, '#9fe6ff');
+            g.strokeStyle = '#ff5a78'; g.lineWidth = 1.6;
+            g.beginPath(); g.moveTo(ix - 5, iy + 5); g.lineTo(ix + 5, iy - 5); g.stroke();
+            g.restore();
+          }
+        }
+        g.globalAlpha = alpha;
+        const variant = e.dying > 0 && !e.silent ? 'white' : 'base';
+        const spr = enemySprite(shape, color, logical, variant, pat);
+        const rotA = shape === 'hex' || shape === 'star' ? time * 0.6 + e.seed : 0;
+        if (rotA) { g.save(); g.translate(x, y); g.rotate(frozen ? e.seed : rotA); g.drawImage(spr, -dw / 2, -dw / 2, dw, dw); g.restore(); }
+        else g.drawImage(spr, x - dw / 2, y - dw / 2, dw, dw);
+        if (frozen && e.dying <= 0 && e.spawnT >= 1) drawIce(g, e, x, y, dw, logical, shape, rotA ? e.seed : 0, time);
+        else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw, logical, shape, rotA ? e.seed : 0);
+        // attack wind-up: red overdrive
+        if (chg > 0.02 && e.dying <= 0) {
+          g.globalCompositeOperation = 'lighter'; g.globalAlpha = chg * 0.9;
+          g.drawImage(enemySprite(shape, '#ff2040', logical, 'tint'), x - dw / 2, y - dw / 2, dw, dw);
+          g.globalCompositeOperation = 'source-over';
+        }
+        // hit flash: white-hot (flash > 1 = extra bright second pass)
+        if (e.flash > 0.02 && e.dying <= 0) {
+          g.globalCompositeOperation = 'lighter';
+          const fw = dw * (1 + Math.min(1.8, e.flash) * 0.12);
+          g.globalAlpha = Math.min(1, e.flash) * alpha;
+          g.drawImage(enemySprite(shape, e.flashColor || '#ffffff', logical, 'white'), x - fw / 2, y - fw / 2, fw, fw);
+          if (e.flash > 1) { g.globalAlpha = Math.min(1, e.flash - 1) * 0.6 * alpha; g.drawImage(C().glow('#ffffff'), x - fw * 0.55, y - fw * 0.55, fw * 1.1, fw * 1.1); }
+          g.globalCompositeOperation = 'source-over';
+        }
+        if (e.status.shock > 0 && e.dying <= 0 && ((time * 20 + e.seed * 7) | 0) % 3 === 0) {
+          g.globalAlpha = 0.9; g.globalCompositeOperation = 'lighter';
+          g.strokeStyle = '#d6a6ff'; g.lineWidth = 1.3;
+          g.beginPath();
+          const ph = Math.floor(time * 20);
+          for (let k = 0; k < 2; k++) {
+            const a = hash(e.seed * 13 + ph * 7 + k) * 6.28, ra = cell * 0.28, rb = cell * 0.48;
+            g.moveTo(x + Math.cos(a) * ra, y + Math.sin(a) * ra);
+            g.lineTo(x + Math.cos(a + 0.3) * (ra + rb) / 2 + (hash(ph + k * 3 + e.seed) - 0.5) * 6, y + Math.sin(a + 0.3) * (ra + rb) / 2);
+            g.lineTo(x + Math.cos(a) * rb, y + Math.sin(a) * rb);
+          }
+          g.stroke();
+          g.globalCompositeOperation = 'source-over';
+        }
+        g.globalAlpha = 1;
+        if (e.dying > 0 || e.spawnT < 0.6) continue;
+        // trait badges (explode fuse, split cracks, armor frame, heal cross, summon orbit, slow bar)
+        drawTraits(g, e, x, y, r0, cell, time, color);
+        // enemy shield bubble; its number sits on a blue chip at the bubble's left edge (playtest-2 N-c: as a plain
+        // number next to the hp it read as "16 8")
+        if (e.shield > 0) {
+          g.save(); g.globalCompositeOperation = 'lighter';
+          g.strokeStyle = 'rgba(90,184,255,0.85)'; g.lineWidth = 2;
+          g.beginPath(); g.arc(x, y, cell * 0.44 * Math.min(1.3, sz), 0, Math.PI * 2); g.stroke();
+          g.restore();
+          shieldChip(g, x - cell * 0.5 + 2, p.y - cell * 0.05, e.shield);
+        }
+        // hp: always visible (playtest: 7 hp and 5 hp enemies must look different). Normal enemies: thin bar + the
+        // number at its right end; elites / boss: wider bar with the number above it.
+        const normal = tier === 'normal';
+        const bw = normal ? cell * 0.42 : cell * 0.62 * Math.min(1.3, sz);
+        const bx = normal ? x - bw / 2 - cell * 0.09 : x - bw / 2, by = p.y + cell * 0.36 * Math.min(1.25, sz);
+        if (e.maxHp > 0) {
+          const k = Math.max(0, Math.min(1, e.hp / e.maxHp));
+          g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(bx - 1, by - 1, bw + 2, 5);
+          if (e.hpGhost > e.hp) { g.fillStyle = 'rgba(255,255,255,0.75)'; g.fillRect(bx, by, bw * Math.min(1, e.hpGhost / e.maxHp), 3); }
+          g.fillStyle = k > 0.5 ? '#5dff9a' : k > 0.25 ? '#ffd44a' : '#ff4a6a';
+          g.fillRect(bx, by, bw * k, 3);
+          const hpTxt = Math.max(0, Math.ceil(e.hp));
+          if (!normal) outlined(g, hpTxt, x, by - 6, 11, '#ffffff', 'center');
+          else outlined(g, hpTxt, bx + bw + 2.5, by + 1.5, 10, k < 1 ? '#ffffff' : '#d8ffe4', 'left');
+        }
+        // boss / elite name plate
+        if (tier === 'boss' && def.name) {
+          g.font = G.font(10, '800');
+          const tw = g.measureText(def.name).width + 12, ny = by + 11;
+          g.fillStyle = 'rgba(10,4,20,0.85)'; g.fillRect(x - tw / 2, ny - 7, tw, 14);
+          g.strokeStyle = color; g.lineWidth = 1; g.strokeRect(x - tw / 2 + 0.5, ny - 6.5, tw - 1, 13);
+          g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(def.name, x, ny + 0.5);
+        }
+        // on-grid hints (qa Q7 / enemies.md "提示")
+        const trs = e.traits && e.traits.length ? e.traits : (def.traits || []);
+        if (!frozen && trs.indexOf('selfDestruct') >= 0 && e.row >= lastRow - 1) {
+          const blink = 0.5 + 0.5 * Math.sin(time * 12);
+          g.save(); g.globalAlpha = 0.5 + 0.5 * blink;
+          g.strokeStyle = '#ff3b5c'; g.lineWidth = 2;
+          g.beginPath(); g.roundRect ? g.roundRect(L.board.x + e.col * cell + 2, L.board.y + e.row * cell + 2, cell - 4, cell - 4, 6) : g.rect(L.board.x + e.col * cell + 2, L.board.y + e.row * cell + 2, cell - 4, cell - 4); g.stroke();
+          g.restore();
+          outlined(g, e.row >= lastRow ? '自爆!' : '下回合自爆', x, p.y - r0 - 4, 10, blink > 0.5 ? '#ff5a78' : '#ffd0d8', 'center');
+        }
+        if (!frozen && trs.indexOf('spawner') >= 0) {
+          const max = def.spawnMax != null ? def.spawnMax : Infinity, left = max - (e.spawned || 0);
+          const n = Math.min(def.spawnCount != null ? def.spawnCount : 1, left);
+          if (n > 0) outlined(g, '+' + n, x + r0 * 0.9, p.y - r0 * 0.75, 11, '#b6ff6a', 'center');
+        }
+        if (def.ranged || e.ranged) {
+          const cx0 = x - r0 * 0.95, cy0 = p.y + r0 * 0.55, cr = 4.5;
+          g.save(); g.strokeStyle = '#ff6a80'; g.lineWidth = 1.3;
+          g.beginPath(); g.arc(cx0, cy0, cr, 0, Math.PI * 2);
+          g.moveTo(cx0 - cr - 2, cy0); g.lineTo(cx0 - 1.5, cy0); g.moveTo(cx0 + 1.5, cy0); g.lineTo(cx0 + cr + 2, cy0);
+          g.moveTo(cx0, cy0 - cr - 2); g.lineTo(cx0, cy0 - 1.5); g.moveTo(cx0, cy0 + 1.5); g.lineTo(cx0, cy0 + cr + 2);
+          g.stroke(); g.restore();
+        }
+        // tier marks: elite = gold crown, boss = big pink crown
+        if (tier === 'elite') crown(g, x, p.y - r0 - 8, 12, '#ffcc33');
+        else if (tier === 'boss') crown(g, x, p.y - r0 - 8, 18, '#ff5ad8');
+        // boss intent (pattern step announced at the start of the player turn)
+        const it = model.intents && model.intents[e.uid];
+        if (it) {
+          let iy = p.y - r0 - (tier === 'boss' ? 18 : 10);
+          if (iy - 30 < L.board.y - 4) iy = by + (tier === 'boss' ? 50 : 34);
+          intentPlate(g, L, x, iy, it, color, time);
+        }
+        // lock-on reticle
+        if (model.lockUid === e.uid) {
+          g.save(); g.translate(x, p.y); g.rotate(time * 2);
+          g.strokeStyle = '#ff3b5c'; g.lineWidth = 2; const rr = r0 * 1.15;
+          g.beginPath();
+          for (let k = 0; k < 4; k++) { g.rotate(Math.PI / 2); g.moveTo(rr, -rr * 0.35); g.lineTo(rr, rr * 0.35); g.moveTo(rr + 2, 0); g.lineTo(rr + 7, 0); }
+          g.stroke(); g.restore();
+        }
+        // status icons (stack counts outlined, >= 10px)
+        let ix = x - cell * 0.38;
+        const iy = p.y - cell * 0.38;
+        for (const st of STATUS_KEYS.concat(Object.keys(e.status).filter(k => !STATUS_COLOR[k]))) {
+          const v = e.status[st];
+          if (!(v > 0) || ix > x + cell * 0.3) continue;
+          if (STATUS_COLOR[st]) glyph(g, st, ix + 5, iy, 10, STATUS_COLOR[st]);
+          else glyph(g, 'gold', ix + 5, iy, 9, '#d8deff'); // status the renderer doesn't know yet: neutral diamond + count
+          outlined(g, v, ix + 10.5, iy + 1, 10, '#ffffff', 'left');
+          ix += 18;
+        }
+        // intent: contact-row / ranged attacker shows its attack
+        if ((e.row === lastRow || def.ranged || e.ranged) && !frozen && !it) {
+          const atk = e.atk != null ? e.atk : def.atk;
+          if (atk) {
+            outlined(g, atk, x + cell * 0.46, iy + 1, 11, '#ff6a80', 'right');
+            glyph(g, 'sword', x + cell * 0.46 - 14, iy, 9, '#ff3b5c');
+          }
+        }
+      }
+      g.globalAlpha = 1;
+    },
+    drawPlayer(g, L, model, time) {
+      const p = L.player, px = C().px();
+      const key = px + '|' + p.r;
+      if (!ringCache || ringKey !== key) { ringCache = buildRing(L); ringKey = key; }
+      const s = ringCache.size * (1 + (model.playerPulse || 0) * 0.12);
+      // ground glow
+      g.globalCompositeOperation = 'lighter';
+      g.globalAlpha = 0.35;
+      g.drawImage(C().glow('#44eeff'), p.x - p.r * 2.6, p.y - p.r * 1.2, p.r * 5.2, p.r * 2.4);
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'source-over';
+      g.drawImage(ringCache.cv, p.x - s / 2, p.y - s / 2, s, s);
+      // rotating arcs
+      g.save(); g.translate(p.x, p.y);
+      g.globalCompositeOperation = 'lighter';
+      g.strokeStyle = 'rgba(68,238,255,0.8)'; g.lineWidth = 2;
+      g.rotate(time * 1.6);
+      g.beginPath(); g.arc(0, 0, p.r + 7, 0, 1.1); g.stroke();
+      g.beginPath(); g.arc(0, 0, p.r + 7, Math.PI, Math.PI + 1.1); g.stroke();
+      g.rotate(-time * 3.4);
+      g.strokeStyle = 'rgba(255,51,170,0.7)'; g.lineWidth = 1.5;
+      g.beginPath(); g.arc(0, 0, p.r - 7, 0.4, 1.6); g.stroke();
+      g.beginPath(); g.arc(0, 0, p.r - 7, Math.PI + 0.4, Math.PI + 1.6); g.stroke();
+      g.restore();
+      g.globalCompositeOperation = 'source-over';
+      // hurt flash
+      if (model.playerFlash > 0) {
+        g.globalCompositeOperation = 'lighter';
+        g.globalAlpha = model.playerFlash;
+        g.drawImage(C().glow('#ff3b5c'), p.x - p.r * 2.2, p.y - p.r * 2.2, p.r * 4.4, p.r * 4.4);
+        g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+      }
+      // block hexagon
+      if (model.block > 0) {
+        g.save(); g.translate(p.x, p.y);
+        g.globalCompositeOperation = 'lighter';
+        const rr = p.r + 14 + (model.blockPulse || 0) * 6;
+        g.strokeStyle = 'rgba(90,184,255,0.9)'; g.lineWidth = 2.5;
+        g.fillStyle = 'rgba(90,184,255,0.08)';
+        g.beginPath();
+        for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * rr, Math.sin(a) * rr); }
+        g.closePath(); g.fill(); g.stroke();
+        g.restore();
+        g.globalCompositeOperation = 'source-over';
+        g.font = G.font(12, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillStyle = '#bfe4ff';
+        g.fillText(model.block, p.x, p.y - p.r - 22);
+      }
+      // units (up to 6): fixed slots flanking the player, fly out from the core when summoned
+      if (model.units && model.units.length) {
+        for (const u of model.units) {
+          const ud = G.Data && G.Data.units && G.Data.units[u.unit];
+          const slot = unitSlot(L, u.slot || 0);
+          const k = Math.min(1, u.spawnT == null ? 1 : u.spawnT), e = easeOutBack(k);
+          const ux = p.x + (slot.x - p.x) * Math.min(1, e), uy = p.y + (slot.y - p.y) * Math.min(1, e) + Math.sin(time * 3 + (u.slot || 0) * 1.7) * 1.5 + (u.recoil || 0) * 3;
+          u.x = ux; u.y = uy;
+          // overflow summon (fx-3): the unit swells for a moment (u.pop)
+          const pop = u.pop > 0 ? 1 + Math.sin(Math.min(1, (1 - u.pop) * 1.6) * Math.PI) * 0.45 : 1;
+          const color = (ud && ud.color) || '#7dff8a', size = 25 * Math.max(0.2, e) * pop;
+          if (u.flash > 0) {
+            g.globalCompositeOperation = 'lighter'; g.globalAlpha = Math.min(1, u.flash) * 0.8;
+            const gs = 20 * Math.min(1.5, Math.max(1, u.flash));
+            g.drawImage(C().glow(color), ux - gs, uy - gs, gs * 2, gs * 2);
+            g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+          }
+          g.drawImage(enemySprite((ud && ud.shape) || 'triangle', color, 25, 'base', 3), ux - size / 2, uy - size / 2, size, size);
+          const atk = (u.atk || 0) + (u.tempAtk || 0);
+          if (k >= 1 && atk) outlined(g, atk, ux + 10, uy + 9, u.pop > 0 ? 11 : 9, u.tempAtk || u.pop > 0 ? '#ffe14a' : '#d8ffe0', 'center');
+        }
+      }
+    },
+    drawTopBar(g, L, model, time) {
+      const t = L.topBar;
+      const bg = g.createLinearGradient(0, 0, 0, t.y + t.h);
+      bg.addColorStop(0, 'rgba(10,6,30,0.95)'); bg.addColorStop(1, 'rgba(10,6,30,0.55)');
+      g.fillStyle = bg; g.fillRect(0, 0, t.w, t.y + t.h);
+      g.fillStyle = 'rgba(68,238,255,0.5)'; g.fillRect(0, t.y + t.h - 1, t.w, 1);
+      g.save(); g.translate(0, t.y);
+      // HP
+      const hx = 12, hy = 14, hw = 128, hh = 14;
+      glyph(g, 'heart', hx + 7, hy + 7, 14, '#ff3b7a');
+      const k = model.maxHp ? Math.max(0, Math.min(1, model.hp / model.maxHp)) : 0;
+      g.fillStyle = 'rgba(255,255,255,0.08)'; g.fillRect(hx + 18, hy, hw, hh);
+      if (model.hpGhost > model.hp) { g.fillStyle = 'rgba(255,255,255,0.6)'; g.fillRect(hx + 18, hy, hw * Math.min(1, model.hpGhost / model.maxHp), hh); }
+      const hg = g.createLinearGradient(hx + 18, 0, hx + 18 + hw, 0);
+      hg.addColorStop(0, '#ff2a6a'); hg.addColorStop(1, '#ff7a9a');
+      g.fillStyle = hg; g.fillRect(hx + 18, hy, hw * k, hh);
+      g.strokeStyle = 'rgba(255,90,140,0.8)'; g.lineWidth = 1; g.strokeRect(hx + 18.5, hy + 0.5, hw - 1, hh - 1);
+      g.font = G.font(11, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = '#fff'; g.fillText(Math.max(0, model.hp | 0) + ' / ' + (model.maxHp | 0), hx + 18 + hw / 2, hy + hh / 2 + 0.5);
+      // block + turn line
+      g.textAlign = 'left'; g.font = G.font(11, '700');
+      let lx = hx + 18;
+      if (model.block > 0) { glyph(g, 'shield', lx + 5, hy + 27, 11, '#5ab8ff'); g.fillStyle = '#9fd4ff'; g.fillText(model.block, lx + 13, hy + 27.5); lx += 38; }
+      g.fillStyle = 'rgba(200,210,255,0.65)';
+      g.fillText('回合 ' + (model.turn || 1), lx, hy + 27.5);
+      // powers: small icons with stack counts after the turn label (tap -> list)
+      const pids = Object.keys(model.powers || {}).filter(id => model.powers[id]);
+      R.powerRect = null;
+      if (pids.length && G.UI) {
+        let px0 = lx + g.measureText('回合 ' + (model.turn || 1)).width + 8;
+        const maxN = Math.max(1, Math.floor((168 - px0) / 22));
+        const n = Math.min(pids.length, pids.length > maxN ? maxN - 1 : maxN);
+        const x0 = px0;
+        for (let i = 0; i < n; i++) {
+          const id = pids[i], ft = model.powerFlash && model.powerFlash[id] != null ? Math.max(0, 1 - (time - model.powerFlash[id]) / 0.6) : 0;
+          G.UI.powerIcon(g, id, px0 + 8, hy + 27, 16, { flash: ft });
+          outlined(g, model.powers[id], px0 + 15, hy + 32, 9, '#ffe0f8', 'center');
+          px0 += 22;
+        }
+        if (pids.length > n) { g.font = G.font(10, '900'); g.fillStyle = '#ff8af0'; g.textAlign = 'left'; g.fillText('+' + (pids.length - n), px0, hy + 27.5); px0 += 18; }
+        R.powerRect = { x: x0 - 4, y: t.y + hy + 4, w: Math.max(48, px0 - x0 + 8), h: 48 };
+      }
+      // energy orb (center)
+      const ex = 195, ey = 28, er = 19;
+      g.globalCompositeOperation = 'lighter';
+      g.globalAlpha = 0.6 + 0.25 * Math.sin(time * 3) + (model.energyPulse || 0);
+      g.drawImage(C().glow('#ffd84a'), ex - er * 1.9, ey - er * 1.9, er * 3.8, er * 3.8);
+      g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+      g.fillStyle = '#1a1405'; g.beginPath(); g.arc(ex, ey, er, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = model.energy > 0 ? '#ffe14a' : '#776a30'; g.lineWidth = 2.5; g.stroke();
+      g.font = G.font(17, '900'); g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = model.energy > 0 ? '#fff7c8' : '#8a7f50';
+      g.fillText(model.energy, ex, ey + 1);
+      g.font = G.font(10, '700'); g.fillStyle = 'rgba(255,230,120,0.8)';
+      g.fillText('能量', ex, ey + er + 6);
+      // right: wave + gold (the corner speaker button sits at the far right, see G.Audio.drawButton)
+      const rx = t.w - 60;
+      g.textAlign = 'right';
+      g.font = G.font(12, '800'); g.fillStyle = '#ff7ad0';
+      g.fillText('波次 ' + (model.wave || 1) + '/' + (model.waveTotal || 1), rx, 20);
+      g.font = G.font(12, '800'); g.fillStyle = '#ffe14a';
+      const gs = String(model.gold | 0);
+      g.fillText(gs, rx, 40);
+      const gw = g.measureText(gs).width;
+      glyph(g, 'gold', rx - 8 - gw, 40, 11, '#ffe14a');
+      g.restore();
+    },
+    drawQueue(g, L, model, time) {
+      const q = L.queue;
+      const n = model.queueCount | 0;
+      // relic bar: small icons at the left end of the strip (tap -> list), flash when they trigger
+      const rel = model.relics || [];
+      R.relicRect = null;
+      if (rel.length && G.UI) {
+        const maxN = 4, shown = Math.min(rel.length, rel.length > maxN ? maxN - 1 : maxN);
+        for (let i = 0; i < shown; i++) {
+          const id = rel[i], ft = model.relicFlash && model.relicFlash[id] != null ? Math.max(0, 1 - (time - model.relicFlash[id]) / 0.7) : 0;
+          G.UI.relicIcon(g, id, q.x + 9 + i * 21, q.y + q.h / 2, 18, { flash: ft, scale: 1 + ft * 0.35 });
+        }
+        if (rel.length > shown) { g.font = G.font(10, '900'); g.fillStyle = '#ffe14a'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText('+' + (rel.length - shown), q.x + shown * 21 + 1, q.y + q.h / 2); }
+        R.relicRect = { x: q.x - 4, y: q.y - 13, w: Math.max(48, shown * 21 + (rel.length > shown ? 22 : 4)), h: 48 };
+      }
+      g.textBaseline = 'middle';
+      if (n <= 0) {
+        g.font = G.font(10, '600'); g.textAlign = 'center';
+        g.fillStyle = 'rgba(150,160,200,0.4)';
+        g.fillText('— 队列已空 —', q.x + q.w / 2, q.y + q.h / 2);
+        return;
+      }
+      // chevrons pulsing toward the board
+      const a = 0.4 + 0.3 * Math.sin(time * 5);
+      g.strokeStyle = 'rgba(255,51,170,' + a + ')'; g.lineWidth = 1.5;
+      g.beginPath();
+      for (let c = 0; c < L.board.cols; c++) {
+        const cx = L.board.x + (c + 0.5) * L.board.cell, cy = q.y + q.h - 6;
+        g.moveTo(cx - 6, cy - 3); g.lineTo(cx, cy + 2); g.lineTo(cx + 6, cy - 3);
+      }
+      g.stroke();
+      // centered pill: mini shapes + count
+      const prev = model.queuePreview || [];
+      const shown = Math.min(prev.length, 5);
+      const label = '排队 ' + n;
+      g.font = G.font(11, '800');
+      const tw = g.measureText(label).width;
+      const pw = tw + 16 + shown * 13, ph = 16;
+      const px0 = q.x + q.w / 2 - pw / 2, py0 = q.y + 1;
+      g.fillStyle = 'rgba(20,6,30,0.9)';
+      g.strokeStyle = 'rgba(255,51,170,0.8)'; g.lineWidth = 1;
+      g.beginPath(); g.roundRect ? g.roundRect(px0, py0, pw, ph, 8) : g.rect(px0, py0, pw, ph); g.fill(); g.stroke();
+      for (let i = 0; i < shown; i++) {
+        const d = resolveEnemy(prev[i]);
+        g.drawImage(enemySprite(d.shape || 'diamond', d.color || '#ff33aa', 16, 'base'), px0 + 6 + i * 13, py0, 14, 14);
+      }
+      g.fillStyle = '#ffd0ee'; g.textAlign = 'left';
+      g.fillText(label, px0 + 9 + shown * 13, py0 + ph / 2 + 0.5);
+    },
+  };
+  G.BattleRender = R;
+})();

@@ -1,0 +1,483 @@
+// One run: map navigation, node resolution, rewards, rest, events, acts. Auto-saves via G.Save.
+// All run randomness flows through run.rngState (G.Run.useRng), so a reloaded save replays identically.
+(function () {
+  // ---- Tunable numbers: docs/content/balance.md §2 (Task 6 may still tune them). ----
+  G.Balance = {
+    acts: 3,
+    startHp: 75,
+    startGold: 99,
+    startDeck: ['strike', 'strike', 'strike', 'strike', 'strike', 'defend', 'defend', 'defend', 'defend'],
+    starterPool: ['static_arc', 'ignite', 'cold_snap', 'assemble_bot'], // newRun offers `starterChoices` of these (pending 'starter')
+    starterChoices: 3,
+    startRelics: [],
+    restHealPct: 0.3,          // rest: heal floor(maxHp * pct)
+    actHealPct: 0.5,           // entering the next act heals this share of missing hp
+    eventMinHp: 1,             // event hp loss never drops below this
+    goldReward: {              // [lo, hi] per combat type and act
+      fight: { 1: [14, 20], 2: [18, 24], 3: [22, 28] },
+      elite: { 1: [30, 40], 2: [35, 45], 3: [40, 50] },
+      boss: { 1: [70, 70], 2: [85, 85], 3: [85, 85] },
+    },
+    chestGold: { 1: [25, 40], 2: [30, 45], 3: [35, 50] }, // chest: gold + a relic if one is left
+    cardChoices: 3,
+    cardRarity: {              // weights per combat type
+      fight: { common: 60, uncommon: 33, rare: 7 },
+      elite: { common: 40, uncommon: 45, rare: 15 },
+      boss: {                  // by act (qa 平衡请求 4): act 1 rares are all minAct 2, so act 1 gives uncommons on purpose
+        1: { common: 0, uncommon: 100, rare: 0 },
+        2: { common: 0, uncommon: 0, rare: 100 },
+        3: { common: 0, uncommon: 0, rare: 100 },
+      },
+    },
+    rarePerAct: 3,             // fight / elite rewards: rare weight +3 per act after act 1 (taken from common)
+    rewardUpgrade: { 1: 0, 2: 0.10, 3: 0.25 }, // chance each reward card comes upgraded (not boss rewards)
+    mainSchoolSlot: 0.75,      // reward slot 1 comes from the main school with this chance
+    starterSchoolBonus: 3,     // main school: the school picked at the start counts this many extra cards (balance-2 M1)
+    secondSchoolSlot: 0.4,     // reward slot 2 comes from the second school (>= secondSchoolMin cards) with this chance
+    secondSchoolMin: 2,
+    freshness: { mult: 0.5, min: 0.125 }, // a card already offered this run: weight x mult per time seen, never below min
+    shatter: { pct: 0.2, min: 2 }, // base rule: a frozen enemy that dies deals round(maxHp x pct) to the 8 cells around it
+    thawGuard: true,           // balance-3: a freeze that runs out leaves the enemy immune to freeze through its next enemy turn
+    frostChill: true,          // balance-4: a freeze that can't land (thaw guard / freeze resist) gives weak instead...
+    frostChillCap: 1,          // ...topping weak up to at most this many stacks
+    frostChillRest: 2,         // ...and an enemy chilled in turn T can't be chilled again before turn T + 1 + rest (balance-4 sim: 0 -> ~60%)
+    relicTilt: 0.5,            // elite / chest relics: chance to pick from main school + neutral
+    relicRarity: { common: 50, uncommon: 33, rare: 17 },
+    eliteRelic: true,
+    bossRelic: true,
+    bossRelicChoices: 3,       // boss reward: choose 1 of up to this many boss relics (G.Run.takeRelic)
+    firstEliteGuarantee: true, // first elite reward: slot 1 = a main-school uncommon power not owned yet (§2.5)
+    unitOverflowAtk: 1,        // summon with a full unit row: the weakest unit gets this much atk instead (balance-2)
+    easyFights: 2,             // first N normal fights of an act use encounters[act].easy when that act has one
+    ownedRelicGold: 60,        // event relic{id} already owned -> this much gold instead
+    actScale: {                // enemy hp/atk multipliers per act (applied in G.Combat.spawn via encounter.scale)
+      1: { hp: 1, atk: 1 },
+      2: { hp: 2.0, atk: 2.0 },
+      3: { hp: 1.8, atk: 2.6 },
+    },
+    // qa 平衡请求 2: enemies that join mid-combat (wave deploy / queue refill, not the opening board, not trait spawns) get
+    // round(maxHp x act share) shield for one round (G.Combat: enemyShield{entry:true}, then {expired:true}). 0 = off.
+    entryShield: { act: { 1: 0, 2: 0.5, 3: 0 } },
+    map: {
+      floors: 12, minWidth: 2, maxWidth: 4, slots: 7,
+      diagonalChance: 0.5,     // staircase edges: chance to advance both sides at once (fewer branches)
+      fixedRows: { 0: 'fight', 5: 'chest', 10: 'rest' },
+      weights: { fight: 35, event: 28, elite: 10, rest: 10, shop: 8, chest: 5 },
+      eliteMinRow: 4, restMinRow: 4, shopMinRow: 2,
+      minFights: 4,            // every start-to-boss path has at least this many normal fights (qa 平衡请求 5, playtest P2)
+      maxEventRun: 2,          // ...and never more than this many events in a row
+    },
+    shop: {
+      cardSlots: ['main', 'main', 'school', 'school', 'neutral'], // main school / random school / neutral
+      cardRarity: { common: 55, uncommon: 35, rare: 10 },
+      cardPrice: { common: [45, 55], uncommon: [70, 85], rare: [135, 160] },
+      discounts: 1, discountMult: 0.5,   // this many random cards at this price multiplier (discount:true)
+      relicSlots: ['common', 'uncommon', { rare: 50, uncommon: 50 }],
+      relicPrice: { common: [140, 160], uncommon: [190, 215], rare: [250, 280], boss: [300, 320] },
+      removeBase: 75, removeStep: 25,
+    },
+  };
+
+  // ---- helpers ----
+  function useRng(run, fn) {
+    const rng = G.RNG.fromState(run.rngState);
+    const out = fn(rng);
+    run.rngState = rng.getState();
+    return out;
+  }
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  function currentNode(run) { return run.nodeId ? G.Map.node(run.map, run.nodeId) : null; }
+  function pendingKind(run) { return run.pending ? run.pending.kind : null; }
+  function addRelic(run, id) {
+    if (!id || run.relics.includes(id)) return false;
+    run.relics.push(id);
+    const def = G.Data.relics[id];
+    if (def && def.counter != null && run.relicState[id] === undefined) run.relicState[id] = def.counter;
+    return true;
+  }
+  function byAct(table, act) { return table[act] || table[1]; }
+
+  // New run: 5 strike + 4 defend, then run.pending = {kind:'starter', payload:{choices:[3 school starters]}};
+  // the UI calls chooseStarter(run, id). enterNode auto-picks one (seeded) if the choice was never made.
+  function newRun(seed) {
+    const B = G.Balance;
+    const rng = G.RNG.create(seed);
+    const run = {
+      seed, rngState: 0, act: 1, floor: 0,
+      hp: B.startHp, maxHp: B.startHp, gold: B.startGold,
+      deck: B.startDeck.map((id) => ({ id, upgraded: false })),
+      relics: [], relicState: {},
+      map: G.Map.generate(rng, 1), nodeId: null, visited: [], pending: null,
+      removals: 0, seenEvents: [], seenCards: {}, over: null, actFights: 0,
+    };
+    const pool = (B.starterPool || []).filter((id) => G.Data.cards[id]);
+    if (pool.length) run.pending = { kind: 'starter', payload: { choices: rng.shuffle(pool.slice()).slice(0, B.starterChoices) } };
+    run.rngState = rng.getState();
+    for (const id of B.startRelics) addRelic(run, id);
+    G.Save.save(run);
+    return run;
+  }
+
+  function chooseStarter(run, id) {
+    if (pendingKind(run) !== 'starter' || !run.pending.payload.choices.includes(id)) return { ok: false };
+    run.deck.push({ id, upgraded: false });
+    const d = G.Data.cards[id];
+    if (d && d.school && d.school !== 'neutral') run.starterSchool = d.school; // anchors G.Rewards.mainSchool
+    run.pending = null;
+    G.Save.save(run);
+    return { ok: true, card: id };
+  }
+
+  function availableNodes(run) {
+    if (run.over) return [];
+    const cur = currentNode(run);
+    if (!cur) return run.map.nodes.filter((n) => n.row === 0).map((n) => n.id);
+    return cur.next.slice();
+  }
+
+  // Encounter tables: G.Data.encounters[act] = {easy?, normal, elite, boss}; falls back to the nearest lower act.
+  // The act's own `easy` pool (never a fallback act's) serves the first G.Balance.easyFights normal fights.
+  function encounterTable(act) {
+    for (let a = act; a >= 1; a--) if (G.Data.encounters[a]) return G.Data.encounters[a];
+    const keys = Object.keys(G.Data.encounters);
+    return keys.length ? G.Data.encounters[keys[0]] : null;
+  }
+  // Pure (exported for the simulator): reads run.act / run.actFights, changes nothing but the rng.
+  // enterNode counts run.actFights after each normal fight it picks.
+  function pickEncounter(run, type, rng) {
+    const table = encounterTable(run.act);
+    const own = G.Data.encounters[run.act];
+    let pool = null;
+    if (type === 'fight' && own && own.easy && own.easy.length && (run.actFights || 0) < G.Balance.easyFights) pool = own.easy;
+    const key = type === 'fight' ? 'normal' : type;
+    if (!pool) pool = table && table[key] && table[key].length ? table[key] : table && table.normal;
+    if (!pool || !pool.length) throw new Error('no encounters for act ' + run.act);
+    const enc = clone(rng.pick(pool));
+    enc.scale = clone(G.Balance.actScale[run.act] || { hp: 1, atk: 1 });
+    return enc;
+  }
+
+  function pickFight(run, type) {
+    const enc = useRng(run, (rng) => pickEncounter(run, type, rng));
+    if (type === 'fight') run.actFights = (run.actFights || 0) + 1;
+    return enc;
+  }
+
+  function pickEvent(run, rng) {
+    const all = Object.keys(G.Data.events).filter((id) => {
+      const e = G.Data.events[id];
+      return !e.acts || e.acts.includes(run.act);
+    });
+    let pool = all.filter((id) => !run.seenEvents.includes(id));
+    if (!pool.length) pool = all;
+    return pool.length ? rng.pick(pool) : null;
+  }
+
+  // Chest: gold by act + a relic (main-school tilt) if one is left. Granted at once.
+  function openChest(run) {
+    return useRng(run, (rng) => {
+      const relic = G.Rewards.randomRelic(run, rng, null, { tilt: G.Balance.relicTilt });
+      const range = byAct(G.Balance.chestGold, run.act);
+      const gold = rng.int(range[0], range[1]);
+      const res = { gold };
+      if (relic) { addRelic(run, relic); res.relic = relic; }
+      run.gold += gold;
+      return res;
+    });
+  }
+
+  // Enter a map node. Returns {kind, payload}, also kept in run.pending until the node is finished. Saves.
+  //  combat: {type:'fight'|'elite'|'boss', encounter}   shop: shop object   rest: {heal}   event: {eventId}   chest: {gold, relic?}
+  // Throws while a combat or event is pending (they must be finished first). A pending reward / shop / chest / rest is
+  // left behind (= skipped); a pending starter choice is resolved with a seeded random pick.
+  function enterNode(run, nodeId) {
+    const pk = pendingKind(run);
+    if (pk === 'combat' || pk === 'event') throw new Error('finish the current ' + pk + ' first');
+    if (!availableNodes(run).includes(nodeId)) throw new Error('node not available: ' + nodeId);
+    if (pk === 'starter') chooseStarter(run, useRng(run, (rng) => rng.pick(run.pending.payload.choices)));
+    const node = G.Map.node(run.map, nodeId);
+    run.nodeId = nodeId;
+    run.visited.push(nodeId);
+    run.floor = node.row + 1;
+    run.pending = null;
+    let res;
+    switch (node.type) {
+      case 'fight': case 'elite': case 'boss':
+        res = { kind: 'combat', payload: { type: node.type, encounter: pickFight(run, node.type) } };
+        break;
+      case 'shop':
+        res = { kind: 'shop', payload: G.Shop.create(run) };
+        break;
+      case 'rest':
+        res = { kind: 'rest', payload: { heal: Math.floor(run.maxHp * G.Balance.restHealPct) } };
+        break;
+      case 'event': {
+        const id = useRng(run, (rng) => pickEvent(run, rng));
+        if (id) { run.seenEvents.push(id); res = { kind: 'event', payload: { eventId: id } }; }
+        else res = { kind: 'combat', payload: { type: 'fight', encounter: pickFight(run, 'fight') } };
+        break;
+      }
+      case 'chest':
+        res = { kind: 'chest', payload: openChest(run) };
+        break;
+      default:
+        throw new Error('unknown node type: ' + node.type);
+    }
+    run.pending = res;
+    G.Save.save(run);
+    return res;
+  }
+
+  // After a combat (needs pending combat and a finished cs): writes hp/relicState back.
+  // Won -> {ok, gold, cardChoices, upgraded:[bool], relic?, boss?, victory?}; gold and relic are granted now, the card
+  // via takeCard. Lost -> run.over = 'lost', save cleared. Invalid call -> {ok:false, gold:0, cardChoices:[]}.
+  function finishCombat(run, cs) {
+    if (pendingKind(run) !== 'combat' || !cs || (cs.status !== 'won' && cs.status !== 'lost')) {
+      return { ok: false, gold: 0, cardChoices: [] };
+    }
+    run.hp = Math.max(0, Math.min(run.maxHp, cs.hp));
+    run.relicState = clone(cs.relicState || {});
+    if (cs.status !== 'won') {
+      run.hp = 0;
+      run.over = 'lost';
+      run.pending = null;
+      G.Save.clear();
+      return { ok: true, gold: 0, cardChoices: [], lost: true };
+    }
+    const type = run.pending.payload.type || 'fight';
+    const B = G.Balance;
+    const res = useRng(run, (rng) => {
+      const cr = G.Rewards.cardReward(run, rng, type);
+      const out = { ok: true, gold: G.Rewards.gold(rng, type, run.act), cardChoices: cr.cardChoices, upgraded: cr.upgraded };
+      let relic = null;
+      if (type === 'elite' && B.eliteRelic) relic = G.Rewards.randomRelic(run, rng, null, { tilt: B.relicTilt });
+      if (relic) out.relic = relic;
+      // Boss: pick 1 of up to 3 unowned boss relics (decisions.md Q8-2), taken with G.Run.takeRelic.
+      if (type === 'boss' && B.bossRelic) {
+        const picks = G.Rewards.bossRelics(run, rng, B.bossRelicChoices);
+        if (picks.length) out.relicChoices = picks;
+      }
+      return out;
+    });
+    run.gold += res.gold;
+    if (type === 'elite') run.firstEliteDone = true;
+    if (res.relic) addRelic(run, res.relic);
+    if (type === 'boss') { res.boss = true; res.victory = run.act >= B.acts; }
+    run.pending = { kind: 'reward', payload: res };
+    G.Save.save(run);
+    return res;
+  }
+
+  // Take one of the offered reward cards (or null to skip). Needs pending reward; id must be one of cardChoices.
+  function takeCard(run, id) {
+    if (pendingKind(run) !== 'reward') return { ok: false };
+    const p = run.pending.payload;
+    if (id != null) {
+      const i = (p.cardChoices || []).indexOf(id);
+      if (i < 0 || !G.Data.cards[id]) return { ok: false };
+      run.deck.push({ id, upgraded: !!(p.upgraded && p.upgraded[i]) });
+    }
+    run.pending = null;
+    G.Save.save(run);
+    return { ok: true, card: id || null };
+  }
+
+  // Boss reward: take one of payload.relicChoices (once). The card choice stays pending; leaving without a pick forfeits it.
+  function takeRelic(run, id) {
+    if (pendingKind(run) !== 'reward') return { ok: false };
+    const p = run.pending.payload;
+    if (!Array.isArray(p.relicChoices) || !p.relicChoices.includes(id) || p.relicTaken) return { ok: false };
+    if (!addRelic(run, id)) return { ok: false };
+    p.relicTaken = id;
+    G.Save.save(run);
+    return { ok: true, relic: id };
+  }
+
+  // Leave a node without further choices: shop, chest, rest (skip) or reward (skip).
+  function leaveNode(run) {
+    if (!['shop', 'chest', 'rest', 'reward'].includes(pendingKind(run))) return { ok: false };
+    run.pending = null;
+    G.Save.save(run);
+    return { ok: true };
+  }
+
+  function rest(run, choice, deckIndex) {
+    if (pendingKind(run) !== 'rest') return { ok: false };
+    let out;
+    if (choice === 'heal') {
+      const before = run.hp;
+      run.hp = Math.min(run.maxHp, run.hp + Math.floor(run.maxHp * G.Balance.restHealPct));
+      out = { ok: true, healed: run.hp - before };
+    } else if (choice === 'upgrade') {
+      const c = run.deck[deckIndex];
+      if (!c || !G.Cards.canUpgrade(c)) return { ok: false };
+      c.upgraded = true;
+      out = { ok: true, card: c.id };
+    } else {
+      return { ok: false };
+    }
+    run.pending = null;
+    G.Save.save(run);
+    return out;
+  }
+
+  // ---- events ----
+  // G.Data.events[id] = { id, name, text, acts?:[1,2,3],
+  //   options: [{ label, result, resultThen?, resultElse?, need?:{gold}, effects:[op...] }] }
+  // Run-level ops (not combat ops), docs/content/events.md:
+  //   gold{n}, hp{n} (+heal / -lose, never below eventMinHp), maxHp{n},
+  //   addCard{id? | rarity?, school?('main' | school), upgraded?}, removeRandom{n}, removeCard{prefer:[id]},
+  //   upgradeRandom{n}, duplicateRandom{}, relic{id? | rarity?} (owned id -> ownedRelicGold gold),
+  //   cardChoice{rarity?, school?} (sets pending reward, 3 distinct cards, gold 0), chance{p, then:[ops], else:[ops]}.
+  function schoolOf(run, school) { return school === 'main' ? G.Rewards.mainSchool(run) : (school || null); }
+  function pickPool(run, rarity, school) {
+    const locked = G.Rewards.lockedCards(run);
+    const P = (r, s) => G.Rewards.cardPool(r, s, run.act).filter((id) => !locked.has(id));
+    let pool = P(rarity || null, school);
+    if (!pool.length && school) pool = P(rarity || null, null);
+    if (!pool.length) pool = P(null, null);
+    return pool;
+  }
+  function nonStarter(c) { const d = G.Data.cards[c.id]; return d && d.rarity !== 'starter'; }
+  function upgradeRandom(run, n, rng) {
+    const cand = run.deck.filter((c) => G.Cards.canUpgrade(c));
+    const picked = rng.shuffle(cand).slice(0, n || 1);
+    for (const c of picked) c.upgraded = true;
+    return { upgraded: picked.map((c) => c.id) };
+  }
+
+  const eventOps = {
+    gold(run, e) { run.gold = Math.max(0, run.gold + e.n); return { gold: e.n }; },
+    hp(run, e) {
+      const before = run.hp;
+      run.hp = Math.max(Math.min(before, G.Balance.eventMinHp), Math.min(run.maxHp, run.hp + e.n));
+      return { hp: run.hp - before };
+    },
+    maxHp(run, e) {
+      run.maxHp = Math.max(1, run.maxHp + e.n);
+      if (e.n > 0) run.hp += e.n;
+      run.hp = Math.min(run.hp, run.maxHp);
+      return { maxHp: e.n };
+    },
+    addCard(run, e, rng) {
+      let id = e.id;
+      if (!id) {
+        const pool = pickPool(run, e.rarity, schoolOf(run, e.school));
+        id = pool.length ? rng.pick(pool) : null;
+      }
+      if (!id || !G.Data.cards[id]) return {};
+      const upgraded = !!e.upgraded && !!G.Data.cards[id].upgrade;
+      run.deck.push({ id, upgraded });
+      return { card: id, upgraded };
+    },
+    removeRandom(run, e, rng) {
+      const removed = [];
+      for (let i = 0; i < (e.n || 1) && run.deck.length; i++) {
+        const k = rng.int(0, run.deck.length - 1);
+        removed.push(run.deck.splice(k, 1)[0].id);
+      }
+      return { removed };
+    },
+    // prefer order: first unupgraded match, then upgraded match, then a random non-starter card.
+    removeCard(run, e, rng) {
+      const prefer = e.prefer || [];
+      let k = -1;
+      for (const up of [false, true]) {
+        for (const id of prefer) {
+          k = run.deck.findIndex((c) => c.id === id && !!c.upgraded === up);
+          if (k >= 0) break;
+        }
+        if (k >= 0) break;
+      }
+      if (k < 0) {
+        const cand = run.deck.map((c, i) => i).filter((i) => nonStarter(run.deck[i]));
+        if (cand.length) k = rng.pick(cand);
+      }
+      if (k < 0) return { removed: [] };
+      return { removed: [run.deck.splice(k, 1)[0].id] };
+    },
+    upgradeRandom(run, e, rng) { return upgradeRandom(run, e.n, rng); },
+    duplicateRandom(run, e, rng) {
+      const cand = run.deck.filter(nonStarter);
+      if (!cand.length) return Object.assign({ fallback: 'upgradeRandom' }, upgradeRandom(run, 1, rng));
+      const c = rng.pick(cand);
+      run.deck.push({ id: c.id, upgraded: !!c.upgraded });
+      return { card: c.id, upgraded: !!c.upgraded };
+    },
+    relic(run, e, rng) {
+      if (e.id && run.relics.includes(e.id)) return eventOps.gold(run, { n: G.Balance.ownedRelicGold });
+      const id = e.id || G.Rewards.randomRelic(run, rng, e.rarity || null);
+      if (!id || !G.Data.relics[id] || !addRelic(run, id)) return {};
+      return { relic: id };
+    },
+    cardChoice(run, e, rng) {
+      const pool = rng.shuffle(pickPool(run, e.rarity, schoolOf(run, e.school)).slice());
+      const cardChoices = pool.slice(0, G.Balance.cardChoices);
+      run.pending = { kind: 'reward', payload: { gold: 0, cardChoices, upgraded: cardChoices.map(() => false) } };
+      return { cardChoices };
+    },
+    chance(run, e, rng) {
+      const hit = rng.next() < e.p;
+      return { hit, changes: runOps(run, (hit ? e.then : e.else) || [], rng) };
+    },
+  };
+
+  function runOps(run, list, rng) {
+    return list.map((e) => {
+      const fn = eventOps[e.op];
+      if (!fn) throw new Error('unknown event op: ' + e.op);
+      return Object.assign({ op: e.op }, fn(run, e, rng));
+    });
+  }
+
+  // -> { ok, text, changes:[...] }. Needs pending event with this eventId. ok:false (nothing happens) for a wrong /
+  // unknown event or option, or when the option's `need` isn't met. Text: resultThen / resultElse follow the first
+  // chance op when given, else result. A cardChoice op leaves a pending reward behind; otherwise pending is cleared.
+  function resolveEvent(run, eventId, optionIndex) {
+    const fail = (text) => ({ ok: false, text: text || '', changes: [] });
+    if (pendingKind(run) !== 'event' || run.pending.payload.eventId !== eventId) return fail();
+    const ev = G.Data.events[eventId];
+    const opt = ev && ev.options[optionIndex];
+    if (!opt) return fail();
+    if (opt.need && opt.need.gold && run.gold < opt.need.gold) return fail('金币不足。');
+    run.pending = null;
+    const changes = useRng(run, (rng) => runOps(run, opt.effects || [], rng));
+    let text = opt.result || '';
+    const ch = changes.find((c) => c.op === 'chance');
+    if (ch && ch.hit && opt.resultThen != null) text = opt.resultThen;
+    if (ch && !ch.hit && opt.resultElse != null) text = opt.resultElse;
+    G.Save.save(run);
+    return { ok: true, text, changes };
+  }
+
+  // After the boss (current node is the boss, its reward taken or skipped): next act (heal part of missing hp, new
+  // map), or victory after the last act (save cleared). Otherwise {ok:false}.
+  function nextAct(run) {
+    const B = G.Balance;
+    const cur = currentNode(run);
+    const pk = pendingKind(run);
+    if (run.over || !cur || cur.type !== 'boss' || (pk && pk !== 'reward')) return { ok: false };
+    if (run.act >= B.acts) {
+      run.over = 'won';
+      run.pending = null;
+      G.Save.clear();
+      return { ok: true, victory: true };
+    }
+    run.act++;
+    run.hp = Math.min(run.maxHp, run.hp + Math.floor((run.maxHp - run.hp) * B.actHealPct));
+    useRng(run, (rng) => { run.map = G.Map.generate(rng, run.act); });
+    run.nodeId = null;
+    run.floor = 0;
+    run.visited = [];
+    run.actFights = 0;
+    run.pending = null;
+    G.Save.save(run);
+    return { ok: true, victory: false, act: run.act };
+  }
+
+  G.Run = {
+    newRun, chooseStarter, availableNodes, enterNode, finishCombat, takeCard, takeRelic, leaveNode, rest, resolveEvent, nextAct,
+    openChest, addRelic, useRng, currentNode, pickEvent, pickEncounter, eventOps, runOps,
+    registerEventOp(op, fn) { eventOps[op] = fn; },
+  };
+})();
