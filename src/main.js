@@ -312,7 +312,7 @@
       'inner ' + window.innerWidth + 'x' + window.innerHeight + '  screen ' + screen.width + 'x' + screen.height,
       'canvas css ' + C.cssW + 'x' + C.cssH + '  box ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' top ' + Math.round(r.top),
       'vv ' + (vv ? Math.round(vv.width) + 'x' + Math.round(vv.height) + ' off ' + Math.round(vv.offsetTop) : '-') + '  scrollY ' + Math.round(window.scrollY),
-      'fit ' + (el.style.height || 'css') + '  safe ' + L.safe.top + '/' + L.safe.bottom + '  dpr ' + C.dpr + '  standalone ' + (!!navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches)),
+      'gap ' + (C.gap || 0) + '  safe ' + L.safe.top + '/' + L.safe.bottom + '  dpr ' + C.dpr + '  standalone ' + (!!navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches)),
       t ? 'tap client ' + Math.round(t.cx) + ',' + Math.round(t.cy) + ' -> logic ' + Math.round(t.x) + ',' + Math.round(t.y) : 'tap -',
     ];
     g.fillStyle = 'rgba(0,0,0,0.75)'; g.fillRect(0, C.cssH * 0.42, C.cssW, lines.length * 16 + 10);

@@ -94,27 +94,27 @@
       window.addEventListener('pageshow', () => C.syncSize());
       document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => C.syncSize(), 60); });
     },
-    // iOS 26 home-screen app with a black-translucent status bar: the web view reports a viewport one status bar
-    // SHORTER than the screen (playtest 12-05: inner 440x894, screen 440x956), leaving an empty strip at the bottom
-    // and squeezing the game upward. The surface below is still painted, so stretch the canvas to the full screen.
-    // Only in standalone portrait with a small gap; anywhere else the stylesheet decides the size.
-    fitStandalone() {
-      const el = C.el;
+    // iOS 26 home-screen app with a black-translucent status bar: the web view can end one status bar ABOVE the
+    // bottom of the screen (playtest 12-05: inner 440x894, screen 440x956). Nothing below innerHeight is shown (a
+    // canvas stretched to screen.height got its bottom 62px cut off), so keep the canvas at the viewport size and only
+    // drop the bottom safe-area inset: the home indicator lives in that dead strip, not over our canvas.
+    standaloneGap() {
       const sa = navigator.standalone === true || !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches);
-      if (!sa || !window.screen) return;
+      if (!sa || !window.screen) return 0;
       const sw = screen.width, sh = screen.height, iw = window.innerWidth, ih = window.innerHeight;
       const gap = sh - ih;
-      const want = (sh > sw && Math.abs(iw - sw) <= 1 && gap > 0 && gap <= 100) ? sh + 'px' : '';
-      if (el.style.height !== want) el.style.height = want;
+      return (sh > sw && Math.abs(iw - sw) <= 1 && gap > 0 && gap <= 100) ? gap : 0;
     },
     resize() {
       const el = C.el;
-      C.fitStandalone();
       const cw = Math.max(1, el.clientWidth || window.innerWidth), ch = Math.max(1, el.clientHeight || window.innerHeight);
       const dpr = Math.min(3, window.devicePixelRatio || 1);
       C.cssW = cw; C.cssH = ch; C.dpr = dpr;
       el.width = Math.round(cw * dpr); el.height = Math.round(ch * dpr);
-      C.L = Layout.compute(cw, ch, C.safeInsets());
+      const ins = C.safeInsets();
+      C.gap = C.standaloneGap();
+      if (C.gap > 0) ins.bottom = 0;
+      C.L = Layout.compute(cw, ch, ins);
       C.bg = null;
       for (const k in glowCache) delete glowCache[k];
       for (const fn of C.listeners) fn(C.L);
@@ -123,7 +123,6 @@
     syncSize() {
       const el = C.el;
       if (!el) return false;
-      C.fitStandalone();
       const cw = Math.max(1, el.clientWidth || window.innerWidth), ch = Math.max(1, el.clientHeight || window.innerHeight);
       const dpr = Math.min(3, window.devicePixelRatio || 1);
       if (cw === C.cssW && ch === C.cssH && dpr === C.dpr) return false;
