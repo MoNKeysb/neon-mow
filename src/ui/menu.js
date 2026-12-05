@@ -131,6 +131,9 @@
       else if (id === 'lang') {
         if (G.I18n) { G.I18n.toggle(); M.settings = loadSettings(); }
         G.Audio.play('click');
+      } else if (id === 'gfx') {
+        if (G.Gfx) { G.Gfx.toggle(); M.settings = loadSettings(); }
+        G.Audio.play('click');
       } else if (id === 'new') {
         if (M.save) {
           UI.openConfirm({ title: '开始新游戏？', text: '当前进度（第 ' + M.save.act + ' 幕 第 ' + (M.save.floor || 0) + ' 层）会被覆盖。', ok: '开始', okColor: '#ff33aa', color: '#ff33aa',
@@ -315,6 +318,11 @@
             if (st && (st.lang === 'hant' || st.lang === 'hans')) { G.I18n.set(st.lang, { noSave: true }); G.I18n.source = 'saved'; }
             else if (G.I18n.source === 'user' || G.I18n.source === 'saved') G.I18n.set(G.I18n.lang);
           }
+          // 画质 likewise (src/render/gfx.js)
+          if (G.Gfx) {
+            if (st && (st.gfx === 'high' || st.gfx === 'low')) { G.Gfx.set(st.gfx, { noSave: true }); G.Gfx.source = 'saved'; }
+            else if (G.Gfx.source === 'user' || G.Gfx.source === 'saved') G.Gfx.set(G.Gfx.mode);
+          }
         } catch (e) { /* storage blocked */ }
         G.Screens.go('menu', {}); // redraw: continue button, codex count
         d.setText('');
@@ -327,8 +335,11 @@
   };
   // 简 / 繁 switch: top left, mirroring the pause button (G.Audio.drawButton, top right); out of the thumb zone.
   // Drawn by G.UI.langPill (screens.js), the same pill as in the pause panel.
-  const LANG_BTN = { w: 88, h: 48 };  // >= 44 CSS px even at 360 px wide (scale 0.92)
-  function drawLangToggle(g, L, st) { UI.langPill(g, 'lang', 8, st + 4, LANG_BTN.w, LANG_BTN.h); }
+  const LANG_BTN = { w: 88, h: 48 }, GFX_BTN = { w: 104 };  // >= 44 CSS px even at 360 px wide (scale 0.92)
+  function drawLangToggle(g, L, st) {
+    UI.langPill(g, 'lang', 8, st + 4, LANG_BTN.w, LANG_BTN.h);
+    UI.gfxPill(g, 'gfx', 8 + LANG_BTN.w + 4, st + 4, GFX_BTN.w, LANG_BTN.h); // 画质 高 / 低 right of it (src/render/gfx.js)
+  }
   function newDrift(initial) {
     const L = UI.L();
     return {

@@ -90,7 +90,9 @@
     const now = performance.now();
     const tap = !a.moved && !a.long && now - a.t0 < DIAG_MS && Math.hypot(p.x - a.x0, p.y - a.y0) <= DIAG_TOL;
     I._taps = (I._taps || []).filter((t) => now - t < 2000);
-    if (tap && a.y0 < G.Canvas.L.H * 0.15) I._taps.push(now); else I._taps = [];
+    // taps on a drawn button (e.g. the 画质 / 简繁 pills, the pause button) are not diagnostics taps (acceptance-visual-1 R1)
+    const onBtn = (G.UI && G.UI.hit && G.UI.hit(a.x0, a.y0)) || (G.Audio.hitButton && G.Audio.hitButton(a.x0, a.y0));
+    if (tap && !onBtn && a.y0 < G.Canvas.L.H * 0.15) I._taps.push(now); else I._taps = [];
     if (I._taps.length >= 5) { I._taps = []; I.diag = !I.diag; }
   }
   function up(e) {

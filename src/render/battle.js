@@ -6,8 +6,11 @@
   const spriteCache = {};
   let gridCache = null, gridKey = '';
   let ringCache = null, ringKey = '';
+  // 画质 (src/render/gfx.js): G.EnemyArt in 高, null in 低 - every visual-1 art path asks this, so 低 draws the m5c look
+  const ART = () => (G.Gfx ? G.Gfx.art() : G.EnemyArt);
+  const HI = () => !G.Gfx || G.Gfx.high;
 
-  G.Canvas.onResize(() => { for (const k in spriteCache) delete spriteCache[k]; gridCache = null; ringCache = null; });
+  G.Canvas.onResize(() => { for (const k in spriteCache) delete spriteCache[k]; gridCache = null; ringCache = null; boardFx = null; });
 
   const FALLBACK_ENEMY = { id: '?', name: '未知', shape: 'diamond', color: '#ff33aa', hp: 1, atk: 1, tier: 'normal', size: 1 };
   function resolveEnemy(def) {
@@ -34,6 +37,9 @@
     const px = C().px();
     pattern = variant === 'base' ? (pattern | 0) : 0;
     if (variant === 'white') color = '#fff'; // silhouette: one cache entry per shape/size
+    // visual-1: callers that still ask for the old geometric look of a real enemy (long-press panel, queue strip,
+    // codex) get its new layered art at rest
+    if (variant === 'base' && ART()) { const d = ART().byLook(shape, color); if (d) return ART().rest(d, logicalSize); }
     const key = shape + '|' + color + '|' + logicalSize + '|' + variant + '|' + pattern;
     let s = spriteCache[key];
     if (s) return s;
@@ -138,6 +144,20 @@
     return { cv, pad };
   }
 
+  let boardFx = null, boardFxKey = '';
+  function buildBoardFx(L) {
+    const px = C().px(), b = L.board;
+    const vig = C().makeCanvas(b.w * px / 2, b.h * px / 2), vg = vig.getContext('2d');
+    const w = vig.width, h = vig.height;
+    const gr = vg.createRadialGradient(w / 2, h * 0.45, Math.min(w, h) * 0.35, w / 2, h * 0.45, Math.max(w, h) * 0.75);
+    gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(2,0,10,0.55)');
+    vg.fillStyle = gr; vg.fillRect(0, 0, w, h);
+    const band = C().makeCanvas(8, 64), bg = band.getContext('2d');
+    const lg = bg.createLinearGradient(0, 0, 0, 64);
+    lg.addColorStop(0, 'rgba(68,238,255,0)'); lg.addColorStop(0.75, 'rgba(68,238,255,0.07)'); lg.addColorStop(0.93, 'rgba(160,250,255,0.16)'); lg.addColorStop(1, 'rgba(68,238,255,0)');
+    bg.fillStyle = lg; bg.fillRect(0, 0, 8, 64);
+    return { vig, band };
+  }
   function buildRing(L) {
     const px = C().px(), R = L.player.r, size = R * 4;
     const cv = C().makeCanvas(size * px, size * px);
@@ -177,11 +197,11 @@
   const STATUS_KEYS = ['burn', 'freeze', 'shock', 'weak'];
   // polish-2: frozen = encased in ice. Blue cast on the sprite, a shape-matching ice shell slightly larger than it,
   // a sparkle running around the rim. (The cell keeps its frost outline + corners.)
-  function drawIce(g, e, x, y, dw, logical, shape, rot, time) {
+  function drawIce(g, e, x, y, dw, logical, shape, rot, time, def) {
     g.save();
     g.translate(x, y); if (rot) g.rotate(rot);
     g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.3;
-    g.drawImage(enemySprite(shape, '#6fd8ff', logical, 'tint'), -dw / 2, -dw / 2, dw, dw);
+    g.drawImage(def ? ART().tint(def, logical, '#6fd8ff') : enemySprite(shape, '#6fd8ff', logical, 'tint'), -dw / 2, -dw / 2, dw, dw);
     g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.92;
     const sw = dw * 1.14;
     g.drawImage(enemySprite(shape, '#bff4ff', logical, 'ice'), -sw / 2, -sw / 2, sw, sw);
@@ -224,6 +244,14 @@
   function easeInOut(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
 
   // Current animated position of an enemy view (handles move tweens and attack lunge)
+  const shieldAnim = { k: 0, t: 0 };
+  const depthBuf = [], depthY = new Map();
+  function depthOrder(L, list) {
+    depthBuf.length = 0; depthY.clear();
+    for (let i = 0; i < list.length; i++) { const e = list[i]; depthBuf.push(e); depthY.set(e, enemyPos(L, e).y + (e.dying > 0 ? -0.5 : 0)); }
+    depthBuf.sort((a, b) => depthY.get(a) - depthY.get(b) || a.col - b.col);
+    return depthBuf;
+  }
   function enemyPos(L, e) {
     let p = G.Layout.cellCenter(L, e.col, e.row);
     if (e.mv) {
@@ -231,8 +259,14 @@
       const k = easeInOut(Math.min(1, e.mv.t / e.mv.dur));
       p = { x: a.x + (p.x - a.x) * k, y: a.y + (p.y - a.y) * k };
     }
-    if (e.lunge > 0) {
-      const k = Math.sin(e.lunge * Math.PI) * 0.35 * L.board.cell;
+    if (e.lunge > 0 && !HI()) {
+      const k = Math.sin(e.lunge * Math.PI) * 0.35 * L.board.cell; // m5c lunge (画质 低)
+      const dx = L.player.x - p.x, dy = L.player.y - p.y, d = Math.hypot(dx, dy) || 1;
+      p = { x: p.x + dx / d * k, y: p.y + dy / d * k };
+    } else if (e.lunge > 0) {
+      // visual-1: wind-up (pull back) then the lunge at the base and the spring back
+      const q = e.lunge, u = (q - 0.3) / 0.7;
+      const k = (q < 0.3 ? -0.1 * Math.sin(q / 0.3 * Math.PI / 2) : -0.1 * (1 - u) + 0.45 * Math.sin(u * Math.PI)) * L.board.cell;
       const dx = L.player.x - p.x, dy = L.player.y - p.y, d = Math.hypot(dx, dy) || 1;
       p = { x: p.x + dx / d * k, y: p.y + dy / d * k };
     }
@@ -264,6 +298,7 @@
   function drawTraits(g, e, x, y, r, cell, time, color) {
     const tr = e.traits && e.traits.length ? e.traits : (e.defObj.traits || []);
     if (!tr.length) return;
+    const art = ART() && ART().has(e.defObj);
     g.save();
     for (const t0 of tr) {
       const t = traitName(t0);
@@ -276,6 +311,14 @@
         const s = 9 + 4 * Math.sin(time * 16 + e.seed);
         g.drawImage(C().glow('#ffb04a'), fx - s / 2, fy - s / 2, s, s);
         g.globalCompositeOperation = 'source-over';
+      } else if (art && (t === 'split' || t === 'armor' || t === 'armored')) {
+        // visual-1: the art already shows the crack / the plates; armour keeps a small steel plate badge with its value
+        if (t !== 'split') {
+          const ax = x + r * 0.78, ay = y + r * 0.2, v = e.armor != null ? e.armor : e.defObj.armor || 1;
+          g.fillStyle = 'rgba(20,24,44,0.92)'; g.strokeStyle = '#c8d0ff'; g.lineWidth = 1.2;
+          g.beginPath(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; g[i ? 'lineTo' : 'moveTo'](ax + Math.cos(a) * 7, ay + Math.sin(a) * 7); } g.closePath(); g.fill(); g.stroke();
+          outlined(g, v, ax, ay + 0.5, 9, '#e6eaff', 'center');
+        }
       } else if (t === 'split') {
         g.strokeStyle = 'rgba(255,255,255,0.75)'; g.lineWidth = 1.2;
         g.beginPath(); g.moveTo(x - r * 0.05, y - r * 0.55); g.lineTo(x + r * 0.08, y - r * 0.15); g.lineTo(x - r * 0.06, y + r * 0.1); g.lineTo(x + r * 0.05, y + r * 0.5); g.stroke();
@@ -356,6 +399,7 @@
     const tier = def.tier || 'normal', ts = tier === 'boss' ? 1.35 : tier === 'elite' ? 1.12 : 1;
     const logical = Math.round(L.board.cell * 1.3 * Math.min(1.6, (def.size || 1) * ts));
     const shape = def.shape || 'diamond';
+    if (ART() && ART().has(def)) { ART().prewarm(def, logical); return; }
     enemySprite(shape, def.color || '#ff33aa', logical, 'base', patternOf(def));
     enemySprite(shape, '#fff', logical, 'white');
   }
@@ -369,6 +413,24 @@
       if (!gridCache || gridKey !== key) { gridCache = buildGrid(L); gridKey = key; }
       const b = L.board;
       g.drawImage(gridCache.cv, b.x - gridCache.pad, b.y - gridCache.pad, b.w + gridCache.pad * 2, b.h + gridCache.pad * 2);
+      if (!HI()) return; // 画质 低: the m5c board (static grid only)
+      // visual-1 living board: an inner vignette for depth, a slow scan band sweeping toward you, and data pulses
+      // running along the grid lines (3 sprites + 2 images a frame)
+      const t = (G.FX && G.FX.time) || 0, cell = b.cell;
+      if (!boardFx || boardFxKey !== key) { boardFx = buildBoardFx(L); boardFxKey = key; }
+      g.drawImage(boardFx.vig, b.x, b.y, b.w, b.h);
+      g.globalCompositeOperation = 'lighter';
+      const per = 5.5, ph = (t % per) / per, by = b.y - cell * 1.5 + ph * (b.h + cell * 3);
+      g.globalAlpha = Math.sin(ph * Math.PI) * 0.9;
+      g.drawImage(boardFx.band, b.x, by - cell * 0.75, b.w, cell * 1.5);
+      for (let i = 0; i < 4; i++) {
+        const seg = Math.floor(t / 2.2 + i * 0.37), k = (t / 2.2 + i * 0.37) - seg, hsh = hash(seg * 7.13 + i * 3.1);
+        const vert = hsh < 0.5, li = Math.floor(hash(seg * 1.7 + i) * (vert ? b.cols - 1 : b.rows - 1)) + 1;
+        const px = vert ? b.x + li * cell : b.x + k * b.w, py = vert ? b.y + k * b.h : b.y + li * cell;
+        g.globalAlpha = Math.sin(k * Math.PI) * 0.7;
+        g.drawImage(C().glow(i % 2 ? '#ff33aa' : '#44eeff'), px - 7, py - 7, 14, 14);
+      }
+      g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
     },
     // m5a gravity wells (model.wells from G.FX): dark core, rotating accretion ring, pull radius, turns left.
     // Drawn under the enemies (after the board decals) so the pulled units sit on top of it.
@@ -465,8 +527,31 @@
       g.stroke();
       g.restore();
     },
+    // visual-1 acceptance S2-2: outline + corner brackets only (no fill) - the aim preview is redrawn with this
+    // after the enemies, so an opaque elite / boss sprite never hides which cells the card will hit
+    drawCellFrames(g, L, cells, color, alpha) {
+      if (!cells || !cells.length) return;
+      const b = L.board, s = b.cell, k = s * 0.2;
+      g.save();
+      g.globalCompositeOperation = 'lighter';
+      g.strokeStyle = Col.rgba(color, Math.min(1, 0.9 * alpha));
+      g.lineWidth = 2; g.beginPath();
+      for (const c of cells) g.rect(b.x + c.col * s + 3, b.y + c.row * s + 3, s - 6, s - 6);
+      g.stroke();
+      g.lineWidth = 3; g.beginPath();
+      for (const c of cells) {
+        const x0 = b.x + c.col * s + 4, y0 = b.y + c.row * s + 4, x1 = x0 + s - 8, y1 = y0 + s - 8;
+        g.moveTo(x0, y0 + k); g.lineTo(x0, y0); g.lineTo(x0 + k, y0);
+        g.moveTo(x1 - k, y0); g.lineTo(x1, y0); g.lineTo(x1, y0 + k);
+        g.moveTo(x1, y1 - k); g.lineTo(x1, y1); g.lineTo(x1 - k, y1);
+        g.moveTo(x0 + k, y1); g.lineTo(x0, y1); g.lineTo(x0, y1 - k);
+      }
+      g.stroke();
+      g.restore();
+    },
     drawEnemies(g, L, model, time) {
       const cell = L.board.cell;
+      if (ART() && ART().frame) ART().frame(); // sprite-cache clock (LRU budget)
       const list = model.enemyList;
       const lastRow = L.board.rows - 1;
       // pass 1: contact-row danger glow (under everything)
@@ -480,8 +565,14 @@
         g.drawImage(C().glow('#ff2050'), p.x - cell * 0.62, p.y - cell * 0.3, cell * 1.24, cell * 1.05);
       }
       g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
-      for (let i = 0; i < list.length; i++) {
-        const e = list[i];
+      // visual-1 acceptance S2-1: three passes, so nothing the player reads is covered by a neighbour's opaque sprite:
+      // 0 = floor (glow pools + contact shadows), 1 = the sprites in depth order (far rows first, so nearer ones overlap
+      // them), 2 = hp bars / numbers, shield chips, status icons, trait badges, crowns, intents - on top of every sprite.
+      // R.traceOrder = true records [pass, uid] in R.drawOrder (e2e: tests/e2e/visual-order.e2e.js).
+      const ord = depthOrder(L, list), trace = R.traceOrder ? (R.drawOrder = []) : null;
+      for (let ph = 0; ph < 3; ph++)
+      for (let i = 0; i < ord.length; i++) {
+        const e = ord[i];
         const def = e.defObj;
         const p = enemyPos(L, e);
         const tier = def.tier || 'normal';
@@ -496,12 +587,16 @@
         const chg = e.charge > 0 ? e.charge : 0;
         const logical = Math.round(cell * 1.3 * sz);
         const dw = logical * scale * pulse * (1 + chg * 0.18) * (1 + Math.min(1, e.flash || 0) * 0.08);
-        const x = p.x, y = p.y + bob + yOff;
+        const art = ART() && ART().has(def);
+        // visual-1 2.5D hover (art enemies): lifted off the grid, bobbing; the contact shadow tightens as it rises
+        const bobN = frozen || e.dying > 0 ? 0 : Math.sin(time * 2.6 + e.seed);
+        const lift = cell * (frozen ? 0.04 : 0.1) + bobN * cell * 0.04;
+        const x = p.x, y = art ? p.y - lift : p.y + bob + yOff;
         const shape = def.shape || 'diamond', color = def.color || '#ff33aa';
         const pat = patternOf(def);
         const r0 = cell * 0.44 * sz;
         // boss / elite aura
-        if (e.dying <= 0 && tier !== 'normal') {
+        if (ph === 1 && e.dying <= 0 && tier !== 'normal') {
           g.save(); g.translate(x, y); g.globalCompositeOperation = 'lighter';
           if (tier === 'boss') {
             g.globalAlpha = 0.35 + 0.1 * Math.sin(time * 2);
@@ -519,7 +614,7 @@
           g.restore();
         }
         // status outline (qa Q7: icon + outline + stack count; never tint the whole enemy)
-        if (e.dying <= 0 && e.spawnT >= 1) {
+        if (ph === 1 && e.dying <= 0 && e.spawnT >= 1) {
           const sc = frozen ? STATUS_COLOR.freeze : e.status.burn > 0 ? STATUS_COLOR.burn : e.status.shock > 0 ? STATUS_COLOR.shock : null;
           if (sc) {
             const bx0 = L.board.x + e.col * cell + 3, by0 = L.board.y + e.row * cell + 3, bs = cell - 6;
@@ -551,29 +646,114 @@
           }
         }
         g.globalAlpha = alpha;
-        const variant = e.dying > 0 && !e.silent ? 'white' : 'base';
-        const spr = enemySprite(shape, color, logical, variant, pat);
-        const rotA = shape === 'hex' || shape === 'star' ? time * 0.6 + e.seed : 0;
-        if (rotA) { g.save(); g.translate(x, y); g.rotate(frozen ? e.seed : rotA); g.drawImage(spr, -dw / 2, -dw / 2, dw, dw); g.restore(); }
-        else g.drawImage(spr, x - dw / 2, y - dw / 2, dw, dw);
-        if (frozen && e.dying <= 0 && e.spawnT >= 1) drawIce(g, e, x, y, dw, logical, shape, rotA ? e.seed : 0, time);
-        else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw, logical, shape, rotA ? e.seed : 0);
-        // attack wind-up: red overdrive
-        if (chg > 0.02 && e.dying <= 0) {
-          g.globalCompositeOperation = 'lighter'; g.globalAlpha = chg * 0.9;
-          g.drawImage(enemySprite(shape, '#ff2040', logical, 'tint'), x - dw / 2, y - dw / 2, dw, dw);
-          g.globalCompositeOperation = 'source-over';
+        if (ph === 0 && !art) continue;
+        if (trace && ph < 2) trace.push([ph, e.uid]);
+        if (art && ph < 2) {
+          // visual-1: layered art. Hit = squash-and-stretch + rattling parts + white-hot silhouette; death = the parts
+          // break apart. 2.5D: hovering over a contact shadow + glow pool, nearer rows a touch larger / brighter.
+          const A = ART(), rf = G.FX.reduceFlash;
+          const fl = Math.min(1, e.flash || 0);
+          const dep = Math.max(0, Math.min(1, (p.y - L.board.y) / Math.max(1, L.board.h)));
+          const dsc = 0.93 + 0.07 * dep, dal = 0.8 + 0.2 * dep;
+          const spawnK = e.spawnT < 1 ? Math.max(0, Math.min(1, e.spawnT)) : 1;
+          const dieL = tier === 'boss' ? 0.85 : 0.38, dieK = e.dying > 0 ? Math.min(1, e.dying / dieL) : 0;
+          const dw2 = logical * (e.spawnT < 1 ? 1 : scale) * pulse * (1 + chg * 0.18) * dsc;
+          const gx = p.x, gy = p.y + cell * 0.36 * Math.min(1.25, sz);
+          const ax = x, ay = y;
+          const shA = (e.dying > 0 ? 1 - dieK : alpha * spawnK) * dal;
+          if (e.dying <= 0) { alpha *= 0.9 + 0.1 * dep; g.globalAlpha = alpha; } // far rows recede into the haze
+          if (ph === 0) {
+            if (shA > 0.02 && !e.silent) {
+            const sw = dw2 * 0.7 * (1 - bobN * 0.1), shh = sw * 0.32, ox = cell * 0.05;
+            // glow pool first (the neon lighting the floor), then the contact shadow cast down-right of the key light
+            g.globalCompositeOperation = 'lighter';
+            g.globalAlpha = shA * (frozen ? 0.2 : 0.46 - 0.08 * bobN);
+            g.drawImage(C().glow(frozen ? '#6fd8ff' : color), gx - sw * 0.8, gy - shh * 0.85, sw * 1.6, shh * 1.7);
+            g.globalCompositeOperation = 'source-over';
+            g.globalAlpha = shA * (0.95 - bobN * 0.12);
+            g.drawImage(A.shadowSprite(), gx + ox - sw * 0.36, gy - shh * 0.34, sw * 0.72, shh * 0.68);
+            }
+            g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+            continue;
+          }
+          // motion: a smooth slide with lean + stretch + a trailing glow; attack = squash wind-up, stretch into the lunge
+          let sx = 1 + fl * 0.14, sy = 1 - fl * 0.1, rot = 0;
+          if (e.mv && e.dying <= 0) {
+            const a0 = G.Layout.cellCenter(L, e.mv.from.col, e.mv.from.row), b0 = G.Layout.cellCenter(L, e.col, e.row);
+            let mx = b0.x - a0.x, my = b0.y - a0.y; const ml = Math.hypot(mx, my) || 1; mx /= ml; my /= ml;
+            const v = Math.sin(Math.min(1, e.mv.t / e.mv.dur) * Math.PI);
+            rot = mx * 0.2 * v;
+            sx *= 1 + 0.1 * v * Math.abs(mx) - 0.06 * v * Math.abs(my); sy *= 1 + 0.1 * v * Math.abs(my) - 0.06 * v * Math.abs(mx);
+            if (v > 0.05) {
+              const tc = A.tint(def, logical, color);
+              g.globalCompositeOperation = 'lighter';
+              for (let j = 1; j <= 2; j++) {
+                g.globalAlpha = alpha * v * (j === 1 ? 0.3 : 0.14);
+                const tx = ax - mx * cell * 0.17 * j, ty = ay - my * cell * 0.17 * j, tw = dw2 * (1 - j * 0.06);
+                g.drawImage(tc, tx - tw / 2, ty - tw / 2, tw, tw);
+              }
+              g.globalCompositeOperation = 'source-over'; g.globalAlpha = alpha;
+            }
+          }
+          if (e.lunge > 0 && e.dying <= 0) {
+            const q = e.lunge, wind = q < 0.3 ? Math.sin(q / 0.3 * Math.PI / 2) : Math.max(0, 1 - (q - 0.3) / 0.15), strike = q >= 0.3 ? Math.sin((q - 0.3) / 0.7 * Math.PI) : 0;
+            sx *= 1 + 0.1 * wind - 0.08 * strike; sy *= 1 - 0.12 * wind + 0.16 * strike;
+          }
+          if (e.dying > 0 && !e.silent) A.breakApart(g, def, ax, ay, dw2, logical, dieK, e.seed);
+          else if (e.spawnT < 1 && e.dying <= 0) A.materialize(g, def, ax, ay, dw2, logical, spawnK);
+          else {
+            // under-glow by status (burn smoulders orange under the art, shock crackles violet) - never covers the art
+            if (e.dying <= 0 && e.spawnT >= 1 && !frozen && (e.status.burn > 0 || e.status.shock > 0)) {
+              g.globalCompositeOperation = 'lighter';
+              g.globalAlpha = 0.32 + 0.14 * Math.sin(time * 9 + e.seed);
+              const gs = dw2 * 0.95;
+              g.drawImage(C().glow(e.status.burn > 0 ? '#ff6a1a' : '#a46bff'), x - gs / 2, y - gs / 2 + dw2 * 0.06, gs, gs);
+              g.globalCompositeOperation = 'source-over'; g.globalAlpha = alpha;
+            }
+            ART().draw(g, def, x, y, dw2, logical, { t: time, seed: e.seed, frozen, alpha, sx, sy, rot, hit: frozen ? 0 : fl * (rf ? 0.5 : 1), boost: 0.85 + 0.15 * dep });
+            if (frozen && e.dying <= 0 && e.spawnT >= 1) drawIce(g, e, x, y, dw2, logical, shape, 0, time, def);
+            else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw2, logical, shape, 0);
+            if (chg > 0.02 && e.dying <= 0) {
+              g.globalCompositeOperation = 'lighter'; g.globalAlpha = chg * 0.85;
+              g.drawImage(ART().tint(def, logical, '#ff2040'), x - dw2 / 2, y - dw2 / 2, dw2, dw2);
+              g.globalCompositeOperation = 'source-over';
+            }
+            if (e.flash > 0.02 && e.dying <= 0) {
+              g.globalCompositeOperation = 'lighter';
+              const fw = dw2 * (1 + Math.min(1.8, e.flash) * 0.1);
+              const rfk = rf ? 0.45 : 1; // acceptance suggestion 2: 减少闪光 dims the white-hot hit silhouette
+              g.globalAlpha = fl * alpha * rfk;
+              g.drawImage(ART().tint(def, logical, e.flashColor || '#ffffff'), x - fw * (1 + fl * 0.14) / 2, y - fw * (1 - fl * 0.1) / 2, fw * (1 + fl * 0.14), fw * (1 - fl * 0.1));
+              if (e.flash > 1) { g.globalAlpha = Math.min(1, e.flash - 1) * 0.6 * alpha * rfk; g.drawImage(C().glow('#ffffff'), x - fw * 0.55, y - fw * 0.55, fw * 1.1, fw * 1.1); }
+              g.globalCompositeOperation = 'source-over';
+            }
+          }
+        } else if (ph === 1 && !art) {
+          const variant = e.dying > 0 && !e.silent ? 'white' : 'base';
+          const spr = enemySprite(shape, color, logical, variant, pat);
+          const rotA = shape === 'hex' || shape === 'star' ? time * 0.6 + e.seed : 0;
+          if (rotA) { g.save(); g.translate(x, y); g.rotate(frozen ? e.seed : rotA); g.drawImage(spr, -dw / 2, -dw / 2, dw, dw); g.restore(); }
+          else g.drawImage(spr, x - dw / 2, y - dw / 2, dw, dw);
+          if (frozen && e.dying <= 0 && e.spawnT >= 1) drawIce(g, e, x, y, dw, logical, shape, rotA ? e.seed : 0, time);
+          else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw, logical, shape, rotA ? e.seed : 0);
+          // attack wind-up: red overdrive
+          if (chg > 0.02 && e.dying <= 0) {
+            g.globalCompositeOperation = 'lighter'; g.globalAlpha = chg * 0.9;
+            g.drawImage(enemySprite(shape, '#ff2040', logical, 'tint'), x - dw / 2, y - dw / 2, dw, dw);
+            g.globalCompositeOperation = 'source-over';
+          }
+          // hit flash: white-hot (flash > 1 = extra bright second pass)
+          if (e.flash > 0.02 && e.dying <= 0) {
+            g.globalCompositeOperation = 'lighter';
+            const fw = dw * (1 + Math.min(1.8, e.flash) * 0.12);
+            const rfk = G.FX && G.FX.reduceFlash ? 0.45 : 1;
+            g.globalAlpha = Math.min(1, e.flash) * alpha * rfk;
+            g.drawImage(enemySprite(shape, e.flashColor || '#ffffff', logical, 'white'), x - fw / 2, y - fw / 2, fw, fw);
+            if (e.flash > 1) { g.globalAlpha = Math.min(1, e.flash - 1) * 0.6 * alpha * rfk; g.drawImage(C().glow('#ffffff'), x - fw * 0.55, y - fw * 0.55, fw * 1.1, fw * 1.1); }
+            g.globalCompositeOperation = 'source-over';
+          }
         }
-        // hit flash: white-hot (flash > 1 = extra bright second pass)
-        if (e.flash > 0.02 && e.dying <= 0) {
-          g.globalCompositeOperation = 'lighter';
-          const fw = dw * (1 + Math.min(1.8, e.flash) * 0.12);
-          g.globalAlpha = Math.min(1, e.flash) * alpha;
-          g.drawImage(enemySprite(shape, e.flashColor || '#ffffff', logical, 'white'), x - fw / 2, y - fw / 2, fw, fw);
-          if (e.flash > 1) { g.globalAlpha = Math.min(1, e.flash - 1) * 0.6 * alpha; g.drawImage(C().glow('#ffffff'), x - fw * 0.55, y - fw * 0.55, fw * 1.1, fw * 1.1); }
-          g.globalCompositeOperation = 'source-over';
-        }
-        if (e.status.shock > 0 && e.dying <= 0 && ((time * 20 + e.seed * 7) | 0) % 3 === 0) {
+        if (ph === 1 && e.status.shock > 0 && e.dying <= 0 && ((time * 20 + e.seed * 7) | 0) % 3 === 0) {
           g.globalAlpha = 0.9; g.globalCompositeOperation = 'lighter';
           g.strokeStyle = '#d6a6ff'; g.lineWidth = 1.3;
           g.beginPath();
@@ -588,7 +768,8 @@
           g.globalCompositeOperation = 'source-over';
         }
         g.globalAlpha = 1;
-        if (e.dying > 0 || e.spawnT < 0.6) continue;
+        if (ph !== 2 || e.dying > 0 || e.spawnT < 0.6) continue;
+        if (trace) trace.push([2, e.uid]);
         // trait badges (explode fuse, split cracks, armor frame, heal cross, summon orbit, slow bar)
         drawTraits(g, e, x, y, r0, cell, time, color);
         // enemy shield bubble; its number sits on a blue chip at the bubble's left edge (playtest-2 N-c: as a plain
@@ -690,49 +871,107 @@
       const p = L.player, px = C().px();
       const key = px + '|' + p.r;
       if (!ringCache || ringKey !== key) { ringCache = buildRing(L); ringKey = key; }
-      const s = ringCache.size * (1 + (model.playerPulse || 0) * 0.12);
+      // visual-1 2.5D: the fortress sits on the grid - a contact shadow under its plinth, then the ground glow
+      if (ART()) {
+        const sw = p.r * 3.3, sh = p.r * 1.1;
+        g.globalAlpha = 0.7; g.drawImage(ART().shadowSprite(), p.x - sw / 2, p.y + p.r * 0.55 - sh / 2, sw, sh);
+      }
       // ground glow
       g.globalCompositeOperation = 'lighter';
       g.globalAlpha = 0.35;
       g.drawImage(C().glow('#44eeff'), p.x - p.r * 2.6, p.y - p.r * 1.2, p.r * 5.2, p.r * 2.4);
       g.globalAlpha = 1;
       g.globalCompositeOperation = 'source-over';
-      g.drawImage(ringCache.cv, p.x - s / 2, p.y - s / 2, s, s);
-      // rotating arcs
-      g.save(); g.translate(p.x, p.y);
-      g.globalCompositeOperation = 'lighter';
-      g.strokeStyle = 'rgba(68,238,255,0.8)'; g.lineWidth = 2;
-      g.rotate(time * 1.6);
-      g.beginPath(); g.arc(0, 0, p.r + 7, 0, 1.1); g.stroke();
-      g.beginPath(); g.arc(0, 0, p.r + 7, Math.PI, Math.PI + 1.1); g.stroke();
-      g.rotate(-time * 3.4);
-      g.strokeStyle = 'rgba(255,51,170,0.7)'; g.lineWidth = 1.5;
-      g.beginPath(); g.arc(0, 0, p.r - 7, 0.4, 1.6); g.stroke();
-      g.beginPath(); g.arc(0, 0, p.r - 7, Math.PI + 0.4, Math.PI + 1.6); g.stroke();
-      g.restore();
-      g.globalCompositeOperation = 'source-over';
+      const A = ART(), rf = G.FX && G.FX.reduceFlash;
+      const pulse = model.playerPulse || 0, hurt = model.playerFlash || 0;
+      const low = model.maxHp > 0 && model.hp > 0 && model.hp / model.maxHp < 0.3;
+      if (A) {
+        // visual-1 fortress core: hex bastion with six towers, turning reactor rings, white-hot core.
+        // card play = the core flares and energy runs out to the towers; hit = red flash + recoil; low hp = cracks + red pulse
+        const lB = Math.round(p.r * 2.95), dwB = lB * (1 + pulse * 0.06);
+        const jx = hurt > 0.05 ? (hash(Math.floor(time * 60)) - 0.5) * (rf ? 2 : 5) * hurt : 0;
+        const bx = p.x + jx, by = p.y + hurt * 2;
+        A.drawBase(g, bx, by, dwB, lB, { t: time, seed: 0, boost: 1 + pulse * 1.6 });
+        if (pulse > 0.02) {
+          g.save(); g.translate(bx, by); g.globalCompositeOperation = 'lighter';
+          g.globalAlpha = pulse; g.strokeStyle = '#c8fbff'; g.lineWidth = 2;
+          const R = dwB * 0.46;
+          g.beginPath();
+          for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3, k = 1 - pulse; g.moveTo(Math.cos(a) * R * k * 0.9, Math.sin(a) * R * k * 0.9); g.lineTo(Math.cos(a) * R * Math.min(1, k + 0.35), Math.sin(a) * R * Math.min(1, k + 0.35)); }
+          g.stroke();
+          const gs = dwB * (0.5 + pulse * 0.5); g.globalAlpha = pulse * 0.7;
+          g.drawImage(C().glow('#9ff8ff'), -gs / 2, -gs / 2, gs, gs);
+          g.restore();
+        }
+        if (low) {
+          g.globalCompositeOperation = 'lighter';
+          g.globalAlpha = rf ? 0.22 : 0.16 + 0.14 * Math.sin(time * 5);
+          g.drawImage(A.baseTint(lB, '#ff2040'), bx - dwB / 2, by - dwB / 2, dwB, dwB);
+          g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.85;
+          g.drawImage(A.cracks(lB), bx - dwB / 2, by - dwB / 2, dwB, dwB);
+          g.globalAlpha = 1;
+        }
+        if (hurt > 0.02) {
+          g.globalCompositeOperation = 'lighter'; g.globalAlpha = hurt * (rf ? 0.4 : 0.75);
+          g.drawImage(A.baseTint(lB, '#ff3b5c'), bx - dwB / 2, by - dwB / 2, dwB, dwB);
+          g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+        }
+      } else {
+        // 画质 低: the m5c core ring + its counter-rotating arcs
+        const sr = ringCache.size * (1 + pulse * 0.12);
+        g.drawImage(ringCache.cv, p.x - sr / 2, p.y - sr / 2, sr, sr);
+        g.save(); g.translate(p.x, p.y);
+        g.globalCompositeOperation = 'lighter';
+        g.strokeStyle = 'rgba(68,238,255,0.8)'; g.lineWidth = 2;
+        g.rotate(time * 1.6);
+        g.beginPath(); g.arc(0, 0, p.r + 7, 0, 1.1); g.stroke();
+        g.beginPath(); g.arc(0, 0, p.r + 7, Math.PI, Math.PI + 1.1); g.stroke();
+        g.rotate(-time * 3.4);
+        g.strokeStyle = 'rgba(255,51,170,0.7)'; g.lineWidth = 1.5;
+        g.beginPath(); g.arc(0, 0, p.r - 7, 0.4, 1.6); g.stroke();
+        g.beginPath(); g.arc(0, 0, p.r - 7, Math.PI + 0.4, Math.PI + 1.6); g.stroke();
+        g.restore();
+        g.globalCompositeOperation = 'source-over';
+      }
       // hurt flash
       if (model.playerFlash > 0) {
         g.globalCompositeOperation = 'lighter';
-        g.globalAlpha = model.playerFlash;
+        g.globalAlpha = model.playerFlash * (rf ? 0.5 : 1);
         g.drawImage(C().glow('#ff3b5c'), p.x - p.r * 2.2, p.y - p.r * 2.2, p.r * 4.4, p.r * 4.4);
         g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
       }
-      // block hexagon
+      // block: honeycomb energy shield over the fortress, the number on a chip above it.
+      // visual-1: the shield powers up (grows in with an overshoot) and powers down (swells and fades) instead of popping
+      const dtS = Math.max(0, Math.min(0.1, time - (shieldAnim.t || time))); shieldAnim.t = time;
+      const sOn = model.block > 0;
+      shieldAnim.k = sOn ? Math.min(1, shieldAnim.k + dtS / 0.22) : Math.max(0, shieldAnim.k - dtS / 0.3);
+      if (A && shieldAnim.k > 0.01 && (sOn || shieldAnim.k < 1)) {
+        const k = shieldAnim.k, grow = sOn ? 0.62 + 0.38 * easeOutBack(k) : 1 + (1 - k) * 0.22;
+        const rr = (p.r + 12 + (model.blockPulse || 0) * 6) * grow;
+        g.globalCompositeOperation = 'lighter'; g.globalAlpha = Math.min(1, (0.75 + 0.15 * Math.sin(time * 2.5) + (model.blockPulse || 0) * 0.3) * (sOn ? Math.min(1, k * 1.5) : k));
+        const ss = rr * 2 * 100 / 96;
+        g.drawImage(A.shield(Math.round((p.r + 12) * 2 * 100 / 96)), p.x - ss / 2, p.y - ss / 2, ss, ss);
+        g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+      }
       if (model.block > 0) {
-        g.save(); g.translate(p.x, p.y);
-        g.globalCompositeOperation = 'lighter';
-        const rr = p.r + 14 + (model.blockPulse || 0) * 6;
-        g.strokeStyle = 'rgba(90,184,255,0.9)'; g.lineWidth = 2.5;
-        g.fillStyle = 'rgba(90,184,255,0.08)';
-        g.beginPath();
-        for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * rr, Math.sin(a) * rr); }
-        g.closePath(); g.fill(); g.stroke();
-        g.restore();
-        g.globalCompositeOperation = 'source-over';
-        g.font = G.font(12, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.fillStyle = '#bfe4ff';
-        g.fillText(model.block, p.x, p.y - p.r - 22);
+        const rr = p.r + (A ? 12 : 14) + (model.blockPulse || 0) * 6;
+        if (A) {
+          // drawn above
+        } else {
+          g.save(); g.translate(p.x, p.y);
+          g.globalCompositeOperation = 'lighter';
+          g.strokeStyle = 'rgba(90,184,255,0.9)'; g.lineWidth = 2.5;
+          g.fillStyle = 'rgba(90,184,255,0.08)';
+          g.beginPath();
+          for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * rr, Math.sin(a) * rr); }
+          g.closePath(); g.fill(); g.stroke();
+          g.restore();
+          g.globalCompositeOperation = 'source-over';
+        }
+        // acceptance suggestion 1: a badge on the fortress's lower edge (above the fortress it sat on the bottom-row
+        // enemy's hp number; below it, small phones have the hand right there). Kept in 画质 低 too (readability fix).
+        g.font = G.font(10, '900');
+        shieldChip(g, p.x - (g.measureText(String(model.block)).width + 17) / 2, p.y + p.r * 0.9, model.block);
       }
       // units (up to 6): fixed slots flanking the player, fly out from the core when summoned
       if (model.units && model.units.length) {
@@ -751,7 +990,11 @@
             g.drawImage(C().glow(color), ux - gs, uy - gs, gs * 2, gs * 2);
             g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
           }
-          g.drawImage(enemySprite((ud && ud.shape) || 'triangle', color, 25, 'base', 3), ux - size / 2, uy - size / 2, size, size);
+          if (ART() && ART().hasUnit(u.unit)) {
+            g.globalAlpha = 0.5 * Math.min(1, k); g.drawImage(ART().shadowSprite(), ux - size * 0.45, slot.y + size * 0.42 - size * 0.12, size * 0.9, size * 0.24); g.globalAlpha = 1;
+          }
+          if (ART() && ART().hasUnit(u.unit)) ART().drawUnit(g, u.unit, color, ux, uy, size * 1.2, time, (u.slot || 0) * 1.3);
+          else g.drawImage(enemySprite((ud && ud.shape) || 'triangle', color, 25, 'base', 3), ux - size / 2, uy - size / 2, size, size);
           const atk = (u.atk || 0) + (u.tempAtk || 0);
           if (k >= 1 && atk) outlined(g, atk, ux + 10, uy + 9, u.pop > 0 ? 11 : 9, u.tempAtk || u.pop > 0 ? '#ffe14a' : '#d8ffe0', 'center');
         }

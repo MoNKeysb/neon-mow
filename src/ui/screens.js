@@ -864,6 +864,25 @@
     UI.text(g, '繁', cx + 20, cy, hant ? 18 : 15, hant ? on : off, 'center', '900');
     return b;
   };
+  // 画质 高 / 低 pill (G.Gfx, src/render/gfx.js): main menu (next to 简 / 繁) and the pause panel. Same glass pill; a
+  // small 画质 label, then 高 / 低 with the active one bright. One tap switches at once (render only). data.gfx for e2e.
+  UI.gfxPill = function (g, id, x, y, w, h) {
+    const hi = !G.Gfx || G.Gfx.high;
+    const b = UI.button(g, id, x, y, w, h, '', { hidden: true, data: { gfx: hi ? 'high' : 'low' } });
+    const pt = UI.pops[id] != null ? UI.t - UI.pops[id] : 9, k = pt < 0.25 ? 1 - 0.08 * Math.sin(Math.min(1, pt / 0.25) * Math.PI) : 1;
+    const pw = Math.min(96, w - 8) * k, ph = (h - 6) * k, px = x + (w - pw) / 2, py = y + (h - ph) / 2;
+    g.save();
+    UI.rr(g, px, py, pw, ph, ph / 2);
+    g.globalAlpha = 0.9; g.fillStyle = 'rgba(10,6,30,0.75)'; g.fill();
+    g.lineWidth = 1; g.strokeStyle = 'rgba(68,238,255,0.55)'; g.stroke();
+    g.restore();
+    const cx = x + w / 2 + 12, cy = y + h / 2 + 1, on = '#ffffff', off = 'rgba(160,175,220,0.45)';
+    UI.text(g, '画质', x + w / 2 - 28, cy, 13, 'rgba(68,238,255,0.8)', 'center', '800');
+    UI.text(g, '高', cx - 16, cy, hi ? 18 : 15, hi ? on : off, 'center', '900');
+    UI.text(g, '/', cx, cy, 14, 'rgba(68,238,255,0.6)', 'center', '700');
+    UI.text(g, '低', cx + 16, cy, hi ? 15 : 18, hi ? off : on, 'center', '900');
+    return b;
+  };
 
   // ---------- pause / settings panel (polish-1) ----------
   // Opened by the top-right button (G.Audio.drawButton / input.js) or Escape. Continue / sound on-off / volume /
@@ -892,7 +911,10 @@
       UI.button(g, 'p:resume', px + 16, y, pw - 32, 52, '继续游戏', { primary: true, color: '#44eeff', size: 17 });
       y += 66;
       const A = G.Audio;
-      UI.button(g, 'p:mute', px + 16, y, pw - 32, 48, '音效：' + (A.muted ? '关' : '开'), { color: A.muted ? '#ff7a9a' : '#6dff9a', size: 15 });
+      // sound on / off + 画质 高 / 低 share a row
+      const gw = 104;
+      UI.button(g, 'p:mute', px + 16, y, pw - 32 - gw - 8, 48, '音效：' + (A.muted ? '关' : '开'), { color: A.muted ? '#ff7a9a' : '#6dff9a', size: 15 });
+      UI.gfxPill(g, 'p:gfx', px + pw - 16 - gw, y, gw, 48);
       y += 60;
       // volume: - [bar] +
       UI.button(g, 'p:vol-', px + 16, y, 52, 48, '−', { color: '#9aa3c8', size: 22 });
@@ -931,6 +953,7 @@
       if (b.id === 'p:resume') { G.Audio.play('click'); Pause.close(); }
       else if (b.id === 'p:mute') { A.toggleMute(); }
       else if (b.id === 'p:lang') { if (G.I18n) G.I18n.toggle(); A.play('click'); }
+      else if (b.id === 'p:gfx') { if (G.Gfx) G.Gfx.toggle(); A.play('click'); }
       else if (b.id === 'p:vol-' || b.id === 'p:vol+') { A.setVolume((A.muted ? 0 : A.volume) + (b.id === 'p:vol+' ? 0.1 : -0.1)); if (A.volume <= 0) A.setMuted(true); A.play('click'); }
       else if (b.id === 'p:flash') {
         let st = {}; try { st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }

@@ -664,7 +664,7 @@
     G.Audio.play('deny');
   }
   function shownEnemyAt(cell) {
-    for (const e of FX().model.enemies.values()) if (e.col === cell.col && e.row === cell.row) return e;
+    for (const e of FX().model.enemies.values()) if (e.col === cell.col && e.row === cell.row && !(e.dying > 0)) return e; // a death ghost is not a target
     return null;
   }
   function userActed() { S.lastUser = S.time; S.ai.phase = 'idle'; S.ai.t = 0; }
@@ -1150,18 +1150,22 @@
       R().drawWells(g, Lr, m, t); // m5a gravity wells sit on the board, under the enemies
       // targeting highlights
       if (!S.hover && S.mouseHover && !S.drag) S.hover = S.mouseHover, S.hoverIsMouse = true;
+      let pv = null, bp = null;
       if (S.selected != null && S.targets.length) {
         const v = viewOf(S.selected);
         const color = v ? (Col.school[v.def.school] || '#44eeff') : '#44eeff';
         R().drawCellHighlights(g, Lr, S.targets, color, 0.75 + 0.25 * Math.sin(t * 6), t);
-        const pv = previewCells();
+        pv = previewCells();
         if (pv) R().drawCellHighlights(g, Lr, pv, '#ffffff', 1.6, t);
-        const bp = beamPreview();
-        if (bp) drawBeamPreview(g, Lr, bp, t);
+        bp = beamPreview();
       }
       if (S.hoverIsMouse) { S.hover = null; S.hoverIsMouse = false; }
       R().drawEnemies(g, Lr, m, t);
       if (R().drawPrisms) R().drawPrisms(g, Lr, m, t); // m5b laser prisms float over their enemies
+      // visual-1 acceptance S2-2: the aim preview goes over the (opaque) enemy art - white frames of the cells the card
+      // will hit (the tinted fill stays under the enemies) and the laser light path
+      if (pv && R().drawCellFrames) R().drawCellFrames(g, Lr, pv, '#ffffff', 1.1);
+      if (bp) drawBeamPreview(g, Lr, bp, t);
       R().drawPlayer(g, Lr, m, t);
       FX().drawWorld(g);
       g.restore();

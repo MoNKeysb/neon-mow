@@ -39,7 +39,7 @@
   const LASER = SCHOOL.laser || '#ff3d9a'; // m5b laser neon pink
   const CELL_T = 0.035; // m5b laser: seconds the light needs per cell step (hits land when the light reaches them)
   const BEAM_TAIL = { kill: 1, combo: 1, relicTrigger: 1, prism: 1, prismFade: 1, power: 1, energy: 1, draw: 1, block: 1, heal: 1, shuffle: 1, handFull: 1, discard: 1 };
-  function newAction(source, target, color) { return { source, target, color, hits: 0, kills: 0, dmg: 0, tier: -1, big: false, hs: 0 }; }
+  function newAction(source, target, color, school) { return { source, target, color, school: school || '', hits: 0, kills: 0, dmg: 0, tier: -1, big: false, hs: 0 }; }
   const HITSTOP_PER_ACTION = 0.2; // total freeze-frame budget for one card / enemy turn (keeps plays <= ~1.5s)
   function emptyModel() {
     return {
@@ -116,6 +116,16 @@
   }
   function fx(o) { o.t = o.delay ? -o.delay : 0; effects.push(o); return o; }
   function ring(x, y, r0, r1, life, color, width, delay) { return fx({ k: 'ring', x, y, r0, r1, life, color, width: width || 4, delay }); }
+  // visual-1 2.5D: a shockwave lying on the ground plane (flattened ellipse) under an enemy, and a vertical flare
+  // column rising out of a blast / kill
+  // 画质 (src/render/gfx.js): HI() = 高. In 低 every visual-1 addition below falls back to the m5c effect (a plain ring,
+  // no flare / debris / school signature / boss entrance / slam combo pop) and ART() is null (no G.EnemyArt colours)
+  const HI = () => !G.Gfx || G.Gfx.high;
+  const ART = () => (G.Gfx ? G.Gfx.art() : G.EnemyArt);
+  function groundRing(x, y, r0, r1, life, color, width, delay) { if (!HI()) return ring(x, y, r0, r1, life, color, width, delay); const f = ring(x, y + L().board.cell * 0.28, r0, r1, life, color, width, delay); f.flat = 0.42; return f; }
+  function flare(x, y, h, w, color, life) { if (!HI()) return null; return fx({ k: 'flare', x, y: y + L().board.cell * 0.28, h, w, color, life: life || 0.36 }); }
+  // debris chunks that arc up, fall, bounce once and settle with a contact shadow (particles.js kind 'debris')
+  function debris(x, y, color, n, cell) { if (HI()) P.burst(x, y + cell * 0.2, { n, color, kind: 'debris', speed: [50, 190], up: [170, 360], size: [2.5, 5], life: [0.65, 1], drag: 1.2 }); }
   function cellFlash(cells, color, life) { return fx({ k: 'cells', cells: cells.map(c => ({ col: c.col, row: c.row })), color, life: life || 0.35 }); }
   function lightning(points, color, hop) { return fx({ k: 'bolt', pts: points, color, hop, life: hop * points.length + 0.3, jit: [], jt: -1 }); }
   function projectile(x0, y0, x1, y1, color, dur) { return fx({ k: 'proj', x0, y0, x1, y1, color, life: dur || 0.16 }); }
@@ -124,7 +134,7 @@
     const head = Math.max(0.06, Math.hypot(x1 - x0, y1 - y0) / BEAM_SPEED);
     return fx({ k: 'beam', x0, y0, x1, y1, width, color, head, life: head + 0.45 });
   }
-  function banner(text, sub, color, life, big, priority, delay) {
+  function banner(text, sub, color, life, big, priority, delay, yk) {
     // mutually exclusive per slot; a priority banner (清屏 / 首领击破) is never cut: later ones queue behind it.
     // delay: extra wait (the victory banner waits for the combo pop / tier word to finish instead of stacking on them)
     let wait = delay || 0;
@@ -133,7 +143,7 @@
       if (b.priority) wait = Math.max(wait, b.life - b.t - 0.1);
       else if (!priority || b.t >= 0) b.t = Math.max(b.t, b.life - 0.12);
     }
-    banners.push({ text, sub, color, t: -wait, life: life || 1.1, big, priority });
+    banners.push({ text, sub, color, t: -wait, life: life || 1.1, big, priority, yk }); // yk: big banner height (board fraction)
   }
   function bigWord(text, x, y, color) {
     if (words.length > 3) words.shift();
@@ -153,7 +163,7 @@
     s = Math.min(s, room);
     if (s > hitstopT) { action.hs += s - Math.max(0, hitstopT); hitstopT = s; }
   }
-  function zoomPunch(a) { zoomA = Math.max(zoomA * (zoomT / 0.12), a); zoomT = 0.12; }
+  function zoomPunch(a) { if (FX.reduceFlash) a *= 0.5; zoomA = Math.max(zoomA * (zoomT / 0.12), a); zoomT = 0.12; } // visual-1: 减少闪光 halves the camera punch
   function slowmo(scale, dur) { slowScale = scale; slowT = dur; }
 
   function areaKind(ev) {
@@ -177,6 +187,30 @@
     return f.op === 'status' || d.id === 'flame_turret';
   }
   const STATUS_FX = { freeze: '#7fe8ff', burn: '#ff8a2a', shock: '#c58bff' };
+  function cardSchool(card) { try { const d = card && FX.cardDef(card); return (d && d.school) || ''; } catch (e) { return ''; } }
+  // visual-1: each school leaves its own signature in every kill (cheap: a few particles / one effect; thinned when mowing)
+  function schoolKill(p, color, cell, many, kdx, kdy) {
+    const sc = HI() ? action.school : '', n = many ? 0.5 : 1;
+    if (sc === 'fire') {
+      P.burst(p.x, p.y, { n: 5 * n, color: '#ffb04a', kind: 'ember', speed: [20, 80], size: [5, 10], grav: -160, life: [0.45, 0.9], angle: -Math.PI / 2, spread: 1.8 });
+      if (action.kills < 6) P.burst(p.x, p.y, { n: 1, color: '#e8501a', kind: 'glow', speed: [0, 0], life: [0.35, 0.45], size: [cell * 0.8, cell] });
+    } else if (sc === 'frost') {
+      P.burst(p.x, p.y, { n: 6 * n, color: '#dff8ff', kind: 'shard', speed: [120, 320], size: [3, 6], life: [0.35, 0.7], drag: 2.5 });
+      if (!many) fx({ k: 'crack', x: p.x, y: p.y, r: cell * 0.6, n: 5, seed: Math.random() * 100, life: 0.35 });
+    } else if (sc === 'lightning') {
+      if (effects.length < 140) { const a = Math.random() * 6.28, r = cell * (0.7 + Math.random() * 0.4); lightning([{ x: p.x, y: p.y }, { x: p.x + Math.cos(a) * r * 0.5 + rnd(-6, 6), y: p.y + Math.sin(a) * r * 0.5 + rnd(-6, 6) }, { x: p.x + Math.cos(a) * r, y: p.y + Math.sin(a) * r }], '#fff27a', 0.02); }
+      P.burst(p.x, p.y, { n: 6 * n, color: '#ffe14a', kind: 'spark', speed: [260, 620], life: [0.08, 0.22], drag: 3 });
+    } else if (sc === 'mech') {
+      for (let i = 0; i < (many ? 2 : 4); i++) P.add(p.x, p.y, rnd(-160, 160) + kdx * 120, rnd(-260, -80), rnd(0.5, 0.8), rnd(3, 6), rnd(0, 6), rnd(-18, 18), 'edge', i % 2 ? '#c8d4e8' : '#7dff8a', 620, 1.2);
+      P.burst(p.x, p.y, { n: 4 * n, color: '#ffcf4a', kind: 'spark', speed: [200, 480], life: [0.1, 0.25], drag: 3 });
+    } else if (sc === 'gravity') {
+      ring(p.x, p.y, cell * 0.95, 3, 0.22, GRAV, 4);
+      P.burst(p.x, p.y, { n: 1, color: '#1a0030', kind: 'glow', speed: [0, 0], life: [0.25, 0.3], size: [cell * 0.5, cell * 0.6] });
+    } else if (sc === 'laser') {
+      P.burst(p.x, p.y, { n: 4 * n, color: '#ff9ad0', kind: 'spark', speed: [380, 700], life: [0.1, 0.22], angle: 0, spread: 0.15 });
+      P.burst(p.x, p.y, { n: 4 * n, color: '#ff9ad0', kind: 'spark', speed: [380, 700], life: [0.1, 0.22], angle: Math.PI, spread: 0.15 });
+    }
+  }
   function cardColor(card) {
     try { const d = card && FX.cardDef(card); if (d) return SCHOOL[d.school] || '#44eeff'; } catch (e) { /* ignore */ }
     return '#44eeff';
@@ -389,7 +423,7 @@
     zoomPunch(0.015 + 0.01 * t);
     // shockwave pushing out from the tier kill, bigger every tier
     const cell = Lr.board.cell;
-    ring(p.x, p.y, 8, cell * (2 + t * 1.3), 0.4 + t * 0.05, action.color, 8 + t * 3);
+    groundRing(p.x, p.y, 8, cell * (2 + t * 1.3), 0.4 + t * 0.05, action.color, 8 + t * 3);
     ring(p.x, p.y, 4, cell * (1.3 + t * 0.9), 0.3, '#ffffff', 3 + t);
     if (t >= 1 && !FX.reduceFlash) { flashA = Math.max(flashA, 0.35 + t * 0.15); flashColor = action.color; }
     bigWord(TIER_WORDS[t], p.x, p.y - 20, action.color);
@@ -418,7 +452,9 @@
     hitstopT = Math.max(hitstopT, 0.16);
     slowmo(0.3, 0.75);
     for (let i = 0; i < 3; i++) shatter(p.x, p.y, shape, i === 1 ? '#ffffff' : color, cell * (0.7 + i * 0.35), 0, 0, 1.4 + i * 0.4);
-    ring(p.x, p.y, 10, Math.hypot(Lr.board.w, Lr.board.h), 0.9, color, 14);
+    groundRing(p.x, p.y, 10, Math.hypot(Lr.board.w, Lr.board.h), 0.9, color, 14);
+    flare(p.x, p.y, cell * 4, cell * 1.4, color, 0.8);
+    debris(p.x, p.y, color, 22, cell);
     ring(p.x, p.y, 6, Math.hypot(Lr.board.w, Lr.board.h) * 0.7, 0.7, '#ffffff', 5, 0.08);
     P.burst(p.x, p.y, { n: 40, color, kind: 'shard', speed: [160, 620], size: [4, 9], life: [0.6, 1.3], drag: 1.5 });
     P.burst(p.x, p.y, { n: 2, color: '#ffffff', kind: 'glow', speed: [0, 0], life: [0.4, 0.5], size: [140, 170] });
@@ -489,6 +525,22 @@
       // fx-3: deep deploys (act 1 opens on rows 4-5): a short warp streak from the queue strip down to the cell says
       // where they came from, without a long fall (the sprite itself only drops 0.7 cell)
       if (ev.row >= 2 && effects.length < 120) fx({ k: 'warp', x: p.x, y0: L().board.y - 4, y1: p.y, w: cell * 0.36, color, life: 0.34 });
+      // visual-1 boss entrance: a beat of space, a wide warp pillar, shockwaves and a name banner
+      if (v.defObj.tier === 'boss' && !m.bossIntro && HI()) {
+        m.bossIntro = true;
+        const Lr = L();
+        fx({ k: 'warp', x: p.x, y0: Lr.board.y - 30, y1: p.y + cell * 0.6, w: cell * 1.5, color, life: 0.7 });
+        ring(p.x, p.y, 10, cell * 2.6, 0.7, color, 10, 0.15);
+        ring(p.x, p.y, 6, cell * 1.8, 0.55, '#ffffff', 3, 0.22);
+        P.burst(p.x, p.y, { n: 30, color, kind: 'shard', speed: [120, 420], size: [3, 7], life: [0.5, 1], drag: 2 });
+        if (!FX.reduceFlash) { tintA = Math.max(tintA, 0.45); tintColor = color; }
+        shake(9, 0.45, 0, 1); zoomPunch(0.03);
+        // acceptance suggestion 5: the banner keeps clear of the boss and the row above it (lower-middle board when the
+        // boss is in the upper half, otherwise the usual upper slot)
+        banner('首领降临', v.defObj.name || '', color, 1.6, true, true, 0.15, p.y < Lr.board.y + Lr.board.h * 0.5 ? 0.66 : 0.24);
+        G.Audio.play('wave');
+        wait += 0.5;
+      }
     },
     move(ev) {
       const v = FX.model.enemies.get(ev.uid);
@@ -501,7 +553,7 @@
       P.burst(p.x, p.y + L().board.cell * 0.4, { n: 5, color: '#9fe6ff', speed: [40, 120], angle: Math.PI / 2, spread: 1 });
     },
     cardPlayed(ev) {
-      action = newAction('card', ev.target || null, cardColor(ev.card));
+      action = newAction('card', ev.target || null, cardColor(ev.card), cardSchool(ev.card));
       sumText = null;
       G.Audio.play('card');
       const t = ev.target ? cc(ev.target.col, ev.target.row) : { x: L().player.x, y: L().player.y };
@@ -529,8 +581,12 @@
       if (k === 'all') {
         ring(pl.x, pl.y, 10, Math.hypot(b.w, b.h) * 1.05, 0.6, color, 10);
         ring(pl.x, pl.y, 10, Math.hypot(b.w, b.h) * 0.8, 0.5, '#ffffff', 4);
-        if (!FX.reduceFlash) { flashA = 1; flashColor = color; }
-        cellFlash(cells, color, 0.5);
+        if (!HI()) { if (!FX.reduceFlash) { flashA = 1; flashColor = color; } cellFlash(cells, color, 0.5); } // m5c strobe
+        else {
+          if (!FX.reduceFlash) { flashA = 0.55; flashColor = color; }
+          const cf = cellFlash(cells, color, 0.36 + Math.hypot(b.w, b.h) / 1400);
+          cf.sweep = { x: pl.x, y: pl.y, v: 1400 };
+        }
         shake(8, 0.35, 0, -1); hitstop(0.04); zoomPunch(0.03);
         G.Audio.play('nova');
         return;
@@ -592,6 +648,7 @@
       let dx = p.x - o0.x, dy = p.y - o0.y; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
       const ang = Math.atan2(dy, dx);
       if (e) { e.flash = crit ? 1.8 : crowd ? 0.9 : 1.4; e.knock = 1; e.kdx = dx; e.kdy = dy; }
+      if (ev.shielded && HI()) { const rr = ring(p.x, p.y, cell * 0.25, cell * 0.62, 0.24, '#9fd4ff', 3); rr.hex = true; }
       if (ev.shielded) addText(p.x + 12, p.y - L().board.cell * 0.4, '护盾 -' + ev.shielded, { size: 11, color: '#9fd4ff' });
       if (shown > 0 || !ev.shielded) {
         let o;
@@ -610,9 +667,12 @@
       }
       // spray away from the impact + chunky shards + hot core flash
       const ecol = e ? (e.defObj.color || '#ff33aa') : action.color;
-      P.burst(p.x, p.y, { n: crit ? 18 : crowd ? 5 : 11, color: crit ? '#ffe94a' : '#ffffff', kind: 'spark', speed: [160, 480], life: [0.12, 0.32], angle: ang, spread: 1.9, drag: 4 });
+      P.burst(p.x, p.y, { n: crit ? 18 : crowd ? 5 : 11, color: crit ? '#ffe94a' : crowd && ART() ? ART().light(ecol, 0.7) : '#ffffff', kind: 'spark', speed: [160, 480], life: [0.12, 0.32], angle: ang, spread: 1.9, drag: 4 });
       if (!crowd || crit) P.burst(p.x, p.y, { n: crit ? 6 : 3, color: ecol, kind: 'shard', speed: [110, 300], size: [3, 6], life: [0.25, 0.5], angle: ang, spread: 1.4, drag: 3.5 });
-      if (!crowd || crit) P.burst(p.x, p.y, { n: 1, color: '#ffffff', kind: 'glow', speed: [0, 0], life: [0.08, 0.1], size: crit ? [40, 46] : [24, 28] });
+      // visual-1: in a crowd (8+ hits) even crits pop in colour - thirty white glows at once read as a blank sheet
+      // acceptance suggestion 2: 减少闪光 = the white-hot pops at ~45% (an additive grey is a dimmer white)
+      if (!crowd || (crit && !HI())) P.burst(p.x, p.y, { n: 1, color: FX.reduceFlash ? '#737373' : '#ffffff', kind: 'glow', speed: [0, 0], life: [0.08, 0.1], size: crit ? [40, 46] : [24, 28] });
+      else if (crit) P.burst(p.x, p.y, { n: 1, color: ART() ? ART().light(action.color, 0.35) : '#ffffff', kind: 'glow', speed: [0, 0], life: [0.08, 0.1], size: [28, 32] });
       P.burst(p.x, p.y, { n: 1, color: action.color, kind: 'glow', speed: [0, 0], life: [0.14, 0.2], size: crit ? [56, 64] : crowd ? [24, 28] : [34, 40] });
       if (!crowd) {
         fx({ k: 'slash', x: p.x, y: p.y, a: ang + Math.PI / 2 + rnd(-0.5, 0.5), len: cell * (crit ? 1.5 : 1.05), color: crit ? '#ffe94a' : action.color, life: crit ? 0.18 : 0.13 });
@@ -674,22 +734,28 @@
       const kdx = e && e.kdx || 0, kdy = e && e.kdy || 0;
       // frozen when it died: the ice shell breaks too (the engine's own 'shatter' event follows with the blast)
       const iced = e && e.status && e.status.freeze > 0;
+      const hi = HI(), hot = ART() ? ART().light(color, 0.6) : '#ffffff';
       shatter(p.x, p.y, shape, color, cell * 0.42 * sz, kdx, kdy, 1);
-      if (!many) shatter(p.x, p.y, shape, iced ? '#bff4ff' : '#ffffff', cell * (iced ? 0.5 : 0.22) * sz, kdx, kdy, 1.3);
+      if (!many) shatter(p.x, p.y, shape, iced ? '#bff4ff' : hot, cell * (iced ? 0.5 : 0.22) * sz, kdx, kdy, 1.3);
       if (iced) P.burst(p.x, p.y, { n: many ? 4 : 8, color: '#dff8ff', kind: 'shard', speed: [160, 420], size: [3, 6], life: [0.35, 0.7], drag: 2.5 });
       P.burst(p.x, p.y, { n: many ? 5 : 10, color, kind: 'shard', speed: [140, 440], size: [3, 6], life: [0.3, 0.7], drag: 3, angle: Math.atan2(kdy, kdx), spread: kdx || kdy ? 2.6 : 6.3 });
-      P.burst(p.x, p.y, { n: many ? 5 : 10, color: '#ffffff', kind: 'spark', speed: [220, 560], life: [0.12, 0.32], drag: 4 });
-      if (!many) P.burst(p.x, p.y, { n: 1, color: '#ffffff', kind: 'glow', speed: [0, 0], life: [0.1, 0.12], size: [36, 42] });
-      P.burst(p.x, p.y, { n: 1, color, kind: 'glow', speed: [0, 0], life: [0.28, 0.34], size: [50, 58] });
-      ring(p.x, p.y, 6, cell * 0.95, 0.26, color, 5);
+      P.burst(p.x, p.y, { n: hi ? (many ? 4 : 8) : many ? 5 : 10, color: hot, kind: 'spark', speed: [220, 560], life: [0.12, 0.32], drag: 4 });
+      // the white-hot pop only for the first kills of an action: in a mass clear twenty white blobs wash the board out
+      // (画质 低: the m5c rule, every kill unless mowing)
+      if (hi ? action.kills < 4 : !many) P.burst(p.x, p.y, { n: 1, color: FX.reduceFlash ? '#737373' : '#ffffff', kind: 'glow', speed: [0, 0], life: [0.1, 0.12], size: [36, 42] });
+      schoolKill(p, color, cell, many, kdx, kdy);
+      P.burst(p.x, p.y, { n: 1, color, kind: 'glow', speed: [0, 0], life: [0.28, 0.34], size: many && hi ? [30, 36] : [50, 58] });
+      groundRing(p.x, p.y, 6, cell * (hi ? 1.05 : 0.95), hi ? 0.3 : 0.26, color, 5);
       if (!many) ring(p.x, p.y, 4, cell * 0.6, 0.16, '#ffffff', 2.5);
+      if (!many) flare(p.x, p.y, cell * 1.25, cell * 0.42, color, 0.32);
+      debris(p.x, p.y, color, many ? 2 : 5, cell);
       stain(p.x, p.y, color, cell * 0.5, 6);
       if (action.kills < 3) { hitstop(0.04); shake(5, 0.15, kdx, kdy); }
       m.combo++; m.comboT = 0;
       G.Audio.play('kill', { combo: m.combo });
       if (orbs.length < 40) orbs.push({ x: p.x, y: p.y, t: 0, dur: 0.3 + Math.random() * 0.12, color });
       if (m.combo === 5 || m.combo === 10 || m.combo === 20 || m.combo === 35) m.comboPopT = 0;
-      if (m.combo >= 12 && Math.random() < 0.5) fx({ k: 'bloom', x: p.x, y: p.y, r: cell * 1.5, color: action.color, life: 0.3 });
+      if (m.combo >= 12 && Math.random() < (hi ? 0.3 : 0.5)) fx({ k: 'bloom', x: p.x, y: p.y, r: cell * (hi ? 1.1 : 1.5), color: action.color, life: 0.3 });
       action.kills++;
       if (e && e.defObj && e.defObj.tier === 'boss') bossDown(p, e);
       killTier(p);
@@ -731,14 +797,18 @@
     },
     explode(ev) {
       const p = cc(ev.col, ev.row), cell = L().board.cell;
-      ring(p.x, p.y, 4, cell * 1.6, 0.4, '#ff8a2a', 6);
+      if (HI()) groundRing(p.x, p.y, 4, cell * 1.8, 0.42, '#ff8a2a', 6); else ring(p.x, p.y, 4, cell * 1.6, 0.4, '#ff8a2a', 6);
       ring(p.x, p.y, 2, cell * 1.1, 0.3, '#fff0c0', 3);
       // overlapping additive cell flashes saturate to white in chain reactions: cap the live ones
       if (ev.cells && effects.filter(f => f.boom).length < 3) cellFlash(ev.cells, '#ff6a1a', 0.3).boom = true;
-      P.burst(p.x, p.y, { n: 12, color: '#ff8a2a', kind: 'spark', speed: [120, 380], life: [0.2, 0.5] });
-      P.burst(p.x, p.y, { n: 4, color: '#ffcf4a', kind: 'ember', speed: [20, 90], size: [8, 14], life: [0.3, 0.6], grav: -60 });
-      P.burst(p.x, p.y, { n: 1, color: '#ff8a2a', kind: 'glow', speed: [0, 0], life: [0.3, 0.35], size: [cell, cell * 1.1] });
+      // visual-1: chain reactions stack dozens of additive glows into a white sheet - thin them after the first few,
+      // so a 20-blast chain still reads as orange fire with distinct blasts
+      const nb = HI() ? (action.booms = (action.booms || 0) + 1) : 1, thin = nb > 5 ? 0.45 : 1;
+      P.burst(p.x, p.y, { n: 12 * thin, color: '#ff8a2a', kind: 'spark', speed: [120, 380], life: [0.2, 0.5] });
+      P.burst(p.x, p.y, { n: 4 * thin, color: nb > 5 ? '#ff7a1a' : '#ffcf4a', kind: 'ember', speed: [20, 90], size: [8, 14], life: [0.3, 0.6], grav: -60 });
+      P.burst(p.x, p.y, { n: 1, color: nb > 5 ? '#d8401a' : '#ff8a2a', kind: 'glow', speed: [0, 0], life: [0.3, 0.35], size: nb > 5 ? [cell * 0.7, cell * 0.77] : [cell, cell * 1.1] });
       stain(p.x, p.y, '#ff6a1a', cell * 0.9, 8);
+      if (nb <= 5) { flare(p.x, p.y, cell * 1.9, cell * 0.7, '#ff8a2a', 0.42); debris(p.x, p.y, '#ffb04a', 4, cell); }
       shake(4, 0.18);
       G.Audio.play('explode');
     },
@@ -747,8 +817,18 @@
       if (!e) return;
       e.lunge = 0.001; e.charge = 1;
       G.Audio.play('enemyAtk');
-      const p = enemyXY(e), Lr = L();
-      projectile(p.x, p.y, Lr.player.x, Lr.player.y, '#ff3b5c', 0.14);
+      const p = enemyXY(e), Lr = L(), d = e.defObj || {}, cell = Lr.board.cell, col = d.color || '#ff3b5c';
+      if (!HI()) projectile(p.x, p.y, Lr.player.x, Lr.player.y, '#ff3b5c', 0.14); // 画质 低: the m5c bolt
+      else if (d.tier === 'boss') {
+        // telegraph: a ring collapses onto the boss, a reticle locks on the base, then the heavy bolt
+        ring(p.x, p.y, cell * 1.3, cell * 0.3, 0.16, col, 4);
+        fx({ k: 'reticle', x: Lr.player.x, y: Lr.player.y, r: Lr.player.r * 1.5, color: '#ff3b5c', life: 0.34 });
+        const b = projectile(p.x, p.y, Lr.player.x, Lr.player.y, ART() ? ART().light(col, 0.35) : col, 0.16); b.heavy = true;
+        shake(4, 0.14);
+      } else if (d.ranged) {
+        fx({ k: 'muzzle', x0: p.x, y0: p.y, x1: p.x + (Lr.player.x - p.x) * 0.08, y1: p.y + (Lr.player.y - p.y) * 0.08, color: col, life: 0.12 });
+        projectile(p.x, p.y, Lr.player.x, Lr.player.y, ART() ? ART().light(col, 0.3) : col, 0.14);
+      } else projectile(p.x, p.y, Lr.player.x, Lr.player.y, '#ff3b5c', 0.14);
     },
     playerHit(ev) {
       const m = FX.model, Lr = L();
@@ -767,6 +847,10 @@
       if (ev.blocked) {
         addText(Lr.player.x - 34, Lr.player.y - 20, '挡 ' + ev.blocked, { size: 13, color: '#9fd4ff' });
         m.blockPulse = 1; G.Audio.play('shield');
+        if (m.block <= 0 && HI()) { // the honeycomb shield shatters
+          P.burst(Lr.player.x, Lr.player.y, { n: 16, color: '#9fd4ff', kind: 'shard', speed: [120, 320], size: [3, 6], life: [0.35, 0.7], drag: 3 });
+          ring(Lr.player.x, Lr.player.y, Lr.player.r + 8, Lr.player.r + 34, 0.3, '#5ab8ff', 3);
+        }
       }
     },
     block(ev) {
@@ -1087,10 +1171,23 @@
       const e = FX.model.enemies.get(ev.uid);
       if (!e) return;
       const p = enemyXY(e), cell = L().board.cell;
-      ring(p.x, p.y, 6, cell * 1.8, 0.4, (e.defObj && e.defObj.color) || '#ff33aa', 5);
-      P.burst(p.x, p.y, { n: 16, color: (e.defObj && e.defObj.color) || '#ff33aa', kind: 'shard', speed: [120, 320], life: [0.3, 0.6], drag: 2 });
-      addText(p.x, p.y - cell * 0.7, '裂变！', { size: 16, color: '#ff8af0', life: 1, arc: false, vy: -30 });
-      shake(5, 0.2); G.Audio.play('explode');
+      const fc = (e.defObj && e.defObj.color) || '#ff33aa';
+      ring(p.x, p.y, 6, cell * 1.8, 0.4, fc, 5);
+      if (!HI()) { // 画质 低: the m5c split burst
+        P.burst(p.x, p.y, { n: 16, color: fc, kind: 'shard', speed: [120, 320], life: [0.3, 0.6], drag: 2 });
+        addText(p.x, p.y - cell * 0.7, '裂变！', { size: 16, color: '#ff8af0', life: 1, arc: false, vy: -30 });
+        shake(5, 0.2); G.Audio.play('explode');
+        return;
+      }
+      // visual-1 phase moment: the core blows a shockwave, freezes a beat, the board tints its colour
+      ring(p.x, p.y, 10, cell * 3.2, 0.6, fc, 9, 0.05);
+      ring(p.x, p.y, 4, cell * 1.2, 0.3, '#ffffff', 3);
+      P.burst(p.x, p.y, { n: 26, color: fc, kind: 'shard', speed: [140, 420], life: [0.35, 0.75], drag: 2 });
+      e.flash = 1.8;
+      hitstop(0.08); zoomPunch(0.025);
+      if (!FX.reduceFlash) { tintA = Math.max(tintA, 0.4); tintColor = fc; }
+      addText(p.x, p.y - cell * 0.7, '裂变！', { size: 22, color: '#ff8af0', life: 1.1, arc: false, vy: -30, glow: fc });
+      shake(8, 0.3); G.Audio.play('explode');
     },
     turnStart(ev) {
       const m = FX.model;
@@ -1151,7 +1248,7 @@
       // queue behind the combo pop / tier words so "屠场" / "267!" / "胜利" never pile up on each other
       let d = 0;
       for (const w of words) d = Math.max(d, w.life - w.t);
-      if (FX.model.combo >= 5) d = Math.max(d, 0.4 - FX.model.comboPopT);
+      if (FX.model.combo >= 5) d = Math.max(d, (HI() ? 0.55 : 0.4) - FX.model.comboPopT);
       if (sumText) d = Math.max(d, Math.min(0.5, sumText.life - sumText.t));
       for (const t of texts) if (t.merge) t.life = Math.min(t.life, t.t + 0.45);
       banner('胜 利', FX.model.bossDown ? '首领已被击破' : '战场已清空', '#ffe14a', 2.4, true, false, Math.max(0, d));
@@ -1333,6 +1430,7 @@
       // enemies
       let blocking = false;
       const list = m.enemyList; list.length = 0;
+      const hiG = HI(); // 画质 低: the m5c 0.2 s death flash (高: the art breaks apart over 0.4 s / a boss over 0.9 s)
       for (const e of m.enemies.values()) {
         if (e.spawnT < 1) { e.spawnT += dt / 0.28; blocking = true; }
         if (e.mv) { e.mv.t += dt; if (e.mv.t >= e.mv.dur) e.mv = null; else blocking = true; }
@@ -1342,7 +1440,7 @@
         if (e.knock > 0) e.knock = Math.max(0, e.knock - dt * 9);
         if (e.thawT > 0) e.thawT = Math.max(0, e.thawT - dt / 0.5);
         if (e.hpGhost > e.hp) e.hpGhost = Math.max(e.hp, e.hpGhost - dt * e.maxHp * 1.6);
-        if (e.dying > 0) { e.dying += dt; if (e.dying > 0.2) { m.enemies.delete(e.uid); continue; } }
+        if (e.dying > 0) { e.dying += dt; if (e.dying > (!hiG ? 0.2 : e.defObj.tier === 'boss' && !e.silent ? 0.9 : 0.4)) { m.enemies.delete(e.uid); continue; } }
         if (e.dying <= 0 && e.status.burn > 0 && Math.random() < dt * 6) {
           const p = enemyXY(e);
           P.burst(p.x + rnd(-8, 8), p.y + 6, { n: 1, color: '#ff7a1a', kind: 'ember', speed: [5, 20], size: [3, 6], grav: -110, life: [0.4, 0.7], angle: -Math.PI / 2, spread: 0.8 });
@@ -1425,8 +1523,19 @@
       for (const f of effects) {
         if (f.t < 0) continue;
         const k = f.t / f.life;
-        if (f.k === 'cells') {
-          g.globalAlpha = (1 - k) * 0.5;
+        if (f.k === 'cells' && f.sweep) {
+          // visual-1: whole-board hits light up as the wave front passes each cell instead of one board-wide strobe
+          const sw = f.sweep, cl = 0.36, amax = FX.reduceFlash ? 0.22 : 0.45;
+          g.fillStyle = f.color;
+          for (const c of f.cells) {
+            const cx = b.x + (c.col + 0.5) * b.cell, cy = b.y + (c.row + 0.5) * b.cell;
+            const lk = (f.t - Math.hypot(cx - sw.x, cy - sw.y) / sw.v) / cl;
+            if (lk <= 0 || lk >= 1) continue;
+            g.globalAlpha = (lk < 0.15 ? lk / 0.15 : 1 - (lk - 0.15) / 0.85) * amax;
+            g.fillRect(b.x + c.col * b.cell + 2, b.y + c.row * b.cell + 2, b.cell - 4, b.cell - 4);
+          }
+        } else if (f.k === 'cells') {
+          g.globalAlpha = (1 - k) * (FX.reduceFlash ? 0.3 : 0.5);
           g.fillStyle = f.color;
           g.beginPath();
           for (const c of f.cells) g.rect(b.x + c.col * b.cell + 2, b.y + c.row * b.cell + 2, b.cell - 4, b.cell - 4);
@@ -1435,7 +1544,26 @@
           const e = 1 - Math.pow(1 - k, 3);
           g.globalAlpha = 1 - k;
           g.strokeStyle = f.color; g.lineWidth = Math.max(0.5, f.width * (1 - k));
-          g.beginPath(); g.arc(f.x, f.y, f.r0 + (f.r1 - f.r0) * e, 0, Math.PI * 2); g.stroke();
+          const rr = f.r0 + (f.r1 - f.r0) * e;
+          g.beginPath();
+          if (f.flat) g.ellipse(f.x, f.y, rr, rr * f.flat, 0, 0, Math.PI * 2);
+          else if (f.hex) { for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; g[i ? 'lineTo' : 'moveTo'](f.x + Math.cos(a) * rr, f.y + Math.sin(a) * rr); } g.closePath(); }
+          else g.arc(f.x, f.y, rr, 0, Math.PI * 2);
+          g.stroke();
+        } else if (f.k === 'flare') {
+          // visual-1 2.5D: a column of light rising off the ground plane (tall squashed glow + hot spine)
+          const e = 1 - Math.pow(1 - Math.min(1, k * 2.4), 2), a = (1 - k) * (FX.reduceFlash ? 0.4 : 0.65), h = f.h * (0.4 + 0.6 * e);
+          g.globalAlpha = a; g.drawImage(G.Canvas.glow(f.color), f.x - f.w / 2, f.y - h, f.w, h * 1.15);
+          g.globalAlpha = a * 0.8; g.drawImage(G.Canvas.glow('#ffffff'), f.x - f.w * 0.14, f.y - h * 0.85, f.w * 0.28, h * 0.9);
+          g.globalAlpha = a * 0.6; g.drawImage(G.Canvas.glow(f.color), f.x - f.w * 0.9, f.y - f.w * 0.2, f.w * 1.8, f.w * 0.4);
+        } else if (f.k === 'reticle') {
+          // boss attack telegraph: a lock-on reticle closing on the base
+          const e = 1 - Math.pow(1 - Math.min(1, k * 2), 3), rr = f.r * (1.6 - 0.6 * e);
+          g.globalAlpha = (k < 0.7 ? 1 : (1 - k) / 0.3) * 0.9; g.strokeStyle = f.color; g.lineWidth = 2.5;
+          g.save(); g.translate(f.x, f.y); g.rotate((1 - e) * 1.2);
+          g.beginPath(); g.arc(0, 0, rr, 0, Math.PI * 2); g.stroke();
+          g.beginPath(); for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2; g.moveTo(Math.cos(a) * rr * 0.7, Math.sin(a) * rr * 0.7); g.lineTo(Math.cos(a) * rr * 1.25, Math.sin(a) * rr * 1.25); } g.stroke();
+          g.restore();
         } else if (f.k === 'crack') {
           // frost cracks shooting out from a shatter: jagged spokes that grow fast, then fade
           const e = 1 - Math.pow(1 - Math.min(1, k * 2.2), 2);
@@ -1629,9 +1757,10 @@
           const e = Math.min(1, k * 1.15);
           const x = f.x0 + (f.x1 - f.x0) * e, y = f.y0 + (f.y1 - f.y0) * e;
           const tx = f.x0 + (f.x1 - f.x0) * Math.max(0, e - 0.25), ty = f.y0 + (f.y1 - f.y0) * Math.max(0, e - 0.25);
-          g.globalAlpha = 1; g.strokeStyle = f.color; g.lineWidth = 3; g.lineCap = 'round';
+          g.globalAlpha = 1; g.strokeStyle = f.color; g.lineWidth = f.heavy ? 7 : 3; g.lineCap = 'round';
           g.beginPath(); g.moveTo(tx, ty); g.lineTo(x, y); g.stroke();
-          g.drawImage(G.Canvas.glow(f.color), x - 10, y - 10, 20, 20);
+          if (f.heavy) { g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.stroke(); }
+          const gs = f.heavy ? 22 : 10; g.drawImage(G.Canvas.glow(f.color), x - gs, y - gs, gs * 2, gs * 2);
         }
       }
       // column warning bars when a wave arrives
@@ -1733,7 +1862,8 @@
         g.fillStyle = st[2]; g.fillText(label, an.x, an.y);
         g.restore();
       }
-      if (m.combo >= 5 && m.comboPopT < 0.4) {
+      if (m.combo >= 5 && !HI() && m.comboPopT < 0.4) {
+        // 画质 低: the m5c milestone pop
         const k = m.comboPopT / 0.4, st = comboStyle(m.combo);
         const cx = Lr.W / 2 + (an.x - 40 - Lr.W / 2) * k * k, cy = b.y + b.h * 0.45 + (an.y - b.y - b.h * 0.45) * k * k;
         const size = 64 * (1 - k * 0.7);
@@ -1745,6 +1875,44 @@
         g.font = G.font(Math.round(size * 0.3), '900'); g.fillStyle = st[2];
         g.fillText(st[1] || '连杀', cx, cy + size * 0.62);
         g.restore();
+      } else if (m.combo >= 5 && HI() && m.comboPopT < 0.55) {
+        // visual-1: the milestone pop slams in big with an RGB split (none with 减少闪光), a neon slash behind it,
+        // holds a beat, then flies into the resident counter
+        const T = 0.55, k = m.comboPopT / T, st = comboStyle(m.combo);
+        const tierN = m.combo >= 35 ? 3 : m.combo >= 20 ? 2 : m.combo >= 10 ? 1 : 0;
+        const fly = k < 0.45 ? 0 : (k - 0.45) / 0.55, f2 = fly * fly;
+        const slam = k < 0.12 ? 1.6 - (k / 0.12) * 0.6 : 1;
+        const cx = Lr.W / 2 + (an.x - 40 - Lr.W / 2) * f2, cy = b.y + b.h * 0.45 + (an.y - b.y - b.h * 0.45) * f2;
+        const size = (62 + tierN * 12) * slam * (1 - fly * 0.7);
+        const a0 = 0.95 * (1 - fly * 0.6);
+        g.save();
+        g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+        // slash bar
+        g.globalCompositeOperation = 'lighter';
+        g.globalAlpha = a0 * 0.55 * (1 - fly);
+        g.translate(cx, cy); g.rotate(-0.12);
+        const bw = Lr.W * 0.9 * Math.min(1, k * 6);
+        const bar = g.createLinearGradient(-bw / 2, 0, bw / 2, 0);
+        bar.addColorStop(0, Col.rgba(st[2], 0)); bar.addColorStop(0.5, Col.rgba(st[2], 0.8)); bar.addColorStop(1, Col.rgba(st[2], 0));
+        g.fillStyle = bar; g.fillRect(-bw / 2, -size * 0.36, bw, size * 0.72);
+        g.globalAlpha = a0 * 0.7;
+        g.drawImage(G.Canvas.glow(st[2]), -size * 1.3, -size * 0.8, size * 2.6, size * 1.6);
+        g.rotate(0.12);
+        g.font = G.font(Math.round(size), '900');
+        const txt = '×' + m.combo;
+        if (!FX.reduceFlash && fly < 1) {
+          const d = 3 + 5 * (1 - Math.min(1, k * 3));
+          g.globalAlpha = a0 * 0.8;
+          g.fillStyle = '#00e5ff'; g.fillText(txt, -d, 0);
+          g.fillStyle = '#ff2d95'; g.fillText(txt, d, 0);
+        }
+        g.globalCompositeOperation = 'source-over'; g.globalAlpha = a0;
+        g.lineWidth = Math.max(4, size * 0.1); g.strokeStyle = 'rgba(30,0,20,0.9)'; g.strokeText(txt, 0, 0);
+        g.fillStyle = '#ffffff'; g.fillText(txt, 0, 0);
+        g.font = G.font(Math.round(size * 0.3), '900');
+        g.lineWidth = 4; g.strokeText(st[1] || '连杀', 0, size * 0.62);
+        g.fillStyle = st[2]; g.fillText(st[1] || '连杀', 0, size * 0.62);
+        g.restore();
       }
       // banners: big ones in the upper board, small ones at the board top edge
       for (const bn of banners) {
@@ -1753,7 +1921,7 @@
         const inK = Math.min(1, bn.t / 0.18), outK = k > 0.75 ? (k - 0.75) / 0.25 : 0;
         const a = inK * (1 - outK);
         // big: upper board; small (turn banners): the queue strip above the board, so the top row stays readable
-        const cy = bn.big ? b.y + b.h * 0.24 : Lr.queue.y + Lr.queue.h / 2;
+        const cy = bn.big ? b.y + b.h * (bn.yk || 0.24) : Lr.queue.y + Lr.queue.h / 2;
         const h = bn.big ? 64 : Lr.queue.h; // small: exactly the queue strip, never over the top bar (能量 label)
         g.save();
         g.globalAlpha = a * 0.85;
