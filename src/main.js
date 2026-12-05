@@ -43,10 +43,11 @@
     hasSave() { try { return G.Save.has(); } catch (e) { return false; } },
     newGame(seed) {
       if (seed == null) seed = params.get('seed') != null ? (parseInt(params.get('seed'), 10) || 1) : (Date.now() % 1000000);
-      Flow.run = G.Run.newRun(seed);
+      // cross-run unlocks (G.Meta): newRun writes run.locked / run.lockedRelics, keeps locked schools' starters out of
+      // the opening pick, and offers a newly unlocked school's starter on its first run (m5a)
+      Flow.run = G.Run.newRun(seed, G.Meta ? G.Meta.runOpts() : null);
       Flow.run.uid = seed + ':' + Date.now(); // unique per run: meta settles each run once (acceptance-m4 S4)
-      // cross-run unlocks (G.Meta): cards / relics still locked never show up this run (the engine filters them)
-      if (G.Meta) { Flow.run.locked = G.Meta.lockedCards(); Flow.run.lockedRelics = G.Meta.lockedRelics(); G.Save.save(Flow.run); }
+      if (G.Meta) G.Save.save(Flow.run);
       Flow.stats = loadStats(null); Flow.stats.seed = seed; saveStats();
       Flow.route();
       return Flow.run;

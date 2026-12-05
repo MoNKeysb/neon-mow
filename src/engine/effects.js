@@ -310,6 +310,159 @@
     }
   };
 
+  // ---------- gravity (m5a, docs/reviews/gravity-1.md) ----------
+  function sgn(x) { return x > 0 ? 1 : x < 0 ? -1 : 0; }
+  function cheb(a, b) { return Math.max(Math.abs(a.col - b.col), Math.abs(a.row - b.row)); }
+  function d2(a, b) { return (a.col - b.col) * (a.col - b.col) + (a.row - b.row) * (a.row - b.row); }
+  function immobile(cs, e) { return G.Traits.call(cs, e, 'canPush').some((v) => v === false); }
+  // Enemies in the 8 cells around a cell (the cell itself excluded).
+  function crowdAt(cs, at) {
+    let n = 0;
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      if ((dr || dc) && G.Board.get(cs.board, at.col + dc, at.row + dr)) n++;
+    }
+    return n;
+  }
+  // The occupied cell with the most enemies in its 3x3 (itself included); ties: bottom row first, then left. null = none.
+  function densest(cs) {
+    let best = null, bestN = -1;
+    for (const e of G.Board.enemies(cs.board)) {
+      const n = crowdAt(cs, e);
+      if (n > bestN) { bestN = n; best = { col: e.col, row: e.row }; }
+    }
+    return best;
+  }
+  sources.crowd = (cs, ctx) => (ctx && ctx.target ? crowdAt(cs, ctx.target) : 0);
+
+  // Collision: the mover and the blocker each take `dmg` (info.collide), optional status on both first, then onCollide.
+  // `hurt` = uids already hurt by this pull: an enemy takes the collision damage (and status) at most once per pull,
+  // as mover or as blocker (a crowded anchor is bumped many times but only hurt once).
+  function collide(cs, mover, blocker, dmg, o, ctx, hurt) {
+    const inf = Object.assign(hitCtx(ctx), { collide: true });
+    G.Combat.emit(cs, 'collide', { uid: mover.uid, blocker: blocker.uid, damage: dmg,
+      from: { col: mover.col, row: mover.row }, to: { col: blocker.col, row: blocker.row } });
+    const fresh = [mover, blocker].filter((e) => !hurt.has(e.uid));
+    for (const e of fresh) hurt.add(e.uid);
+    if (o.status) {
+      for (const e of fresh) if (e.alive && !exhausted(cs)) G.Combat.applyStatus(cs, e, o.status, o.stacks, inf);
+    }
+    if (dmg > 0) for (const e of fresh) G.Combat.dealDamage(cs, e, dmg, inf);
+    if (!exhausted(cs)) G.Hooks.fire(cs, 'onCollide', mover, blocker, G.Combat.info(inf));
+  }
+
+  // Pull a list of enemies toward `anchor`. Closest to the anchor move first (Chebyshev, then straight-line distance,
+  // then bottom row first, then left). Each step goes one cell straight at the anchor (diagonals allowed; axis 'col' =
+  // sideways only). An occupied cell stops the enemy: that is a collision (once per enemy per pull). The enemy on the
+  // anchor cell never moves; enemies that refuse pushes (canPush -> false) don't move either but still block.
+  // Returns the uids that moved or collided.
+  function pullAt(cs, anchor, list, o, ctx) {
+    const touched = new Set();
+    const hurt = new Set();
+    const es = unique(list).filter((e) => e.alive && !(e.col === anchor.col && e.row === anchor.row));
+    es.sort((a, b) => cheb(a, anchor) - cheb(b, anchor) || d2(a, anchor) - d2(b, anchor) || b.row - a.row || a.col - b.col);
+    const cinfo = { source: ctx.source, cardId: ctx.card && ctx.card.id, collide: true };
+    const dmg = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyCollide', o.bd || 0, cinfo)));
+    for (const e of es) {
+      if (!e.alive || exhausted(cs) || cs.status !== 'playing') continue;
+      if (immobile(cs, e)) continue;
+      const from = { col: e.col, row: e.row };
+      let blocker = null;
+      for (let k = 0; k < o.steps; k++) {
+        const dc = sgn(anchor.col - e.col);
+        let dr = o.axis === 'col' ? 0 : sgn(anchor.row - e.row);
+        if (dr < 0 && !o.lift) dr = 0; // gravity never lifts: enemies below the anchor only slide sideways
+        if (!dc && !dr) break;
+        const occ = G.Board.get(cs.board, e.col + dc, e.row + dr);
+        if (occ) { blocker = occ; break; }
+        G.Combat.moveEnemy(cs, e, e.col + dc, e.row + dr);
+      }
+      if (e.col !== from.col || e.row !== from.row) {
+        G.Combat.emit(cs, 'pull', { uid: e.uid, from, to: { col: e.col, row: e.row }, anchor: { col: anchor.col, row: anchor.row } });
+        touched.add(e.uid);
+      }
+      if (blocker) {
+        touched.add(e.uid); touched.add(blocker.uid);
+        collide(cs, e, blocker, dmg, o, ctx, hurt);
+      }
+    }
+    return touched;
+  }
+  function pullOpts(cs, eff, ctx) {
+    return { steps: num(cs, eff, 'steps', ctx, 1), bd: num(cs, eff, 'blockedDamage', ctx, 0), axis: eff.axis || null,
+      status: eff.status || null, stacks: eff.status ? num(cs, eff, 'stacks', ctx, 1) : 0 };
+  }
+
+  // pull{area={within r:1}, steps=1, blockedDamage=0, axis?, status?, stacks?}: pull the enemies in the area toward the
+  // target cell (no target: the densest cluster). Emits gravity{col,row,cells} first (the vortex), then pull / collide.
+  ops.pull = function (cs, eff, ctx) {
+    const anchor = (ctx.target && G.Board.inBounds(ctx.target.col, ctx.target.row)) ? ctx.target : densest(cs);
+    if (!anchor || exhausted(cs)) return;
+    const cells = G.Targeting.cells(cs, eff.area || { type: 'within', r: 1 }, anchor, ctx);
+    const list = enemiesAt(cs, cells);
+    if (!list.length) return;
+    G.Combat.emit(cs, 'gravity', { col: anchor.col, row: anchor.row, axis: eff.axis || null });
+    pullAt(cs, anchor, list, pullOpts(cs, eff, ctx), ctx);
+  };
+
+  // Wells (black holes) - cs.wells = [{uid, col, row, turns, r, bd, amount, mass, cap, absorbed, src}].
+  // well{turns=1, r=1, blockedDamage=0, amount, mass=0, cap=Infinity}: a well on the target cell (no target: densest
+  // cluster) pulls once now, then once at every turn end (after onTurnEnd, before units fire); each pull adds the
+  // enemies it moved or bumped to `absorbed`. When its turns run out it collapses: every enemy in its 3x3 takes
+  // min(cap, amount + mass * absorbed), through modifyCollapse. At most WELL_MAX wells: a new one collapses the oldest.
+  const WELL_MAX = 4;
+  function wellCtx(w) { return { source: w.src.source, card: w.src.cardId ? { id: w.src.cardId } : null, owner: w.src.owner }; }
+  function wellPull(cs, w) {
+    const cells = G.Targeting.cells(cs, { type: 'within', r: w.r }, w, null);
+    const list = enemiesAt(cs, cells);
+    if (!list.length) return 0;
+    const n = pullAt(cs, { col: w.col, row: w.row }, list, { steps: 1, bd: w.bd }, wellCtx(w)).size;
+    w.absorbed += n;
+    return n;
+  }
+  function collapse(cs, w) {
+    const i = cs.wells.indexOf(w);
+    if (i >= 0) cs.wells.splice(i, 1);
+    let amount = Math.min(w.cap, w.amount + w.mass * w.absorbed);
+    amount = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyCollapse', amount, { col: w.col, row: w.row, absorbed: w.absorbed, uid: w.uid })));
+    const cells = G.Targeting.cells(cs, 'splash', w, null);
+    G.Combat.emit(cs, 'wellCollapse', { uid: w.uid, col: w.col, row: w.row, cells, amount, absorbed: w.absorbed });
+    const c = wellCtx(w);
+    for (const e of enemiesAt(cs, cells)) {
+      if (exhausted(cs)) break;
+      G.Combat.dealDamage(cs, e, amount, c);
+    }
+  }
+  ops.well = function (cs, eff, ctx) {
+    const at = (ctx.target && G.Board.inBounds(ctx.target.col, ctx.target.row)) ? ctx.target : densest(cs);
+    if (!at || exhausted(cs)) return;
+    if (!cs.wells) cs.wells = [];
+    while (cs.wells.length >= WELL_MAX) { collapse(cs, cs.wells[0]); G.Combat.resolveKills(cs); }
+    const w = {
+      uid: G.Combat.nextUid(cs), col: at.col, row: at.row,
+      turns: num(cs, eff, 'turns', ctx, 1), r: num(cs, eff, 'r', ctx, 1), bd: num(cs, eff, 'blockedDamage', ctx, 0),
+      amount: num(cs, eff, 'amount', ctx, 0), mass: num(cs, eff, 'mass', ctx, 0), cap: num(cs, eff, 'cap', ctx, Infinity),
+      absorbed: 0, src: { source: ctx.source, cardId: ctx.card ? ctx.card.id : null, owner: ctx.owner || null },
+    };
+    cs.wells.push(w);
+    G.Combat.emit(cs, 'wellSpawn', { uid: w.uid, col: w.col, row: w.row, turns: w.turns, r: w.r });
+    wellPull(cs, w);
+  };
+  // Turn-end tick (G.Combat.runEndTurn): every well pulls once, loses a turn, and collapses at 0.
+  function tickWells(cs) {
+    if (!cs.wells || !cs.wells.length) return;
+    for (const w of cs.wells.slice()) {
+      if (cs.status !== 'playing' || exhausted(cs)) return;
+      if (cs.wells.indexOf(w) < 0) continue;
+      wellPull(cs, w);
+      G.Combat.resolveKills(cs);
+      w.turns -= 1;
+      G.Combat.emit(cs, 'wellTick', { uid: w.uid, turns: w.turns, absorbed: w.absorbed });
+      if (w.turns <= 0) collapse(cs, w);
+      G.Combat.resolveKills(cs);
+    }
+  }
+  G.Gravity = { pullAt, densest, crowdAt, tickWells, collapse, WELL_MAX };
+
   ops.addPower = function (cs, eff, ctx) {
     if (!G.Data.powers[eff.power]) throw new Error('unknown power: ' + eff.power);
     const stacks = num(cs, eff, 'stacks', ctx, 1);
@@ -344,7 +497,7 @@
     registerValue(name, fn) { sources[name] = fn; },
     hasValue(name) { return !!sources[name.split(':')[0]]; },
     // Numeric parameter names per op (used by data validation).
-    NUMERIC: ['amount', 'times', 'jumps', 'grow', 'stacks', 'n', 'mult', 'rows', 'atk', 'blockedDamage'],
+    NUMERIC: ['amount', 'times', 'jumps', 'grow', 'stacks', 'n', 'mult', 'rows', 'atk', 'blockedDamage', 'steps', 'turns', 'r', 'mass', 'cap'],
   };
 
   // ---------- Cards ----------

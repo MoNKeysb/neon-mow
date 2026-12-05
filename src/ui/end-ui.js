@@ -69,6 +69,8 @@
   // one line per unlock group: "<reason> → 解锁 <what>"
   function reasonLine(gr) {
     const parts = [];
+    // m5a: a school unlock ("完成 1 局 → 新流派：引力（开局可选）+ 12 张引力牌")
+    if (gr.school) return gr.reason + ' → ' + (gr.name || '新流派') + '（开局可选）' + (gr.cards.length > 1 ? ' + ' + gr.cards.length + ' 张' + (UI.SCHOOL_NAME[gr.school] || '') + '牌' : '');
     if (gr.cards.length > 3) parts.push(gr.cards.length + ' 张' + (gr.name || '新卡'));
     else if (gr.cards.length) parts.push(gr.cards.map(cardName).join('、'));
     if (gr.relics.length) parts.push('遗物 ' + gr.relics.map((id) => relicDef(id).name || id).join('、'));
@@ -76,7 +78,9 @@
   }
   const Reveal = {
     create(res) {
-      const items = res.cards.map((id) => ({ kind: 'card', id })).concat(res.relics.map((id) => ({ kind: 'relic', id })));
+      // m5a: a new school comes first, as its own tile
+      const schools = (res.schools || []).map((id) => ({ kind: 'school', id }));
+      const items = schools.concat(res.cards.map((id) => ({ kind: 'card', id })), res.relics.map((id) => ({ kind: 'relic', id })));
       const n = items.length;
       return { items, lines: (res.groups || []).map(reasonLine).slice(0, 4), fdt: n <= 5 ? 0.45 : Math.max(0.17, 2.4 / n), flyDt: n <= 7 ? 0.07 : 0.035,
         t: 0, flipped: 0, stamped: false, flew: false, done: false, closed: false, flash: 0, shake: 0, doneT: 0 };
@@ -115,6 +119,7 @@
     },
     info(it) {
       if (it.kind === 'relic') return { color: '#ff3b8a', big: true, label: '★ 首领遗物' };
+      if (it.kind === 'school') return { color: Col.school[it.id] || '#b37bff', big: true, label: '★ 新流派 · 开局可选' };
       const d = UI.cardDef({ id: it.id }) || {};
       return { color: Col.school[d.school] || '#44eeff', big: d.rarity === 'rare', d,
         label: (d.rarity === 'rare' ? '★ ' : '') + (UI.SCHOOL_NAME[d.school] || '') + ' · ' + (UI.RARITY_NAME[d.rarity] || '') };
@@ -145,6 +150,7 @@
       if (id.startsWith('rv:card:')) {
         G.Audio.play('select');
         if (b.data.kind === 'relic') UI.openRelics([b.data.id], { title: '首领遗物' });
+        else if (b.data.kind === 'school') { const r = G.Meta && G.Meta.schoolRule(b.data.id), st = r && r.cards.find((id) => (UI.cardDef({ id }) || {}).rarity === 'starter'); if (st) UI.openCard({ id: st, upgraded: false }, { compare: true }); }
         else UI.openCard({ id: b.data.id, upgraded: false }, { compare: true });
       }
     },
@@ -160,6 +166,26 @@
       g.strokeStyle = '#ff33aa'; g.lineWidth = 2; g.strokeRect(-r, -r, r * 2, r * 2);
       g.restore();
       UI.neonText(g, '?', cx, cy + 1, w * 0.32, '#ffffff');
+    },
+    // m5a: a new school, face-up, in a card-sized frame: "新流派", an orbit mark in the school colour, the school name
+    schoolFace(g, school, w, h, glow, t) {
+      const c = Col.school[school] || '#b37bff';
+      if (glow) { g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = glow; g.drawImage(G.Canvas.glow(c), -w, -h * 0.85, w * 2, h * 1.7); g.restore(); }
+      UI.rr(g, -w / 2, -h / 2, w, h, 8);
+      const gr = g.createLinearGradient(0, -h / 2, 0, h / 2); gr.addColorStop(0, Col.rgba(c, 0.35)); gr.addColorStop(1, '#0c0618');
+      g.fillStyle = gr; g.fill(); g.strokeStyle = c; g.lineWidth = 2.5; g.stroke();
+      UI.rr(g, -w / 2 + 5, -h / 2 + 5, w - 10, h - 10, 5); g.strokeStyle = Col.rgba(c, 0.45); g.lineWidth = 1; g.stroke();
+      UI.text(g, '新流派', 0, -h * 0.36, Math.max(9, Math.round(w * 0.13)), '#ffe14a', 'center', '900');
+      g.save(); g.translate(0, -h * 0.07); g.rotate(-0.4);
+      const r = w * 0.3, a0 = (t || 0) * 1.6;
+      g.globalCompositeOperation = 'lighter';
+      g.strokeStyle = c; g.lineWidth = 2;
+      for (let k = 0; k < 2; k++) { g.beginPath(); g.ellipse(0, 0, r * (1 - k * 0.25), r * (0.38 - k * 0.08), 0, a0 + k * 2, a0 + k * 2 + 4.6); g.stroke(); }
+      g.globalCompositeOperation = 'source-over';
+      g.fillStyle = '#05020c'; g.beginPath(); g.arc(0, 0, r * 0.3, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = '#f2e0ff'; g.lineWidth = 1.2; g.stroke();
+      g.restore();
+      UI.neonText(g, UI.SCHOOL_NAME[school] || school, 0, h * 0.24, Math.max(12, Math.round(w * 0.24)), c);
     },
     // a boss relic, face-up, in a card-sized frame
     relicFace(g, id, w, h, glow) {
@@ -187,7 +213,7 @@
       const ty = Reveal.titleY(L);
       const sk = Math.min(1, t / 0.16), sc = t < 0.16 ? 2.4 - 1.4 * sk * sk : 1 + 0.1 * Math.max(0, 1 - (t - 0.16) / 0.2);
       g.save(); g.translate(L.W / 2, ty); g.scale(sc, sc); g.globalAlpha = Math.min(1, 0.2 + sk);
-      UI.neonText(g, rv.items.some((x) => x.kind === 'relic') ? '解锁新内容' : '解锁新卡', 0, 0, 34, '#ff33aa');
+      UI.neonText(g, rv.items.some((x) => x.kind === 'school') ? '解锁新流派' : rv.items.some((x) => x.kind === 'relic') ? '解锁新内容' : '解锁新卡', 0, 0, 34, '#ff33aa');
       g.restore();
       rv.lines.forEach((ln, i) => {
         const a = Math.min(1, Math.max(0, (t - 0.25 - i * 0.12) / 0.3));
@@ -216,6 +242,7 @@
           const after = Math.max(0, t - Reveal.flipAt(rv, i) - FLIP_LEN / 2);
           const glow = 0.35 + 0.5 * Math.max(0, 1 - after / 0.8) + 0.12 * Math.sin(t * 4 + i);
           if (it.kind === 'relic') Reveal.relicFace(g, it.id, s.w, s.h, glow);
+          else if (it.kind === 'school') Reveal.schoolFace(g, it.id, s.w, s.h, glow, t);
           else UI.drawCard(g, { id: it.id, upgraded: false }, 0, 0, s.w, s.h, { glow });
           if (after < 0.3) { g.globalCompositeOperation = 'lighter'; g.globalAlpha = 1 - after / 0.3; UI.rr(g, -s.w / 2, -s.h / 2, s.w, s.h, 8); g.fillStyle = '#ffffff'; g.fill(); }
         } else Reveal.cardBack(g, 0, 0, s.w, s.h, t + i);
@@ -378,12 +405,12 @@
         UI.neonText(g, '✦ 图鉴已集齐 ✦', 0, 0, 18, '#ffe14a');
         g.restore();
       } else if (S.rv && S.rv.closed) {
-        UI.text(g, '本局解锁 ' + (S.unlocks.cards.length ? S.unlocks.cards.length + ' 张新卡' : '') + (S.unlocks.cards.length && S.unlocks.relics.length ? '、' : '') + (S.unlocks.relics.length ? S.unlocks.relics.length + ' 件首领遗物' : '') + ' · 去主菜单的图鉴看看', L.W / 2, ly - (S.goal ? 18 : 0), 12, '#d8c0ff', 'center', '800');
+        UI.text(g, '本局解锁 ' + ((S.unlocks.schools || []).length ? '新流派 ' + S.unlocks.schools.map((x) => UI.SCHOOL_NAME[x] || x).join('、') + '、' : '') + (S.unlocks.cards.length ? S.unlocks.cards.length + ' 张新卡' : '') + (S.unlocks.cards.length && S.unlocks.relics.length ? '、' : '') + (S.unlocks.relics.length ? S.unlocks.relics.length + ' 件首领遗物' : '') + ' · 去主菜单的图鉴看看', L.W / 2, ly - (S.goal ? 18 : 0), 12, '#d8c0ff', 'center', '800');
       }
       if (S.goal && !S.complete && S.t >= REVEAL_AT && (!S.rv || S.rv.closed)) {
         const k = Math.min(1, (S.t - REVEAL_AT) / 0.4);
         g.save(); g.globalAlpha = k;
-        UI.text(g, '下一批解锁：' + S.goal.name + '（' + S.goal.n + '）· ' + S.goal.hint.replace(/解锁$/, ''), L.W / 2, ly, 12, '#9ff3ff', 'center', '800');
+        UI.text(g, '下一批解锁：' + (S.goal.school ? '新流派 ' + (UI.SCHOOL_NAME[S.goal.school] || S.goal.school) + '（开局可选）' : S.goal.name + '（' + S.goal.n + '）') + ' · ' + S.goal.hint.replace(/解锁$/, ''), L.W / 2, ly, 12, '#9ff3ff', 'center', '800');
         g.restore();
       }
       if (S.rv && !S.rv.closed && S.t >= REVEAL_AT) { UI.layer = 2; Reveal.draw(g, L, S.rv); UI.layer = 0; }

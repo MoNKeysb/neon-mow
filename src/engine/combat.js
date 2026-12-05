@@ -40,6 +40,7 @@
     if (ctx.owner) out.owner = ctx.owner;
     if (ctx.chain) out.chain = true;     // balance-2: the hit comes from a chain op ("闪电")
     if (ctx.shatter) out.shatter = true; // balance-2: the hit comes from the base shatter rule
+    if (ctx.collide) out.collide = true; // m5a: the hit comes from a gravity collision (pull)
     return out;
   }
 
@@ -726,7 +727,7 @@
       powers: {}, units: [],
       relics: (run.relics || []).slice(),
       relicState: JSON.parse(JSON.stringify(run.relicState || {})),
-      turn: 0, combo: 0, turnCardsPlayed: 0, lock: null, unitTempAtk: 0, lastAttackers: [], carry: { energy: 0, draw: 0 },
+      turn: 0, combo: 0, turnCardsPlayed: 0, lock: null, unitTempAtk: 0, lastAttackers: [], carry: { energy: 0, draw: 0 }, wells: [],
       phase: 'player',
       status: 'playing',
       scale: encounter.scale || { hp: 1, atk: 1 },
@@ -789,7 +790,7 @@
   // ---------- journal: mid-combat reload (playtest-1 S3) ----------
   // Bump RULES_VERSION whenever a change can make the same (run, encounter, log) play out differently (cards, enemies,
   // relics, combat rules): saved journals from other versions are dropped and the fight restarts (acceptance-m4 M1).
-  const RULES_VERSION = 'm4c';
+  const RULES_VERSION = 'm5a';
   // A combat started from the run's own pending combat (G.Combat.start(run, run.pending.payload.encounter)) appends every
   // accepted action to run.pending.payload.log and saves the run right away:
   //   ['p', handIndex] / ['p', handIndex, col, row]   playCard        ['e'] endTurn        ['w'] debugWin
@@ -897,6 +898,10 @@
     cs.phase = 'enemy';
     fireHook(cs, 'onTurnEnd');
     if (cs.status !== 'playing') return;
+    // m5a gravity: wells pull, then collapse when their turns run out (before units fire into the cluster)
+    G.Gravity.tickWells(cs);
+    resolveKills(cs);
+    if (cs.status !== 'playing') return;
     for (const u of cs.units.slice()) {
       fireUnit(cs, u);
       if (cs.status !== 'playing') return;
@@ -967,7 +972,7 @@
     LIMITS, STATS, STATUS_KEYS, RULES_VERSION, clone,
     start, playCard, endTurn, validTargets, enemies, dealDamage,
     // helpers used by effects / hooks / traits / tests
-    emit, spawn, scaled, moveEnemy, applyStatus, thawGuarded, addStatus, removeEnemy, healEnemy, shieldEnemy, intent, clearField, resolveKills, drawCards, damagePlayer,
+    emit, info, spawn, scaled, moveEnemy, applyStatus, thawGuarded, addStatus, removeEnemy, healEnemy, shieldEnemy, intent, clearField, resolveKills, drawCards, damagePlayer,
     attackPlayer, checkLost, checkWaveOrWin, makeCard, nextUid, debugWin, fireUnit, buffUnits, killEnemy, deploy, startWave,
     registerAim(name, fn) { aims[name] = fn; },
     hasAim(name) { return !!aims[name]; },

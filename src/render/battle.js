@@ -370,6 +370,42 @@
       const b = L.board;
       g.drawImage(gridCache.cv, b.x - gridCache.pad, b.y - gridCache.pad, b.w + gridCache.pad * 2, b.h + gridCache.pad * 2);
     },
+    // m5a gravity wells (model.wells from G.FX): dark core, rotating accretion ring, pull radius, turns left.
+    // Drawn under the enemies (after the board decals) so the pulled units sit on top of it.
+    drawWells(g, L, model, time) {
+      const ws = model && model.wells;
+      if (!ws || !ws.length) return;
+      const cell = L.board.cell, violet = (Col.school && Col.school.gravity) || '#c46bff';
+      for (const w of ws) {
+        const p = G.Layout.cellCenter(L, w.col, w.row);
+        const grow = Math.min(1, (w.t || 0) / 0.35), R0 = cell * (w.big ? 0.46 : 0.36) * (0.4 + 0.6 * grow) * (1 + 0.12 * (w.pulse || 0));
+        const spin = time * (w.big ? 2.2 : 3) + w.uid;
+        g.save();
+        // pull radius: faint dashed square of the cells it reaches
+        const rr = (w.r || 1) * cell + cell / 2 - 3;
+        g.globalAlpha = 0.22 + 0.15 * (w.pulse || 0); g.strokeStyle = violet; g.lineWidth = 1.2; g.setLineDash([4, 5]);
+        g.strokeRect(p.x - rr, p.y - rr, rr * 2, rr * 2); g.setLineDash([]);
+        // dark core (normal blending: it eats the light)
+        g.globalAlpha = 0.85 * grow;
+        const gr = g.createRadialGradient(p.x, p.y, 0, p.x, p.y, R0 * 1.25);
+        gr.addColorStop(0, '#000000'); gr.addColorStop(0.6, 'rgba(8,0,18,0.95)'); gr.addColorStop(1, 'rgba(8,0,18,0)');
+        g.fillStyle = gr; g.beginPath(); g.arc(p.x, p.y, R0 * 1.25, 0, Math.PI * 2); g.fill();
+        // accretion ring: tilted ellipse arcs, brighter on the near side, spinning
+        g.globalCompositeOperation = 'lighter';
+        g.translate(p.x, p.y); g.rotate(-0.35);
+        for (let i = 0; i < 3; i++) {
+          const a0 = spin + i * 2.09, rx = R0 * (1.55 + i * 0.12), ry = rx * 0.42;
+          g.globalAlpha = (0.75 - i * 0.18) * grow; g.strokeStyle = i === 0 ? '#f2e0ff' : violet; g.lineWidth = i === 0 ? 2 : 3;
+          g.beginPath(); g.ellipse(0, 0, rx, ry, 0, a0, a0 + 2.4); g.stroke();
+        }
+        g.globalAlpha = 0.35 * grow; g.drawImage(G.Canvas.glow(violet), -R0 * 1.6, -R0 * 1.6, R0 * 3.2, R0 * 3.2);
+        g.restore();
+        g.save();
+        // turns left: small counter under the core
+        if (w.turns != null) outlined(g, String(w.turns), p.x - cell * 0.36, p.y - cell * 0.34, Math.round(cell * 0.2), '#e7c2ff'); // top-left: clear of the hp bar
+        g.restore();
+      }
+    },
     // highlight cells: map "c,r" -> true ; style: {color, pulse}
     drawCellHighlights(g, L, cells, color, alpha, t) {
       if (!cells || !cells.length) return;

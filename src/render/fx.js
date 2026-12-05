@@ -35,6 +35,7 @@
   let decal = null, decalKey = '', decalLive = 0;
 
   const SCHOOL = Col.school;
+  const GRAV = SCHOOL.gravity || '#c46bff'; // m5a gravity violet
   function newAction(source, target, color) { return { source, target, color, hits: 0, kills: 0, dmg: 0, tier: -1, big: false, hs: 0 }; }
   const HITSTOP_PER_ACTION = 0.2; // total freeze-frame budget for one card / enemy turn (keeps plays <= ~1.5s)
   function emptyModel() {
@@ -44,6 +45,7 @@
       status: 'playing', units: [], playerFlash: 0, playerPulse: 0, blockPulse: 0, energyPulse: 0,
       drawCount: 0, discardCount: 0, warnT: 0,
       intents: {}, lockUid: null, powers: {}, relics: [], relicFlash: {}, relicCounters: {},
+      wells: [], // m5a gravity: [{uid, col, row, turns, r, absorbed, t, pulse, big}] (drawn by BattleRender.drawWells)
     };
   }
 
@@ -63,6 +65,14 @@
     try { G.BattleRender.prewarm(defObj); } catch (e) { /* ignore */ }
     FX.model.enemies.set(uid, v);
     return v;
+  }
+  // m5a gravity: display wells follow cs.wells (keeps each well's spin phase)
+  function syncWells(m, cs) {
+    const src = cs.wells || [];
+    m.wells = src.map((w) => {
+      const v = m.wells.find((x) => x.uid === w.uid) || { uid: w.uid, t: 1, pulse: 0 };
+      return Object.assign(v, { col: w.col, row: w.row, turns: w.turns, r: w.r, absorbed: w.absorbed, big: (w.r || 1) >= 2 });
+    });
   }
   function waveTotal(cs) { return Array.isArray(cs.waves) ? cs.waves.length : (cs.waves | 0) || 1; }
   function enemyXY(e) { return G.BattleRender.enemyPos(L(), e); }
@@ -214,6 +224,7 @@
     waveStart: 0.45, push: 0.03, cardPlayed: 0.1, status: 0, burnTick: 0.02, kill: 0, combo: 0, explode: 0, shatter: 0,
     enemyAttack: 0.13, playerHit: 0.12, block: 0.08, heal: 0.06, shuffle: 0.04, power: 0.12, summon: 0.12, unitFire: 0.12,
     turnStart: 0.25, enemyTurn: 0.35, won: 0.3, lost: 0.3, relicTrigger: 0.05, draw: 0, discard: 0, energy: 0, combatStart: 0,
+    gravity: 0.08, collide: 0.02, wellSpawn: 0.25, wellTick: 0.12, wellCollapse: 0.3, // m5a gravity
   };
   const AREA_LEAD = { all: 0.14, lane: 0.05, pierce: 0.05, row: 0.05 };
   function annotate(batch) {
@@ -303,6 +314,8 @@
       if (ev.__d != null) continue;
       if (ev.type === 'spawn') { ev.__d = next && next.type === 'spawn' ? (out.length > 30 ? 0.012 : 0.018) : 0.24; continue; }
       if (ev.type === 'move') { ev.__d = next && next.type === 'move' ? 0 : 0.26; continue; }
+      // m5a gravity: a pull sweep slides together; the last one waits for the slide before the collisions land
+      if (ev.type === 'pull') { ev.__d = next && next.type === 'pull' ? 0.01 : 0.17; continue; }
       ev.__d = BASE[ev.type] != null ? BASE[ev.type] : 0;
     }
     // 3) time budget
@@ -829,6 +842,72 @@
       shake(3, 0.12, 0, -1); hitstop(0.02);
       G.Audio.play('hit');
     },
+    // ---- m5a gravity: gravity (vortex at the anchor) -> pull (slide + trail) -> collide (sparks) ----
+    gravity(ev) {
+      const p = cc(ev.col, ev.row), cell = L().board.cell;
+      fx({ k: 'swirl', x: p.x, y: p.y, r: cell * (ev.axis === 'col' ? 1.2 : 1.7), life: 0.45, color: GRAV, seed: Math.random() * 9 });
+      ring(p.x, p.y, cell * 1.5, cell * 0.2, 0.35, GRAV, 3);
+      G.Audio.play('select');
+    },
+    pull(ev) {
+      const v = FX.model.enemies.get(ev.uid);
+      const a = cc(ev.from.col, ev.from.row), b = cc(ev.to.col, ev.to.row);
+      if (v) { v.mv = { from: ev.from, t: 0, dur: 0.2 }; v.col = ev.to.col; v.row = ev.to.row; }
+      fx({ k: 'trail', x0: a.x, y0: a.y, x1: b.x, y1: b.y, color: GRAV, life: 0.32 });
+      P.burst(a.x, a.y, { n: 4, color: GRAV, kind: 'spark', speed: [40, 120], life: [0.15, 0.3], angle: Math.atan2(b.y - a.y, b.x - a.x), spread: 0.8 });
+    },
+    collide(ev) {
+      const m = FX.model, a = m.enemies.get(ev.uid), bl = m.enemies.get(ev.blocker), cell = L().board.cell;
+      const pa = a ? enemyXY(a) : cc(ev.from.col, ev.from.row), pb = bl ? enemyXY(bl) : cc(ev.to.col, ev.to.row);
+      const mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2, ang = Math.atan2(pb.y - pa.y, pb.x - pa.x);
+      P.burst(mx, my, { n: 8, color: '#e7c2ff', kind: 'spark', speed: [120, 320], life: [0.12, 0.28], angle: ang + Math.PI / 2, spread: 1.4 });
+      P.burst(mx, my, { n: 8, color: GRAV, kind: 'spark', speed: [120, 320], life: [0.12, 0.28], angle: ang - Math.PI / 2, spread: 1.4 });
+      ring(mx, my, 3, cell * 0.45, 0.2, '#ffffff', 2.5);
+      if (a) a.knock = 0.6; if (bl) bl.knock = 0.6;
+      if (ev.damage > 0 && (action.coll = (action.coll || 0) + 1) <= 3) addText(mx, my - 10, '互撞', { size: 11, color: '#e7c2ff', life: 0.6, arc: false, vy: -28 });
+      shake(2.5, 0.1); hitstop(0.012);
+      G.Audio.play('hit');
+    },
+    // ---- wells (奇点 / 黑洞): spawn -> tick (pulse, counter) -> collapse (implode + shockwave) ----
+    wellSpawn(ev) {
+      const m = FX.model, p = cc(ev.col, ev.row), cell = L().board.cell, big = (ev.r || 1) >= 2;
+      m.wells = m.wells.filter(w => w.uid !== ev.uid);
+      m.wells.push({ uid: ev.uid, col: ev.col, row: ev.row, turns: ev.turns, r: ev.r || 1, absorbed: 0, t: 0, pulse: 1, big });
+      fx({ k: 'swirl', x: p.x, y: p.y, r: cell * (big ? 2.4 : 1.5), life: 0.6, color: GRAV, seed: Math.random() * 9 });
+      ring(p.x, p.y, cell * (big ? 2.4 : 1.5), cell * 0.25, 0.45, GRAV, 4);
+      addText(p.x, p.y - cell * 0.62, big ? '黑洞' : '奇点', { size: big ? 17 : 14, color: '#e7c2ff', life: 0.9, arc: false, vy: -26 });
+      shake(big ? 4 : 2, 0.2); if (big) zoomPunch(0.015);
+      G.Audio.play(big ? 'nova' : 'zap');
+    },
+    wellTick(ev) {
+      const w = FX.model.wells.find(x => x.uid === ev.uid);
+      if (!w) return;
+      w.turns = ev.turns; w.absorbed = ev.absorbed; w.pulse = 1;
+      const p = cc(w.col, w.row), cell = L().board.cell;
+      ring(p.x, p.y, cell * (w.big ? 1.8 : 1.2), cell * 0.2, 0.35, GRAV, 3);
+    },
+    wellCollapse(ev) {
+      const m = FX.model, p = cc(ev.col, ev.row), cell = L().board.cell;
+      const w = m.wells.find(x => x.uid === ev.uid), big = w ? w.big : ev.amount >= 12;
+      m.wells = m.wells.filter(x => x.uid !== ev.uid);
+      fx({ k: 'implode', x: p.x, y: p.y, r: cell * (big ? 1.9 : 1.3), life: 0.5, color: GRAV });
+      ring(p.x, p.y, 4, cell * (big ? 2.2 : 1.6), 0.5, GRAV, big ? 9 : 6, 0.12);
+      ring(p.x, p.y, 2, cell * (big ? 1.6 : 1.1), 0.4, '#f2e0ff', 3, 0.14);
+      if (ev.cells && effects.filter(f => f.boom).length < 3) fx({ k: 'cells', cells: ev.cells.map(c => ({ col: c.col, row: c.row })), color: GRAV, life: 0.4, delay: 0.12, boom: true });
+      // matter falling in, then thrown out
+      for (let i = 0; i < 14; i++) {
+        const a = Math.random() * Math.PI * 2, d = cell * (1 + Math.random() * 0.8);
+        P.add(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, -Math.cos(a) * d * 4, -Math.sin(a) * d * 4, 0.22, 2.2, 0, 0, 'spark', '#e7c2ff', 0, 0.5);
+      }
+      P.burst(p.x, p.y, { n: big ? 16 : 10, color: GRAV, kind: 'spark', speed: [140, 420], life: [0.25, 0.55], drag: 2.5 });
+      stain(p.x, p.y, GRAV, cell * 0.9, 6);
+      shake(big ? 7 : 4, big ? 0.3 : 0.18); hitstop(big ? 0.05 : 0.03);
+      if (big) zoomPunch(0.025);
+      if (big && !FX.reduceFlash) { flashA = Math.max(flashA, 0.45); flashColor = GRAV; tintA = Math.max(tintA, 0.18); tintColor = GRAV; }
+      if (big || ev.absorbed >= 3) bigWord('塌缩', p.x, p.y - cell, '#e7c2ff');
+      if (ev.amount > 0) addText(p.x, p.y + cell * 0.2, String(ev.amount), { size: big ? 20 : 15, color: '#f2e0ff', life: 0.8, arc: false, vy: -40 });
+      G.Audio.play('explode');
+    },
     enemyHeal(ev) {
       const e = FX.model.enemies.get(ev.uid);
       if (!e) return;
@@ -1027,6 +1106,7 @@
       m.turn = cs.turn || 1; m.status = cs.status || 'playing';
       m.drawCount = (cs.draw || []).length + (cs.hand || []).length; m.discardCount = (cs.discard || []).length;
       m.relics = (cs.relics || []).slice(); m.relicCounters = cs.relicState || {}; m.powers = Object.assign({}, cs.powers || {});
+      syncWells(m, cs);
       if (opts && opts.withEnemies) FX.sync(cs, true);
       // resumed after a refresh: show the boss intents the replay produced (engine-fixes-2)
       if (cs.resumed && Array.isArray(cs.resumed.intents)) {
@@ -1084,12 +1164,14 @@
       }
       if (cs.powers) { m.powers = Object.assign({}, cs.powers); }
       if (cs.relics) { m.relics = cs.relics.slice(); m.relicCounters = cs.relicState || {}; }
+      syncWells(m, cs);
       for (const uid in m.intents) { const v = m.enemies.get(+uid) || m.enemies.get(uid); if (!v || v.dying > 0) delete m.intents[uid]; }
     },
     update(dt) {
       time += dt;
       const m = FX.model;
       m.energyPulse = Math.max(0, m.energyPulse - dt * 2);
+      for (const w of m.wells) { w.t += dt; w.pulse = Math.max(0, w.pulse - dt * 2.5); }
       if (zoomT > 0) zoomT = Math.max(0, zoomT - dt);
       if (hitstopT > 0) { hitstopT -= dt; return; }
       if (slowT > 0) { slowT -= dt; dt *= slowScale; }
@@ -1277,6 +1359,45 @@
             if (h2 > 0.55) { const sx = f.x + (h2 > 0.78 ? 1 : -1) * f.w * (0.7 + h1 * 0.4), ss = s * 0.55; g.globalAlpha = 0.45 * fade; g.drawImage(outer, sx - ss, yy - ss * 1.6, ss * 2, ss * 3); }
           }
           if (hp < 1) { const s = f.w * 1.6; g.globalAlpha = 1; g.drawImage(G.Canvas.glow('#ffffff'), f.x - s / 2, hy - s / 2, s, s); g.drawImage(inner, f.x - s, hy - s, s * 2, s * 2); }
+        } else if (f.k === 'swirl') {
+          // m5a gravity vortex: spiral arms winding in toward the anchor
+          const a = Math.sin(Math.min(1, k * 1.6) * Math.PI) * 0.8, rot = f.seed + k * 5;
+          g.globalAlpha = a; g.strokeStyle = f.color; g.lineWidth = 2.2; g.lineCap = 'round';
+          for (let arm = 0; arm < 4; arm++) {
+            g.beginPath();
+            for (let s2 = 0; s2 <= 14; s2++) {
+              const u = s2 / 14, rr = f.r * (1 - u) * (1 - k * 0.5), an = rot + arm * Math.PI / 2 + u * 2.6;
+              const x = f.x + Math.cos(an) * rr, y = f.y + Math.sin(an) * rr;
+              if (s2) g.lineTo(x, y); else g.moveTo(x, y);
+            }
+            g.stroke();
+          }
+          g.globalAlpha = a * 0.6; g.drawImage(G.Canvas.glow(f.color), f.x - f.r * 0.5, f.y - f.r * 0.5, f.r, f.r);
+        } else if (f.k === 'trail') {
+          // m5a gravity pull trail: a violet streak from the old cell to the new one, the tail shrinking toward the head
+          const e = Math.min(1, k * 2.2), w = 1 - k;
+          const hx = f.x0 + (f.x1 - f.x0) * e, hy = f.y0 + (f.y1 - f.y0) * e;
+          const tx = f.x0 + (f.x1 - f.x0) * Math.max(0, k * 1.6 - 0.3), ty = f.y0 + (f.y1 - f.y0) * Math.max(0, k * 1.6 - 0.3);
+          g.globalAlpha = 0.75 * w; g.lineCap = 'round';
+          g.strokeStyle = f.color; g.lineWidth = 9 * w + 1;
+          g.beginPath(); g.moveTo(tx, ty); g.lineTo(hx, hy); g.stroke();
+          g.strokeStyle = '#f2e0ff'; g.lineWidth = 2 * w + 0.5;
+          g.beginPath(); g.moveTo(tx, ty); g.lineTo(hx, hy); g.stroke();
+        } else if (f.k === 'implode') {
+          // m5a well collapse: the ring sucks in to a point (first 40%), then the core pops
+          const inK = Math.min(1, k / 0.4), out = Math.max(0, (k - 0.4) / 0.6);
+          if (out <= 0) {
+            const rr = f.r * (1 - inK * inK);
+            g.globalAlpha = 0.9; g.strokeStyle = f.color; g.lineWidth = 3 + inK * 4;
+            g.beginPath(); g.arc(f.x, f.y, Math.max(1, rr), 0, Math.PI * 2); g.stroke();
+            g.globalAlpha = 0.5 + inK * 0.4; const s = f.r * (0.3 + inK * 0.4);
+            g.drawImage(G.Canvas.glow(f.color), f.x - s, f.y - s, s * 2, s * 2);
+          } else {
+            const s = f.r * (0.7 + out * 0.9);
+            g.globalAlpha = (1 - out) * (FX.reduceFlash ? 0.5 : 0.8);
+            g.drawImage(G.Canvas.glow('#f2e0ff'), f.x - s * 0.5, f.y - s * 0.5, s, s);
+            g.drawImage(G.Canvas.glow(f.color), f.x - s, f.y - s, s * 2, s * 2);
+          }
         } else if (f.k === 'bloom') {
           g.globalAlpha = 0.5 * (1 - k);
           g.drawImage(G.Canvas.glow(f.color), f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);

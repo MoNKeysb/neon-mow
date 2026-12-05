@@ -9,7 +9,7 @@
   G.Canvas.onResize(() => { for (const k in faceCache) delete faceCache[k]; });
 
   const TYPE_NAME = { attack: '攻击', skill: '技能', power: '能力' };
-  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', neutral: '通用' };
+  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', neutral: '通用' };
   const RARITY_COLOR = { starter: '#8890b0', common: '#c8d0f0', uncommon: '#44eeff', rare: '#ffcc33' };
   const REASON = { energy: '能量不足', target: '目标无效', status: '战斗已结束' };
 
@@ -58,6 +58,7 @@
     for (const ef of effectsOf(def)) {
       if (ef.op === 'chain') set.add('chain');
       else if (ef.area) set.add(areaType(ef));
+      else if (ef.op === 'well') set.add('within'); // m5a gravity: a well pulls / collapses around the target
       else if (ef.op === 'unitsFire' || ef.op === 'lockOn') set.add(ef.op === 'lockOn' ? 'single' : 'units');
     }
     return set;
@@ -73,6 +74,8 @@
     random: (c, r) => (c * 7 + r * 3) % 5 === 0,
     marked: (c, r) => (c * 3 + r * 5) % 4 === 1,
     units: (c, r) => r === 3 && c % 2 === 0,
+    within: (c, r) => Math.abs(c - 2) + Math.abs(r - 1.5) <= 2.5,          // m5a gravity
+    packed: (c, r) => (c >= 1 && c <= 2 && r >= 1 && r <= 2) || (c === 4 && r >= 2),
   };
   const KNOWN_STATUS = { burn: 1, freeze: 1, shock: 1, weak: 1 };
   function statusGlyph(def) { const ef = effectsOf(def).find(e => e.op === 'status' && KNOWN_STATUS[e.status]); return ef ? ef.status : null; }
@@ -108,6 +111,26 @@
       g.fillStyle = on ? Col.rgba(color, 0.85) : 'rgba(120,140,200,0.12)';
       g.fillRect(x0 + c * cw + 1, y0 + r * cw + 1, cw - 2, cw - 2);
     }
+    // m5a gravity: pull / well cards get converging arrows (and a ring for wells) over the grid
+    const grav = effectsOf(def).find(e => e.op === 'pull' || e.op === 'well');
+    if (grav) {
+      const gx = x0 + 2.5 * cw, gy = y0 + 1.5 * cw;
+      g.save(); g.shadowColor = color; g.shadowBlur = 8; g.strokeStyle = '#ffffff'; g.lineWidth = 1.5; g.lineCap = 'round';
+      const dirs = grav.axis === 'col' ? [[-1, 0], [1, 0]] : [[-1, -1], [1, -1], [-1, 0], [1, 0], [0, -1]];
+      for (const [dx, dy] of dirs) {
+        const len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
+        const ax = gx + ux * cw * 2.1, ay = gy + uy * cw * 1.6, bx = gx + ux * cw * 0.7, by = gy + uy * cw * 0.55;
+        g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by);
+        g.moveTo(bx, by); g.lineTo(bx + (ux * 0.9 - uy * 0.55) * cw * 0.45, by + (uy * 0.9 + ux * 0.55) * cw * 0.45);
+        g.moveTo(bx, by); g.lineTo(bx + (ux * 0.9 + uy * 0.55) * cw * 0.45, by + (uy * 0.9 - ux * 0.55) * cw * 0.45);
+        g.stroke();
+      }
+      if (grav.op === 'well') {
+        g.beginPath(); g.arc(gx, gy, cw * 0.5, 0, Math.PI * 2); g.fillStyle = '#0a0418'; g.fill();
+        g.strokeStyle = color; g.lineWidth = 1.8; g.stroke();
+      }
+      g.restore();
+    }
     if (types.has('chain')) {
       g.save(); g.shadowColor = color; g.shadowBlur = 8;
       g.strokeStyle = '#ffffff'; g.lineWidth = 1.6; g.lineJoin = 'round';
@@ -124,7 +147,7 @@
   // Wording follows the card text in cards.js (polish-2 / playtest-2 G-N4): chain = "命中 N 个" (N = jumps + 1),
   // "全场" (not 全体), "后推" (not 击退); a value that grows during the turn reads "3起" (never "3+", which looks
   // like an upgrade).
-  const AREA_WORD = { single: '', row: '整行', lane: '整列', all: '全场', cross: '十字', splash: '溅射', pierce: '穿透', random: '随机', marked: '' };
+  const AREA_WORD = { single: '', row: '整行', lane: '整列', all: '全场', cross: '十字', splash: '溅射', pierce: '穿透', random: '随机', marked: '', within: '周围', packed: '成团' };
   const STATUS_WORD = { burn: '燃烧', freeze: '冻结', shock: '感电', weak: '虚弱' };
   // power cards: short trigger summaries. {0},{1}.. are filled with the numbers found in the card text, in order,
   // so balance changes to the numbers stay correct without touching this table.
@@ -134,6 +157,7 @@
     inferno: '燃死→爆炸传火', brittle: '冻结敌 伤害+{0}%', eternal_winter: '回合始 冻结{0}敌', shatter: '碎裂冻周围 伤害+{1}',
     assembly_line: '每回合 +1无人机', incendiary_rounds: '单位命中→燃烧', overclock: '单位多开火{0}轮',
     catalyst: '多状态敌 受伤+{1}%', ember_recycle: '燃死→单位攻+{0}', echo: '下张攻击 再结算', cold_fracture: '闪电打冻结 伤害×2',
+    high_gravity: '互撞伤害+{0}', event_horizon: '回合末 奇点塌缩',
   };
   // first clause of the card text (fallback for content this table doesn't know yet)
   function textClause(def, max) {
@@ -195,6 +219,9 @@
           }
           case 'detonate': p = '引爆' + (STATUS_WORD[ef.status] || '') + (ef.mult ? '×' + nv(ef.mult) : ''); break;
           case 'push': p = '后推' + (nv(ef.rows) || ''); break;
+          // m5a gravity: "拉近 互撞2" / "横拉 互撞1" / "奇点 塌缩5起" / "黑洞 塌缩8起"
+          case 'pull': p = (ef.axis === 'col' ? '横拉' : '拉近') + (num(ef.steps) > 1 ? num(ef.steps) : '') + (num(ef.blockedDamage) > 0 ? ' 互撞' + num(ef.blockedDamage) : ''); break;
+          case 'well': p = (num(ef.turns) > 1 ? '黑洞' : '奇点') + ' 塌缩' + nv(ef.amount) + (num(ef.mass) > 0 ? '起' : ''); break;
           case 'unitsFire': p = '单位齐射' + (num(ef.times) > 1 ? '×' + num(ef.times) : ''); break;
           case 'unitBuff': p = (ef.temp ? '本轮' : '') + '单位攻+' + nv(ef.atk); break;
           case 'lockOn': p = '锁定'; break;
@@ -717,6 +744,12 @@
     ['保留', '回合结束时不弃掉。'],
     ['顺延', '回合结束后的击杀也算：能量和抽牌留到你下回合开始时补上。'],
     ['引子', '流派起手牌，给敌人挂上本流派状态。'],
+    ['拉近', '引力：把敌人朝目标拉 1 格（只会横拉或往下拉，不会往上提），离目标近的先动。'],
+    ['横拉', '引力：只横着把敌人拉向目标那一列。'],
+    ['互撞', '被推或被拉的敌人被挡住时，它和挡路的敌人都受伤；引力每拉一次，每个敌人最多受伤一次。'],
+    ['撞向', '周围的敌人朝目标拉 1 格，被挡住就互撞，两个都受伤。'],
+    ['奇点', '引力井：立刻吸一次，回合结束再吸一次后塌缩，九宫格受伤，吸到的敌人越多越痛。'],
+    ['黑洞', '持续多回合的引力井：每回合结束吸一次，最后塌缩，九宫格受伤。'],
   ];
   const TRAIT_TEXT = {
     explodeOnDeath: '死亡时爆炸，伤害周围 8 格的敌人', split: '死亡时分裂成小怪', shield: '进场带护盾，先扣护盾',
@@ -946,6 +979,7 @@
       if (z !== 1) { const cx = Lr.board.x + Lr.board.w / 2, cy = Lr.board.y + Lr.board.h / 2; g.translate(cx, cy); g.scale(z, z); g.translate(-cx, -cy); }
       R().drawBoard(g, Lr);
       FX().drawDecals(g);
+      R().drawWells(g, Lr, m, t); // m5a gravity wells sit on the board, under the enemies
       // targeting highlights
       if (!S.hover && S.mouseHover && !S.drag) S.hover = S.mouseHover, S.hoverIsMouse = true;
       if (S.selected != null && S.targets.length) {

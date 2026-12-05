@@ -62,7 +62,7 @@
   G.Colors = {
     bg: '#05050f', cyan: '#44eeff', pink: '#ff33aa', yellow: '#ffee44', orange: '#ff8a2a', red: '#ff3b5c',
     blue: '#5ab8ff', ice: '#9fe6ff', violet: '#b37bff', green: '#6dff9a', white: '#ffffff',
-    school: { lightning: '#ffe14a', fire: '#ff6a2a', frost: '#5fd4ff', mech: '#7dff8a', neutral: '#d8deff' },
+    school: { lightning: '#ffe14a', fire: '#ff6a2a', frost: '#5fd4ff', mech: '#7dff8a', gravity: '#c46bff', neutral: '#d8deff' }, // m5a gravity: electric violet
     rgba(hex, a) {
       const n = parseInt(hex.slice(1), 16);
       const r = hex.length === 4 ? ((n >> 8) & 15) * 17 : (n >> 16) & 255;

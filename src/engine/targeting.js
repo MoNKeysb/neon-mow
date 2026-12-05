@@ -69,6 +69,22 @@
     return G.Board.enemies(cs.board).filter((e) => e.status[a.status] > 0).map((e) => ({ col: e.col, row: e.row }));
   });
 
+  // within{r=1} (m5a gravity): every cell within Chebyshev distance r of the target (r=1 = splash, r=2 = 5x5).
+  register('within', (cs, a, t, ctx) => {
+    const out = [];
+    if (!hasTarget(t)) return out;
+    const r = a && a.r != null ? G.Effects.value(cs, a.r, ctx, 'area.r') : 1;
+    for (let dr = -r; dr <= r; dr++) for (let dc = -r; dc <= r; dc++) {
+      if (inB(t.col + dc, t.row + dr)) out.push({ col: t.col + dc, row: t.row + dr });
+    }
+    return out;
+  });
+  // packed{n=1} (m5a gravity): every enemy with at least n other enemies in its 8 surrounding cells (bottom row first).
+  register('packed', (cs, a, t, ctx) => {
+    const n = areaN(cs, a, ctx);
+    return G.Board.enemies(cs.board).filter((e) => G.Gravity.crowdAt(cs, e) >= n).map((e) => ({ col: e.col, row: e.row }));
+  });
+
   function cells(cs, area, target, ctx) {
     const type = areaType(area);
     const fn = areas[type];

@@ -2,7 +2,7 @@
 // Rules: docs/content/balance.md §2.2, §2.5, §2.6. Numbers live in G.Balance (run.js).
 (function () {
   const RARITIES = ['common', 'uncommon', 'rare'];
-  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech'];
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity'];
   const TEST_ID = /^t[0-9]*_/; // engine-test fixtures (t_ / t2_ / t6_ ...) never show up in rewards or shops
 
   // Cards that can show up as rewards / in shops: not starter, not flagged noReward, and (when `act` is given) not

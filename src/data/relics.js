@@ -378,4 +378,38 @@
     id: 'adaptive_fcs', name: '自适应火控', rarity: 'rare', school: 'mech', text: '每打出一张机械牌，单位攻击 +1（每回合最多 3）。',
     hooks: { onCardPlayed(ctx, card) { if (card.school === 'mech' && ctx.perTurn(3)) ctx.run([{ op: 'unitBuff', atk: 1 }]); } },
   });
+
+  // ================= gravity (m5a): powers (cards.md §7) and relics (relics.md §8) =================
+  power({
+    id: 'high_gravity', name: '高重力', text: '所有互撞伤害 +1。',
+    hooks: { modifyCollide(ctx, info, dmg) { return dmg + ctx.stacks; } },
+  });
+  power({
+    id: 'event_horizon', name: '事件视界', text: '每回合结束，最密集处生成奇点并塌缩。',
+    // onTurnEnd runs before the well tick, so this 1-turn well pulls twice and collapses in the same turn end
+    hooks: { onTurnEnd(ctx) { ctx.run([{ op: 'well', turns: 1, r: 1, blockedDamage: 1, amount: 4 * ctx.stacks, mass: 1, cap: 12 * ctx.stacks }]); } },
+  });
+
+  relic({
+    id: 'lodestone', name: '磁石', rarity: 'common', school: 'gravity', text: '回合开始：最密集处周围的敌人撞向中心，互撞 1。',
+    hooks: { onTurnStart(ctx) { ctx.run([{ op: 'pull', area: 'splash', blockedDamage: 1 }]); } },
+  });
+  relic({
+    id: 'impact_plating', name: '撞击装甲', rarity: 'common', school: 'gravity', text: '每次互撞获得 1 格挡（每回合最多 5）。',
+    hooks: { onCollide(ctx) { if (ctx.perTurn(5)) ctx.run([{ op: 'block', amount: 1 }]); } },
+  });
+  relic({
+    id: 'accretion_disk', name: '吸积盘', rarity: 'uncommon', school: 'gravity', text: '奇点与黑洞的塌缩伤害 +50%。',
+    hooks: { modifyCollapse(ctx, well, amount) { return Math.floor(amount * 1.5); } },
+  });
+  relic({
+    id: 'dark_matter', name: '暗物质', rarity: 'rare', school: 'gravity', text: '敌人死亡时周围敌人吸向该格，互撞 1（每回合 6 次）。',
+    hooks: {
+      onKill(ctx, e) { if (ctx.perTurn(6)) ctx.run([{ op: 'pull', area: 'splash', blockedDamage: 1 }], POS(e)); },
+    },
+  });
+  relic({
+    id: 'graviton_heart', name: '引力之心', rarity: 'boss', school: 'gravity', text: '所有互撞伤害翻倍。',
+    hooks: { modifyCollide(ctx, info, dmg) { return dmg * 2; } },
+  });
 })();

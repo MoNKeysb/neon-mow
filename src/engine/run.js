@@ -7,7 +7,7 @@
     startHp: 75,
     startGold: 99,
     startDeck: ['strike', 'strike', 'strike', 'strike', 'strike', 'defend', 'defend', 'defend', 'defend'],
-    starterPool: ['static_arc', 'ignite', 'cold_snap', 'assemble_bot'], // newRun offers `starterChoices` of these (pending 'starter')
+    starterPool: ['static_arc', 'ignite', 'cold_snap', 'assemble_bot', 'gravity_pull'], // m5a: + gravity (open from the start) // newRun offers `starterChoices` of these (pending 'starter')
     starterChoices: 3,
     startRelics: [],
     restHealPct: 0.3,          // rest: heal floor(maxHp * pct)
@@ -99,7 +99,10 @@
 
   // New run: 5 strike + 4 defend, then run.pending = {kind:'starter', payload:{choices:[3 school starters]}};
   // the UI calls chooseStarter(run, id). enterNode auto-picks one (seeded) if the choice was never made.
-  function newRun(seed) {
+  // opts (m5a, optional): {locked, lockedRelics, ensure} from G.Meta.runOpts(): locked starters are not offered (a school
+  // that is not unlocked yet), run.locked / run.lockedRelics are written, `ensure` is put among the choices
+  // (ensureStarter). Without opts every starter of G.Balance.starterPool can be offered (sim, tests).
+  function newRun(seed, opts) {
     const B = G.Balance;
     const rng = G.RNG.create(seed);
     const run = {
@@ -110,12 +113,29 @@
       map: G.Map.generate(rng, 1), nodeId: null, visited: [], pending: null,
       removals: 0, seenEvents: [], seenCards: {}, over: null, actFights: 0,
     };
-    const pool = (B.starterPool || []).filter((id) => G.Data.cards[id]);
+    const lockedStart = new Set((opts && opts.locked) || []);
+    if (opts && Array.isArray(opts.locked)) run.locked = opts.locked.slice();
+    if (opts && Array.isArray(opts.lockedRelics)) run.lockedRelics = opts.lockedRelics.slice();
+    const pool = (B.starterPool || []).filter((id) => G.Data.cards[id] && !lockedStart.has(id));
     if (pool.length) run.pending = { kind: 'starter', payload: { choices: rng.shuffle(pool.slice()).slice(0, B.starterChoices) } };
+    if (opts && opts.ensure && !lockedStart.has(opts.ensure)) ensureStarter(run, opts.ensure);
     run.rngState = rng.getState();
     for (const id of B.startRelics) addRelic(run, id);
     G.Save.save(run);
     return run;
+  }
+
+  // m5a: make sure a starter card is among the offered choices (a new school the player has never seen yet): when it is
+  // missing it replaces the last choice. No rng is used, so the rest of the run is unchanged. Returns true when it is
+  // offered afterwards.
+  function ensureStarter(run, id) {
+    if (pendingKind(run) !== 'starter' || !G.Data.cards[id]) return false;
+    const ch = run.pending.payload.choices;
+    if (!ch.includes(id)) {
+      if (!ch.length) return false;
+      ch[ch.length - 1] = id;
+    }
+    return true;
   }
 
   function chooseStarter(run, id) {
@@ -476,7 +496,7 @@
   }
 
   G.Run = {
-    newRun, chooseStarter, availableNodes, enterNode, finishCombat, takeCard, takeRelic, leaveNode, rest, resolveEvent, nextAct,
+    newRun, chooseStarter, ensureStarter, availableNodes, enterNode, finishCombat, takeCard, takeRelic, leaveNode, rest, resolveEvent, nextAct,
     openChest, addRelic, useRng, currentNode, pickEvent, pickEncounter, eventOps, runOps,
     registerEventOp(op, fn) { eventOps[op] = fn; },
   };

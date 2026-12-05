@@ -6,7 +6,7 @@
 // Tap an unlocked card -> card detail with the upgrade comparison (UI.openCard {compare:true}).
 (function () {
   const UI = G.UI, Col = G.Colors;
-  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'neutral'];
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'neutral'];
   const RANK = { starter: 0, common: 1, uncommon: 2, rare: 3, boss: 4, special: 5 };
   const COLS = 4, CW = 78, CH = Math.round(CW * 1.4), GY = 12, SEC_H = 40, RH = 96;
   const now = () => performance.now() / 1000;

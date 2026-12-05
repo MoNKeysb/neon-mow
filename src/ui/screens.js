@@ -112,7 +112,7 @@
 
   const RARITY_NAME = { starter: '初始', common: '普通', uncommon: '稀有', rare: '史诗', boss: '首领', special: '特殊' };
   const RARITY_COLOR = { starter: '#8890b0', common: '#c8d0f0', uncommon: '#44eeff', rare: '#ffcc33', boss: '#ff3b8a', special: '#b37bff' };
-  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', neutral: '通用' };
+  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', neutral: '通用' };
 
   function hashStr(s) { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
   function rr(g, x, y, w, h, r) { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h); }
@@ -138,6 +138,11 @@
 
   // ---------- glyphs for generated icons (drawn centered, radius s) ----------
   const GLYPHS = {
+    // m5a gravity: orbit (planet + tilted ring), vortex (spiral arms), well (funnel rings), atom (3 orbits)
+    orbit(g, s) { g.arc(0, 0, s * 0.36, 0, Math.PI * 2); g.fill(); g.beginPath(); g.ellipse(0, 0, s, s * 0.34, -0.45, 0, Math.PI * 2); g.stroke(); },
+    vortex(g, s) { for (let k = 0; k < 3; k++) { g.moveTo(0, 0); for (let i = 1; i <= 16; i++) { const a = k * Math.PI * 2 / 3 + i * 0.22, r = s * i / 16; g.lineTo(Math.cos(a) * r, Math.sin(a) * r); } } g.stroke(); },
+    well(g, s) { for (const k of [1, 0.66, 0.36]) { g.beginPath(); g.ellipse(0, s * (1 - k) * 0.55 - s * 0.2, s * k, s * k * 0.42, 0, 0, Math.PI * 2); g.stroke(); } g.beginPath(); g.arc(0, s * 0.3, s * 0.14, 0, Math.PI * 2); g.fill(); },
+    atom(g, s) { for (let k = 0; k < 3; k++) { g.beginPath(); g.ellipse(0, 0, s, s * 0.32, k * Math.PI / 3, 0, Math.PI * 2); g.stroke(); } g.beginPath(); g.arc(0, 0, s * 0.16, 0, Math.PI * 2); g.fill(); },
     bolt(g, s) { g.moveTo(s * 0.18, -s); g.lineTo(-s * 0.5, s * 0.12); g.lineTo(-s * 0.02, s * 0.12); g.lineTo(-s * 0.2, s); g.lineTo(s * 0.52, -s * 0.16); g.lineTo(s * 0.04, -s * 0.16); g.closePath(); g.fill(); },
     bolt2(g, s) { for (const o of [-0.32, 0.32]) { g.moveTo(o * s + s * 0.1, -s * 0.9); g.lineTo(o * s - s * 0.22, 0); g.lineTo(o * s + s * 0.08, 0); g.lineTo(o * s - s * 0.1, s * 0.9); } g.stroke(); },
     coil(g, s) { for (let i = 0; i <= 40; i++) { const a = i / 40 * Math.PI * 5, r = s * (0.15 + 0.8 * i / 40); g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); } g.stroke(); },
@@ -165,7 +170,7 @@
   };
   const SCHOOL_GLYPHS = {
     lightning: ['bolt', 'bolt2', 'coil', 'battery'], fire: ['flame', 'sun', 'bomb', 'drop'], frost: ['snow', 'crystal', 'shard', 'drop'],
-    mech: ['gear', 'chip', 'bot', 'wrench'], neutral: ['core', 'eye', 'star', 'prism', 'heart', 'coin', 'hourglass', 'shield'],
+    mech: ['gear', 'chip', 'bot', 'wrench'], gravity: ['orbit', 'vortex', 'well', 'atom'], neutral: ['core', 'eye', 'star', 'prism', 'heart', 'coin', 'hourglass', 'shield'],
   };
   const ALL_GLYPHS = Object.keys(GLYPHS);
   function framePath(g, kind, r) {

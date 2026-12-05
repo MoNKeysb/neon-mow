@@ -9,11 +9,15 @@
       const items = [];
       const skip = G.Rewards.lockedCards(run); // meta unlocks
       const main = G.Rewards.mainSchool(run);
+      // m5a: random school slots only pick schools that still have a card to offer (a school whose cards are all locked
+      // is skipped, so locking a whole new school replays the old rng stream exactly)
+      const open = G.Rewards.SCHOOLS.filter((s) => G.Rewards.cardPool(null, s, null).some((id) => !skip.has(id)));
+      const schools = open.length ? open : G.Rewards.SCHOOLS;
       // card slots: 'main' (main school, random school if none), 'school' (a random school), 'neutral'
       for (const slot of S.cardSlots) {
         let school = null;
-        if (slot === 'main') school = main || rng.pick(G.Rewards.SCHOOLS);
-        else if (slot === 'school') school = rng.pick(G.Rewards.SCHOOLS);
+        if (slot === 'main') school = main || rng.pick(schools);
+        else if (slot === 'school') school = rng.pick(schools);
         else if (slot === 'neutral') school = 'neutral';
         const id = G.Rewards.pickCard(rng, S.cardRarity, school, skip, run.act, run.seenCards);
         if (!id) continue;
