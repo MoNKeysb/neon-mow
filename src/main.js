@@ -40,6 +40,7 @@
   function saveStats() { try { localStorage.setItem(STATS_KEY, JSON.stringify(Flow.stats)); } catch (e) { /* ignore */ } }
   const Flow = G.Flow = {
     run: null, stats: null, last: null,
+    metaSettled: true,  // false while the claude.ai cloud meta is still being merged in (initCloudSave)
     hasSave() { try { return G.Save.has(); } catch (e) { return false; } },
     newGame(seed) {
       if (seed == null) seed = params.get('seed') != null ? (parseInt(params.get('seed'), 10) || 1) : (Date.now() % 1000000);
@@ -55,6 +56,7 @@
     resume() {
       const run = G.Save.load();
       if (!run) { G.Screens.go('menu'); return null; }
+      if (Flow.relock(run)) G.Save.save(run);
       Flow.run = run; Flow.stats = loadStats(run);
       Flow.route({ resumed: true });
       return run;
@@ -108,6 +110,15 @@
       if (res.lost) return G.Screens.go('end', { result: 'lost' });
       return G.Screens.go('reward', { res, fresh: true });
     },
+    // A saved run's locks (run.locked / run.lockedRelics) are recomputed from the current table on resume and after the
+    // cloud meta merges in (G.Meta.relockRun, acceptance-m5b S2-1): unlocks since the run started come out (acceptance-m4
+    // S3, hotfix-m5a catch-up), content added since (a run from m5a / M4: the laser cards outside the school batch, the
+    // laser relics; magnet_crush in school_gravity) goes in, unless the deck / relics already hold it.
+    // Returns true when the lists changed (the caller saves).
+    relock(run) {
+      if (!G.Meta || !G.Meta.relockRun) return false;
+      return G.Meta.relockRun(run);
+    },
     // quick standalone battle (no menu): ?battle=1, used by the hand-layout e2e
     quickBattle() {
       const run = G.Run.newRun((parseInt(params.get('seed'), 10) || Date.now()) % 100000);
@@ -129,6 +140,11 @@
     try { old = localStorage.getItem('neon-run-v1') != null || localStorage.getItem(STATS_KEY) != null; } catch (e) { old = false; }
     if (old) G.Meta.migrateVeteran(); else G.Meta.touch();
   }
+  // hotfix-m5a (acceptance-m5a S1-1): batches that are already due but still locked (the gravity school for a player with
+  // finished runs or a veteran, event_horizon / black_hole in epic batches already earned) unlock now, not after the
+  // next run. The menu plays the reveal (G.Meta.pendingReveal). Again after the cloud copy merges in (initCloudSave)
+  // and after a backup import (G.Save.Backup.apply).
+  if (G.Meta && !DEMO) { try { G.Meta.catchUp(); } catch (e) { console.warn('meta catch-up failed:', e && e.message); } }
 
   function startDemo() {
     G.Screens.go('battle', { source: G.Demo.createSource({ autoplay: true, seed: 7 }) });
@@ -178,6 +194,12 @@
   // merged as a union (never "newest wins"), so two devices or tabs never lose each other's unlocks.
   async function initCloudSave() {
     if (DEMO || typeof window === 'undefined' || !window.claude || typeof window.claude.use !== 'function') return;
+    // acceptance-m5a-2 suggestion 1: the menu holds its unlock reveal until the cloud meta has merged in (or failed /
+    // timed out): the cloud may say this reveal was already shown on another device (meta.shown)
+    Flow.metaSettled = false;
+    try { await cloudSave(); } finally { Flow.metaSettled = true; }
+  }
+  async function cloudSave() {
     const timeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error('cloud save timeout')), ms));
     const docApi = (ref) => ({
       get: async () => { const snap = await ref.get(); const d = snap && snap.exists ? snap.data() : null; return d && typeof d.raw === 'string' ? d.raw : null; },
@@ -220,14 +242,12 @@
         // the owner played before meta progress existed; his run save is deleted whenever a run ends)
         await saveP;
         if (metaFresh && res && res.existed === false && (cloudSaveExisted || owner)) G.Meta.migrateVeteran();
+        // hotfix-m5a S1-1: the cloud copy may bring progress that earns batches still locked here
+        G.Meta.catchUp();
         // acceptance-m4 S3: a run started before the cloud meta merged in may lock cards that are unlocked by now.
         // Re-derive (can only shrink the locked lists) and save.
         const r = Flow.run;
-        if (r && !r.over && Array.isArray(r.locked)) {
-          const lc = new Set(G.Meta.lockedCards()), lr = new Set(G.Meta.lockedRelics());
-          const nl = r.locked.filter((id) => lc.has(id)), nr = (r.lockedRelics || []).filter((id) => lr.has(id));
-          if (nl.length !== r.locked.length || nr.length !== (r.lockedRelics || []).length) { r.locked = nl; r.lockedRelics = nr; G.Save.save(r); }
-        }
+        if (Flow.relock(r)) G.Save.save(r);
       } catch (e) { console.warn('cloud meta unavailable:', e && e.message); }
     })();
     await Promise.all([saveP, metaP]);
@@ -285,8 +305,12 @@
       const L = G.Canvas.L;
       g.save();
       g.beginPath(); g.rect(0, 0, L.W, L.H); g.clip();
+      if (G.UI) G.UI.revealOn = false;
       try { G.Screens.call('draw', g); } catch (e) { console.error(e); }
-      try { G.Audio.drawButton(g, L); } catch (e) { console.error(e); }
+      // acceptance-m5a-2 suggestion 4: while an unlock reveal covers the screen (end screen / menu, G.EndReveal.draw sets
+      // G.UI.revealOn), the pause button is neither drawn nor tappable (G.Audio.btn = null -> hitButton false)
+      if (G.UI && G.UI.revealOn) G.Audio.btn = null;
+      else { try { G.Audio.drawButton(g, L); } catch (e) { console.error(e); } }
       g.restore();
     }
     if (G.Input && G.Input.diag) drawTapDiag(g);

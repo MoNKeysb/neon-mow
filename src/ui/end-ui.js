@@ -65,32 +65,58 @@
   const FLY0 = 0.35, FLIP0 = 1.0, FLIP_LEN = 0.3;
   const L0 = () => UI.L();
   function relicDef(id) { return (G.Data.relics && G.Data.relics[id]) || { name: id }; }
+  // integrate-m5b: the laser school relics (m5b) are the first non-boss relics an unlock reveals
+  function relicKind(id) { return relicDef(id).rarity === 'boss' || !relicDef(id).rarity ? '首领遗物' : '遗物'; }
   function cardName(id) { const d = UI.cardDef({ id }); return (d && d.name) || id; }
   // one line per unlock group: "<reason> → 解锁 <what>"
   function reasonLine(gr) {
     const parts = [];
     // m5a: a school unlock ("完成 1 局 → 新流派：引力（开局可选）+ 12 张引力牌")
-    if (gr.school) return gr.reason + ' → ' + (gr.name || '新流派') + '（开局可选）' + (gr.cards.length > 1 ? ' + ' + gr.cards.length + ' 张' + (UI.SCHOOL_NAME[gr.school] || '') + '牌' : '');
+    // (acceptance-m5b suggestion 3: + the school's relics, "… + 13 张雷射牌、5 件遗物"; the school tile already says 开局可选)
+    if (gr.school) {
+      const what = [];
+      if (gr.cards.length > 1) what.push(gr.cards.length + ' 张' + (UI.SCHOOL_NAME[gr.school] || '') + '牌');
+      if ((gr.relics || []).length) what.push(gr.relics.length + ' 件遗物');
+      return gr.reason + ' → ' + (gr.name || '新流派') + (what.length ? ' + ' + what.join('、') : '（开局可选）');
+    }
     if (gr.cards.length > 3) parts.push(gr.cards.length + ' 张' + (gr.name || '新卡'));
     else if (gr.cards.length) parts.push(gr.cards.map(cardName).join('、'));
     if (gr.relics.length) parts.push('遗物 ' + gr.relics.map((id) => relicDef(id).name || id).join('、'));
     return gr.reason + ' → ' + (gr.reason === '每局保底' ? '提前解锁 ' : '解锁 ') + parts.join('、');
   }
   const Reveal = {
-    create(res) {
+    // o (hotfix-m5a, the menu reveal): {title: heading instead of 解锁新流派 / 新卡 ..., max: at most this many tiles
+    // (the reason lines still name everything)}
+    create(res, o) {
+      o = o || {};
       // m5a: a new school comes first, as its own tile
       const schools = (res.schools || []).map((id) => ({ kind: 'school', id }));
-      const items = schools.concat(res.cards.map((id) => ({ kind: 'card', id })), res.relics.map((id) => ({ kind: 'relic', id })));
+      let items = schools.concat(res.cards.map((id) => ({ kind: 'card', id })), res.relics.map((id) => ({ kind: 'relic', id })));
+      if (o.max && items.length > o.max) {
+        // integrate-m5b: a catch-up of two schools + epics is more than `max` tiles. The school tile already stands for
+        // its cards ("+ 13 张雷射牌"), so the cut keeps the school tiles, then the cards of other batches (epics), then
+        // relics, and fills up with the school cards, taking turns between the schools. Shown in the usual order.
+        const inSchool = {};
+        for (const gr of res.groups || []) if (gr.school) (gr.cards || []).forEach((id, k) => { inSchool[id] = k + 1; });
+        const rank = (it) => (it.kind === 'school' ? 0 : it.kind === 'card' ? (inSchool[it.id] ? 3 : 1) : 2);
+        const turn = (it) => (it.kind === 'card' && inSchool[it.id]) || 0;
+        items = items.map((it, i) => [it, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || turn(x[0]) - turn(y[0]) || x[1] - y[1]).slice(0, o.max)
+          .sort((x, y) => x[1] - y[1]).map((x) => x[0]);
+      }
       const n = items.length;
-      return { items, lines: (res.groups || []).map(reasonLine).slice(0, 4), fdt: n <= 5 ? 0.45 : Math.max(0.17, 2.4 / n), flyDt: n <= 7 ? 0.07 : 0.035,
+      return { title: o.title || null, items, lines: (res.groups || []).map(reasonLine).slice(0, 8), fdt: n <= 5 ? 0.45 : Math.max(0.17, 2.4 / n), flyDt: n <= 7 ? 0.07 : 0.035,
         t: 0, flipped: 0, stamped: false, flew: false, done: false, closed: false, flash: 0, shake: 0, doneT: 0 };
     },
     titleY(L) { return (L.safe ? L.safe.top : 0) + Math.max(80, L.H * 0.12); },
+    // reason lines: up to 4 at 13 px / 19 px apart; more (a veteran catch-up has 6 groups) are all shown, tighter
+    // (acceptance-m5b suggestion 3)
+    lineH(rv) { return rv.lines.length > 4 ? 16 : 19; },
+    lineFont(rv) { return rv.lines.length > 4 ? 12 : 13; },
     slots(L, rv) {
       const n = rv.items.length, sb = L.safe ? L.safe.bottom : 0;
       const cols = n <= 3 ? n : n === 4 ? 2 : n <= 6 ? 3 : n <= 12 ? 4 : 5;
       const rows = Math.ceil(n / cols), lab = n <= 8 ? 30 : 20;
-      const top = Reveal.titleY(L) + 36 + rv.lines.length * 19 + 8, bottom = L.H - sb - 110;
+      const top = Reveal.titleY(L) + 36 + rv.lines.length * Reveal.lineH(rv) + 8, bottom = L.H - sb - 110;
       let w = n <= 3 ? 104 : n <= 6 ? 96 : n <= 12 ? 80 : 66;
       w = Math.min(w, Math.floor(((bottom - top) / rows - lab - 6) / 1.4));
       const h = Math.round(w * 1.4), gx = Math.min(16, (L.W - cols * w) / (cols + 1)), rowH = h + lab + 6;
@@ -118,7 +144,7 @@
       if (rv.done) rv.doneT += dt;
     },
     info(it) {
-      if (it.kind === 'relic') return { color: '#ff3b8a', big: true, label: '★ 首领遗物' };
+      if (it.kind === 'relic') return { color: '#ff3b8a', big: true, label: '★ ' + relicKind(it.id) };
       if (it.kind === 'school') return { color: Col.school[it.id] || '#b37bff', big: true, label: '★ 新流派 · 开局可选' };
       const d = UI.cardDef({ id: it.id }) || {};
       return { color: Col.school[d.school] || '#44eeff', big: d.rarity === 'rare', d,
@@ -149,7 +175,7 @@
       if (id === 'rv:ok') { G.Audio.play('pick'); rv.closed = true; return; }
       if (id.startsWith('rv:card:')) {
         G.Audio.play('select');
-        if (b.data.kind === 'relic') UI.openRelics([b.data.id], { title: '首领遗物' });
+        if (b.data.kind === 'relic') UI.openRelics([b.data.id], { title: relicKind(b.data.id) });
         else if (b.data.kind === 'school') { const r = G.Meta && G.Meta.schoolRule(b.data.id), st = r && r.cards.find((id) => (UI.cardDef({ id }) || {}).rarity === 'starter'); if (st) UI.openCard({ id: st, upgraded: false }, { compare: true }); }
         else UI.openCard({ id: b.data.id, upgraded: false }, { compare: true });
       }
@@ -200,6 +226,7 @@
       UI.text(g, name, 0, h * 0.3, Math.max(9, Math.round(w * 0.15)), '#ffffff', 'center', '900');
     },
     draw(g, L, rv) {
+      UI.revealOn = true;  // main.js: no pause button while a reveal is up
       const t = rv.t, n = rv.items.length, sb = L.safe ? L.safe.bottom : 0;
       g.save();
       const bk = Math.min(1, t / 0.25);
@@ -213,15 +240,16 @@
       const ty = Reveal.titleY(L);
       const sk = Math.min(1, t / 0.16), sc = t < 0.16 ? 2.4 - 1.4 * sk * sk : 1 + 0.1 * Math.max(0, 1 - (t - 0.16) / 0.2);
       g.save(); g.translate(L.W / 2, ty); g.scale(sc, sc); g.globalAlpha = Math.min(1, 0.2 + sk);
-      UI.neonText(g, rv.items.some((x) => x.kind === 'school') ? '解锁新流派' : rv.items.some((x) => x.kind === 'relic') ? '解锁新内容' : '解锁新卡', 0, 0, 34, '#ff33aa');
+      UI.neonText(g, rv.title ? rv.title : rv.items.some((x) => x.kind === 'school') ? '解锁新流派' : rv.items.some((x) => x.kind === 'relic') ? '解锁新内容' : '解锁新卡', 0, 0, 34, '#ff33aa');
       g.restore();
       rv.lines.forEach((ln, i) => {
         const a = Math.min(1, Math.max(0, (t - 0.25 - i * 0.12) / 0.3));
         g.save(); g.globalAlpha = a; g.translate((1 - a) * 24, 0);
-        g.font = G.font(13, '800');
+        const fs = Reveal.lineFont(rv);
+        g.font = G.font(fs, '800');
         let s = ln; while (g.measureText(s).width > L.W - 28 && s.length > 6) s = s.slice(0, -2);
         if (s !== ln) s += '…';
-        UI.text(g, s, L.W / 2, ty + 36 + i * 19, 13, i === 0 ? '#ffe14a' : '#ffd27a', 'center', '800');
+        UI.text(g, s, L.W / 2, ty + 36 + i * Reveal.lineH(rv), fs, i === 0 ? '#ffe14a' : '#ffd27a', 'center', '800');
         g.restore();
       });
       // cards / relics
@@ -405,7 +433,7 @@
         UI.neonText(g, '✦ 图鉴已集齐 ✦', 0, 0, 18, '#ffe14a');
         g.restore();
       } else if (S.rv && S.rv.closed) {
-        UI.text(g, '本局解锁 ' + ((S.unlocks.schools || []).length ? '新流派 ' + S.unlocks.schools.map((x) => UI.SCHOOL_NAME[x] || x).join('、') + '、' : '') + (S.unlocks.cards.length ? S.unlocks.cards.length + ' 张新卡' : '') + (S.unlocks.cards.length && S.unlocks.relics.length ? '、' : '') + (S.unlocks.relics.length ? S.unlocks.relics.length + ' 件首领遗物' : '') + ' · 去主菜单的图鉴看看', L.W / 2, ly - (S.goal ? 18 : 0), 12, '#d8c0ff', 'center', '800');
+        UI.text(g, '本局解锁 ' + ((S.unlocks.schools || []).length ? '新流派 ' + S.unlocks.schools.map((x) => UI.SCHOOL_NAME[x] || x).join('、') + '、' : '') + (S.unlocks.cards.length ? S.unlocks.cards.length + ' 张新卡' : '') + (S.unlocks.cards.length && S.unlocks.relics.length ? '、' : '') + (S.unlocks.relics.length ? S.unlocks.relics.length + ' 件' + (S.unlocks.relics.every((id) => relicKind(id) === '首领遗物') ? '首领遗物' : '遗物') : '') + ' · 去主菜单的图鉴看看', L.W / 2, ly - (S.goal ? 18 : 0), 12, '#d8c0ff', 'center', '800');
       }
       if (S.goal && !S.complete && S.t >= REVEAL_AT && (!S.rv || S.rv.closed)) {
         const k = Math.min(1, (S.t - REVEAL_AT) / 0.4);

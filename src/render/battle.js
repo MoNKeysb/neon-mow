@@ -406,6 +406,40 @@
         g.restore();
       }
     },
+    // m5b laser prisms (model.prisms from G.FX): a spinning pink crystal. Carried prisms float at the top-right corner of
+    // their enemy (drawn after the enemies so the sprite never hides them); dropped ones sit larger in the cell centre.
+    drawPrisms(g, L, model, time) {
+      const ps = model && model.prisms;
+      if (!ps || !ps.length) return;
+      const cell = L.board.cell, pink = (Col.school && Col.school.laser) || '#ff3d9a';
+      for (const p of ps) {
+        const e = p.on != null && model.enemies ? model.enemies.get(p.on) : null;
+        const carried = !!(e && e.dying <= 0);
+        const c = carried ? enemyPos(L, e) : G.Layout.cellCenter(L, p.col, p.row);
+        const grow = Math.min(1, (p.t || 0) / 0.25), fade = 1 - Math.min(1, p.fade || 0);
+        const s = cell * (carried ? 0.13 : 0.2) * (0.4 + 0.6 * grow) * (1 + 0.35 * (p.pulse || 0)) * (0.5 + 0.5 * fade);
+        const x = c.x + (carried ? cell * 0.3 : 0), y = c.y - (carried ? cell * 0.3 : 0) + Math.sin(time * 2.6 + p.uid) * cell * 0.03;
+        const spin = time * 1.8 + p.uid * 1.3, wx = s * (0.35 + 0.5 * Math.abs(Math.cos(spin)));
+        g.save();
+        g.globalCompositeOperation = 'lighter';
+        g.globalAlpha = (0.35 + 0.4 * (p.pulse || 0)) * fade;
+        g.drawImage(G.Canvas.glow(pink), x - s * 2.6, y - s * 2.6, s * 5.2, s * 5.2);
+        g.globalCompositeOperation = 'source-over';
+        // crystal: a diamond that turns (its width breathes), a bright facet line sweeping across it
+        g.globalAlpha = 0.95 * fade;
+        g.beginPath(); g.moveTo(x, y - s * 1.3); g.lineTo(x + wx, y); g.lineTo(x, y + s * 1.3); g.lineTo(x - wx, y); g.closePath();
+        const gr = g.createLinearGradient(x - wx, y - s, x + wx, y + s);
+        gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.45, pink); gr.addColorStop(1, '#6a2cff');
+        g.fillStyle = gr; g.fill();
+        g.strokeStyle = '#ffe6f2'; g.lineWidth = 1.1; g.stroke();
+        const fxl = x + Math.sin(spin) * wx * 0.7;
+        g.globalAlpha = 0.8 * fade; g.strokeStyle = '#ffffff'; g.lineWidth = 1;
+        g.beginPath(); g.moveTo(x, y - s * 1.3); g.lineTo(fxl, y); g.lineTo(x, y + s * 1.3); g.stroke();
+        // turns left (dropped prisms only: on an enemy the counter would crowd its hp / status row)
+        if (!carried && p.turns != null) outlined(g, String(p.turns), x + s * 1.1, y + s * 1.1, Math.round(cell * 0.17), '#ffc2e0');
+        g.restore();
+      }
+    },
     // highlight cells: map "c,r" -> true ; style: {color, pulse}
     drawCellHighlights(g, L, cells, color, alpha, t) {
       if (!cells || !cells.length) return;

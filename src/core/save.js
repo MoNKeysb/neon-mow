@@ -216,7 +216,12 @@
       if (data.meta && G.Meta) {
         const merged = G.Meta.merge(G.Meta.data, data.meta);
         setRaw(G.Meta.KEY, JSON.stringify(merged));
-        G.Meta.setStorage(store()); // re-read from the store just written (cloud copy merges in on the next write)
+        G.Meta.setStorage(store()); // re-read from the store just written
+        // hotfix-m5a: batches the imported progress already earned unlock now (S1-1, shown by the menu reveal), and the
+        // merged meta goes to the cloud mirror right away like the run does (S2-1: inside the claude.ai frame the
+        // localStorage can be wiped when the app closes; before, the import only reached the cloud on the next commit)
+        try { G.Meta.catchUp(); } catch (e) { /* the import itself is done */ }
+        G.Meta.sync();
       }
       for (const k of PREF_KEYS) if (data.prefs && data.prefs[k] != null) setRaw(k, data.prefs[k]);
       return true;

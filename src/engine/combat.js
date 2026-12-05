@@ -41,6 +41,7 @@
     if (ctx.chain) out.chain = true;     // balance-2: the hit comes from a chain op ("闪电")
     if (ctx.shatter) out.shatter = true; // balance-2: the hit comes from the base shatter rule
     if (ctx.collide) out.collide = true; // m5a: the hit comes from a gravity collision (pull)
+    if (ctx.beam) out.beam = true;       // m5b: the hit comes from a laser beam
     return out;
   }
 
@@ -134,6 +135,7 @@
     G.Board.set(cs.board, e.col, e.row, null);
     e.col = col; e.row = row;
     G.Board.set(cs.board, col, row, e);
+    if (cs.prisms && cs.prisms.length) G.Laser.followPrisms(cs, e); // m5b: a carried prism moves with its enemy
   }
 
   // dealDamage (decisions.md G11): base -> + shock -> modifyDamage hooks (floor, >= 0) -> trait modifyIncoming (armor)
@@ -181,6 +183,7 @@
     cs.stats.killsAll++;
     if (cs._round && cs._round.uids.has(e.uid)) { cs._round.kills++; updateClear(cs); }
     emit(cs, 'kill', { uid: e.uid, col: e.col, row: e.row, def: e.def, source: inf.source });
+    if (cs.prisms && cs.prisms.length) G.Laser.dropPrisms(cs, e); // m5b: its prism stays on the cell
     e._killInfo = inf;
     cs._killQueue.push(e);
   }
@@ -192,6 +195,7 @@
     G.Board.set(cs.board, e.col, e.row, null);
     if (cs.lock && cs.lock.uid === e.uid) cs.lock = null;
     emit(cs, 'kill', { uid: e.uid, col: e.col, row: e.row, def: e.def, source: 'silent', silent: true });
+    if (cs.prisms && cs.prisms.length) G.Laser.dropPrisms(cs, e);
   }
 
   // Kill work queue (no recursion). Hooks that kill more enemies just append to the queue.
@@ -727,7 +731,7 @@
       powers: {}, units: [],
       relics: (run.relics || []).slice(),
       relicState: JSON.parse(JSON.stringify(run.relicState || {})),
-      turn: 0, combo: 0, turnCardsPlayed: 0, lock: null, unitTempAtk: 0, lastAttackers: [], carry: { energy: 0, draw: 0 }, wells: [],
+      turn: 0, combo: 0, turnCardsPlayed: 0, lock: null, unitTempAtk: 0, lastAttackers: [], carry: { energy: 0, draw: 0 }, wells: [], prisms: [],
       phase: 'player',
       status: 'playing',
       scale: encounter.scale || { hp: 1, atk: 1 },
@@ -790,7 +794,7 @@
   // ---------- journal: mid-combat reload (playtest-1 S3) ----------
   // Bump RULES_VERSION whenever a change can make the same (run, encounter, log) play out differently (cards, enemies,
   // relics, combat rules): saved journals from other versions are dropped and the fight restarts (acceptance-m4 M1).
-  const RULES_VERSION = 'm5a';
+  const RULES_VERSION = 'm5b';
   // A combat started from the run's own pending combat (G.Combat.start(run, run.pending.payload.encounter)) appends every
   // accepted action to run.pending.payload.log and saves the run right away:
   //   ['p', handIndex] / ['p', handIndex, col, row]   playCard        ['e'] endTurn        ['w'] debugWin
@@ -908,6 +912,7 @@
     }
     checkWaveOrWin(cs);
     if (cs.status !== 'playing') return;
+    G.Laser.tickPrisms(cs); // m5b: prisms last through this turn's end (turn-end beams, laser turrets), then tick
     const keep = [];
     let n = 0;
     for (const c of cs.hand) {

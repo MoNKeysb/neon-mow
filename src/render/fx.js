@@ -36,6 +36,9 @@
 
   const SCHOOL = Col.school;
   const GRAV = SCHOOL.gravity || '#c46bff'; // m5a gravity violet
+  const LASER = SCHOOL.laser || '#ff3d9a'; // m5b laser neon pink
+  const CELL_T = 0.035; // m5b laser: seconds the light needs per cell step (hits land when the light reaches them)
+  const BEAM_TAIL = { kill: 1, combo: 1, relicTrigger: 1, prism: 1, prismFade: 1, power: 1, energy: 1, draw: 1, block: 1, heal: 1, shuffle: 1, handFull: 1, discard: 1 };
   function newAction(source, target, color) { return { source, target, color, hits: 0, kills: 0, dmg: 0, tier: -1, big: false, hs: 0 }; }
   const HITSTOP_PER_ACTION = 0.2; // total freeze-frame budget for one card / enemy turn (keeps plays <= ~1.5s)
   function emptyModel() {
@@ -46,6 +49,7 @@
       drawCount: 0, discardCount: 0, warnT: 0,
       intents: {}, lockUid: null, powers: {}, relics: [], relicFlash: {}, relicCounters: {},
       wells: [], // m5a gravity: [{uid, col, row, turns, r, absorbed, t, pulse, big}] (drawn by BattleRender.drawWells)
+      prisms: [], // m5b laser: [{uid, col, row, on, turns, t, pulse, fade}] (drawn by BattleRender.drawPrisms)
     };
   }
 
@@ -72,6 +76,14 @@
     m.wells = src.map((w) => {
       const v = m.wells.find((x) => x.uid === w.uid) || { uid: w.uid, t: 1, pulse: 0 };
       return Object.assign(v, { col: w.col, row: w.row, turns: w.turns, r: w.r, absorbed: w.absorbed, big: (w.r || 1) >= 2 });
+    });
+  }
+  // m5b laser: display prisms follow cs.prisms (keeps each prism's spin / grow phase)
+  function syncPrisms(m, cs) {
+    const src = cs.prisms || [];
+    m.prisms = src.map((p) => {
+      const v = m.prisms.find((x) => x.uid === p.uid) || { uid: p.uid, t: 1, pulse: 0, fade: 0 };
+      return Object.assign(v, { col: p.col, row: p.row, on: p.on, turns: p.turns, fade: 0 });
     });
   }
   function waveTotal(cs) { return Array.isArray(cs.waves) ? cs.waves.length : (cs.waves | 0) || 1; }
@@ -225,6 +237,7 @@
     enemyAttack: 0.13, playerHit: 0.12, block: 0.08, heal: 0.06, shuffle: 0.04, power: 0.12, summon: 0.12, unitFire: 0.12,
     turnStart: 0.25, enemyTurn: 0.35, won: 0.3, lost: 0.3, relicTrigger: 0.05, draw: 0, discard: 0, energy: 0, combatStart: 0,
     gravity: 0.08, collide: 0.02, wellSpawn: 0.25, wellTick: 0.12, wellCollapse: 0.3, // m5a gravity
+    prism: 0.04, prismFade: 0.02, // m5b laser (beam timing comes from annotate)
   };
   const AREA_LEAD = { all: 0.14, lane: 0.05, pierce: 0.05, row: 0.05 };
   function annotate(batch) {
@@ -239,6 +252,32 @@
       // fx-3: a lane unit (flame turret) sweeps its column like a lane beam: unitFire{cells} + status events, no area
       const jet = ev.type === 'unitFire' && jetUnit(ev);
       if (jet) ev.__jet = true;
+      // m5b laser: each hit lands when the light reaches it (hits[].at = cell steps from the origin, CELL_T per step);
+      // relic pings from onRefract come before the first hit
+      if (ev.type === 'beam') {
+        const at = {};
+        for (const h of ev.hits || []) at[h.uid] = h.at;
+        const units = [];
+        while (i < batch.length) {
+          const t = batch[i].type;
+          if (t === 'hit' || t === 'status') {
+            const u = [batch[i++]];
+            while (i < batch.length && BEAM_TAIL[batch[i].type]) u.push(batch[i++]);
+            units.push(u);
+          } else if (!units.length && BEAM_TAIL[t]) out.push(batch[i++]);
+          else break;
+        }
+        ev.__cellT = CELL_T;
+        if (!units.length) { let end = 0; for (const s of ev.segs || []) end = Math.max(end, s.at + s.len); ev.__d = Math.min(0.3, end * CELL_T * 0.6); continue; }
+        const keyed = units.map((u, idx) => ({ u, idx, d: at[u[0].uid] != null ? at[u[0].uid] : 0 }));
+        keyed.sort((a, c) => a.d - c.d || a.idx - c.idx);
+        ev.__d = Math.max(0.03, keyed[0].d * CELL_T);
+        let prev = null;
+        keyed.forEach((x) => { if (prev) prev.u[prev.u.length - 1].__d = (x.d - prev.d) * CELL_T; prev = x; });
+        prev.u[prev.u.length - 1].__d = 0.02;
+        for (const x of keyed) for (const e of x.u) { out.push(e); if (e.__d == null) e.__d = 0; }
+        continue;
+      }
       if ((ev.type !== 'area' && !jet) || !ev.cells || !ev.cells.length) continue;
       const k = jet ? 'lane' : areaKind(ev);
       const units = [];
@@ -324,7 +363,7 @@
     const budget = out.some(e => e.type === 'cardPlayed') ? BUDGET_CARD : out.some(e => e.type === 'enemyTurn') ? BUDGET_ENEMY : BUDGET_OTHER;
     if (est > budget) {
       const k = budget / est;
-      for (const ev of out) { if (ev.__d) ev.__d *= k; if (ev.__pre) ev.__pre *= k; }
+      for (const ev of out) { if (ev.__d) ev.__d *= k; if (ev.__pre) ev.__pre *= k; if (ev.__cellT) ev.__cellT *= k; }
     }
     // fx-3: shatter chains are the frost climax: every new generation keeps a readable beat (<= +0.75 s in total)
     const sg = out.filter(e => e.__newGen);
@@ -752,7 +791,17 @@
     },
     power(ev) {
       const Lr = L(), d = G.Data && G.Data.powers && G.Data.powers[ev.power];
-      FX.model.powers[ev.power] = ev.stacks; FX.model.powerFlash = FX.model.powerFlash || {}; FX.model.powerFlash[ev.power] = time;
+      FX.model.powerFlash = FX.model.powerFlash || {}; FX.model.powerFlash[ev.power] = time;
+      // m5b charge: +n (stacks = total) / spent by a card beam (stacks 0: the badge goes away)
+      if (ev.power === 'charge') {
+        if (ev.stacks > 0) FX.model.powers.charge = ev.stacks; else delete FX.model.powers.charge;
+        if (ev.added > 0) {
+          addText(Lr.player.x, Lr.player.y - 44, '充能 +' + ev.added + (ev.stacks !== ev.added ? '（' + ev.stacks + '）' : ''), { size: 13, color: '#ffc2e0', life: 1.1 });
+          ring(Lr.player.x, Lr.player.y, Lr.player.r + 30, Lr.player.r, 0.35, LASER, 3);
+        }
+        return;
+      }
+      FX.model.powers[ev.power] = ev.stacks;
       addText(Lr.player.x, Lr.player.y - 44, (d ? d.name : ev.power) + ' ×' + ev.stacks, { size: 13, color: '#ff8af0', life: 1.2 });
       ring(Lr.player.x, Lr.player.y, Lr.player.r, Lr.player.r + 34, 0.4, '#ff33aa', 3);
     },
@@ -783,6 +832,7 @@
       const sx = u ? u.x : Lr.player.x, sy = u ? u.y - 6 : Lr.player.y;
       const cells = ev.cells && ev.cells.length ? ev.cells : ev.target ? [ev.target] : [];
       if (ev.__jet || (cells.length && jetUnit(ev))) flameJet(ev, u, color);
+      else if (ud && [].concat(ud.fire || []).some(f => f.op === 'beam')) { /* m5b laser turret: the beam event draws the shot */ }
       else for (const c of cells.slice(0, 12)) { const p = cc(c.col, c.row); projectile(sx, sy, p.x, p.y, color, 0.11); }
       if (u) { u.recoil = 1; u.flash = 1; }
       P.burst(sx, sy, { n: 3, color: '#ffffff', kind: 'spark', speed: [80, 200], life: [0.06, 0.14], angle: -Math.PI / 2, spread: 0.9 });
@@ -908,6 +958,69 @@
       if (ev.amount > 0) addText(p.x, p.y + cell * 0.2, String(ev.amount), { size: big ? 20 : 15, color: '#f2e0ff', life: 0.8, arc: false, vy: -40 });
       G.Audio.play('explode');
     },
+    // ---- m5b laser: beam (the light runs every segment, CELL_T per cell step; sparks + flare where it refracts) ----
+    beam(ev) {
+      const m = FX.model, Lr = L(), b = Lr.board, cell = b.cell, cT = ev.__cellT || CELL_T;
+      const segs = ev.segs || [];
+      if (!segs.length) return;
+      const px = (c, r) => ({ x: b.x + (c + 0.5) * cell, y: b.y + (r + 0.5) * cell });
+      const nRef = (ev.refracts || []).length, big = segs.length >= 6, charged = ev.charge > 0;
+      const S = segs.map((s) => {
+        const a = px(s.c0, s.r0), z = px(s.c1, s.r1), len = Math.hypot(z.x - a.x, z.y - a.y);
+        const step = cell * (s.c0 !== s.c1 && s.r0 !== s.r1 ? Math.SQRT2 : 1);
+        return { x0: a.x, y0: a.y, ang: Math.atan2(z.y - a.y, z.x - a.x), len, t0: Math.max(0, s.at) * cT, dur: Math.max(0.03, len / step * cT), gen: s.gen || 0, edge: !s.gen && s.at === 0 };
+      });
+      let end = 0;
+      for (const s of S) end = Math.max(end, s.t0 + s.dur);
+      // dens: many rays overlap additively and would burn the board white, so each strip gets dimmer / thinner as the web grows
+      const dens = Math.max(0.4, Math.min(1, 1 / Math.sqrt(Math.max(1, S.length / 4))));
+      const f = fx({ k: 'laser', segs: S, dens, w: cell * (charged ? 0.36 : 0.28) * (ev.source === 'card' ? 1 : 0.85) * (0.6 + 0.4 * dens), color: LASER, end, life: end + 0.42, sched: [] });
+      // muzzle: from the player (or the turret) to where each first-generation ray enters
+      const u = ev.unit != null ? m.units.find(x => x.uid === ev.unit) : null;
+      const sx = u ? u.x : Lr.player.x, sy = u ? u.y - 6 : Lr.player.y - Lr.player.r;
+      let mz = 0;
+      for (const s of S) if (!s.gen && mz++ < 5) fx({ k: 'muzzle', x0: sx, y0: sy, x1: s.x0, y1: s.y0, color: LASER, life: 0.2 });
+      if (u) { u.recoil = 1; u.flash = 1; }
+      ring(sx, sy, 6, charged ? 52 : 36, 0.25, LASER, 3);
+      if (charged) { ring(sx, sy, 10, 80, 0.4, '#ffffff', 2); addText(sx, sy - 30, '释放充能 +' + ev.charge, { size: 15, color: '#ffc2e0', life: 0.9, arc: false, vy: -40, glow: LASER }); }
+      // refraction flares: scheduled at the moment the light arrives at the prism
+      for (const r of ev.refracts || []) {
+        f.sched.push({ t: Math.max(0, r.at) * cT, fn: () => {
+          const p = cc(r.col, r.row), col = r.frozen ? '#9fe6ff' : LASER;
+          P.burst(p.x, p.y, { n: big ? 6 : 10, color: '#ffffff', kind: 'spark', speed: [160, 420], life: [0.1, 0.26], drag: 4 });
+          P.burst(p.x, p.y, { n: 1, color: col, kind: 'glow', speed: [0, 0], life: [0.2, 0.26], size: [cell * 0.9, cell * 1.1] });
+          ring(p.x, p.y, 3, cell * 0.62, 0.22, col, 3);
+          const pr = m.prisms.find(x => x.col === r.col && x.row === r.row);
+          if (pr) pr.pulse = 1;
+          shake(big ? 1.8 : 2.5, 0.08);
+          G.Audio.play('zap');
+        } });
+      }
+      // the climax of a big refraction web: one pink flash when the light has spread out (reduce-flash: none)
+      if (big) f.sched.push({ t: end * 0.7, fn: () => {
+        if (!FX.reduceFlash) { flashA = Math.max(flashA, 0.45); flashColor = LASER; tintA = Math.max(tintA, 0.2); tintColor = LASER; }
+        shake(6, 0.22); zoomPunch(0.015);
+      } });
+      if (nRef >= 4) { const c0 = cc(2, 3); bigWord('折射 ×' + nRef, c0.x, c0.y - cell, LASER); }
+      G.Audio.play('beam');
+      shake(big ? 5 : 4, 0.16, 0, -1); hitstop(0.025);
+    },
+    prism(ev) {
+      const m = FX.model;
+      let p = m.prisms.find(x => x.uid === ev.uid);
+      if (!p) { p = { uid: ev.uid, t: 0, pulse: 1, fade: 0 }; m.prisms.push(p); }
+      Object.assign(p, { col: ev.col, row: ev.row, on: ev.on, turns: ev.turns, pulse: 1, fade: 0 });
+      const e = ev.on != null ? m.enemies.get(ev.on) : null, q = e ? enemyXY(e) : cc(ev.col, ev.row), cell = L().board.cell;
+      ring(q.x, q.y, cell * 0.55, cell * 0.12, 0.25, LASER, 2.5);
+      if (!ev.refresh) P.burst(q.x, q.y, { n: 6, color: '#ffc2e0', kind: 'spark', speed: [50, 140], life: [0.15, 0.35] });
+    },
+    prismFade(ev) {
+      const p = FX.model.prisms.find(x => x.uid === ev.uid);
+      if (!p) return;
+      p.fade = 0.001;
+      const e = p.on != null ? FX.model.enemies.get(p.on) : null, q = e ? enemyXY(e) : cc(p.col, p.row);
+      P.burst(q.x, q.y, { n: 5, color: '#ffc2e0', kind: 'shard', speed: [30, 90], size: [2, 3], grav: 120, life: [0.25, 0.45] });
+    },
     enemyHeal(ev) {
       const e = FX.model.enemies.get(ev.uid);
       if (!e) return;
@@ -993,7 +1106,11 @@
       if (ev.energy > 0) parts.push('+' + ev.energy + ' 能量');
       if (ev.draw > 0) parts.push('+' + ev.draw + ' 张');
       if (!parts.length) return;
-      addText(Lr.W / 2, Lr.hand.y - 30, '延续 ' + parts.join(' '), { size: 12, color: '#ffe14a', life: 1.1, arc: false, vy: -26 });
+      // hotfix-m5a (acceptance-m5a suggestion 3): bigger (17) and longer (fully visible ~1.2 s, then fades), just above
+      // the player row instead of over the hand, where the drawn cards fly in. Same colour, no glow: no brighter than the
+      // other hints.
+      const y = Math.max(Lr.board.y + Lr.board.h + 12, Lr.player.y - Lr.player.r - 18);
+      addText(Lr.W / 2, y, '延续 ' + parts.join(' '), { size: 17, color: '#ffe14a', life: 1.85, arc: false, vy: -8 });
     },
     enemyTurn() {
       const m = FX.model;
@@ -1107,6 +1224,7 @@
       m.drawCount = (cs.draw || []).length + (cs.hand || []).length; m.discardCount = (cs.discard || []).length;
       m.relics = (cs.relics || []).slice(); m.relicCounters = cs.relicState || {}; m.powers = Object.assign({}, cs.powers || {});
       syncWells(m, cs);
+      syncPrisms(m, cs);
       if (opts && opts.withEnemies) FX.sync(cs, true);
       // resumed after a refresh: show the boss intents the replay produced (engine-fixes-2)
       if (cs.resumed && Array.isArray(cs.resumed.intents)) {
@@ -1116,7 +1234,7 @@
     consume(events) {
       if (!events || !events.length) return;
       // a new batch while the previous is still playing (buffered input): hurry the backlog along
-      if (queue.length) for (const ev of queue) { if (ev.__d) ev.__d *= 0.5; if (ev.__pre && !ev.__preDone) ev.__pre *= 0.5; }
+      if (queue.length) for (const ev of queue) { if (ev.__d) ev.__d *= 0.5; if (ev.__pre && !ev.__preDone) ev.__pre *= 0.5; if (ev.__cellT) ev.__cellT *= 0.5; }
       const out = annotate(events);
       for (const ev of out) queue.push(ev);
       FX.busy = true;
@@ -1165,6 +1283,7 @@
       if (cs.powers) { m.powers = Object.assign({}, cs.powers); }
       if (cs.relics) { m.relics = cs.relics.slice(); m.relicCounters = cs.relicState || {}; }
       syncWells(m, cs);
+      syncPrisms(m, cs);
       for (const uid in m.intents) { const v = m.enemies.get(+uid) || m.enemies.get(uid); if (!v || v.dying > 0) delete m.intents[uid]; }
     },
     update(dt) {
@@ -1172,6 +1291,13 @@
       const m = FX.model;
       m.energyPulse = Math.max(0, m.energyPulse - dt * 2);
       for (const w of m.wells) { w.t += dt; w.pulse = Math.max(0, w.pulse - dt * 2.5); }
+      // m5b prisms: a carried prism keeps its enemy's cell (so it stays there when the enemy dies); faded ones go
+      for (let i = m.prisms.length - 1; i >= 0; i--) {
+        const p = m.prisms[i];
+        p.t = (p.t || 0) + dt; p.pulse = Math.max(0, (p.pulse || 0) - dt * 3);
+        if (p.on != null) { const e = m.enemies.get(p.on); if (e && e.dying <= 0) { p.col = e.col; p.row = e.row; } else p.on = null; }
+        if (p.fade > 0) { p.fade += dt / 0.3; if (p.fade >= 1) m.prisms.splice(i, 1); }
+      }
       if (zoomT > 0) zoomT = Math.max(0, zoomT - dt);
       if (hitstopT > 0) { hitstopT -= dt; return; }
       if (slowT > 0) { slowT -= dt; dt *= slowScale; }
@@ -1228,7 +1354,12 @@
       m.warnT = Math.max(0, m.warnT - dt);
       if (m.hpGhost > m.hp) m.hpGhost = Math.max(m.hp, m.hpGhost - dt * m.maxHp * 0.5); else m.hpGhost = m.hp;
       m.comboT += dt; m.comboPopT += dt; m.comboPulse = Math.max(0, m.comboPulse - dt * 5);
-      for (let i = effects.length - 1; i >= 0; i--) { const f = effects[i]; f.t += dt; if (f.t >= f.life) effects.splice(i, 1); }
+      for (let i = effects.length - 1; i >= 0; i--) {
+        const f = effects[i]; f.t += dt;
+        // m5b: timed side effects of one effect (laser refraction flares)
+        if (f.sched) for (const s of f.sched) if (!s.done && f.t >= s.t) { s.done = true; try { s.fn(); } catch (err) { console.error('FX sched', err); } }
+        if (f.t >= f.life) effects.splice(i, 1);
+      }
       for (let i = texts.length - 1; i >= 0; i--) {
         const t = texts[i]; t.t += dt; t.pt += dt;
         if (t.grav) { t.vy += t.grav * dt; t.x += t.vx * dt; t.y += t.vy * dt; t.vx *= Math.max(0, 1 - dt * 3); }
@@ -1425,6 +1556,41 @@
           else g.fillRect(Math.min(f.x0, hx), f.y0 - w, Math.abs(hx - f.x0), w * 2);
           if (hp < 1) { const s = f.width * 2.2; g.globalAlpha = 1; g.drawImage(G.Canvas.glow('#ffffff'), hx - s / 2, hy - s / 2, s, s); g.drawImage(G.Canvas.glow(f.color), hx - s, hy - s, s * 2, s * 2); }
           else { const s = f.width * 1.4; g.globalAlpha = 1 - after; g.drawImage(G.Canvas.glow(f.color), f.x1 - s, f.y1 - s, s * 2, s * 2); }
+        } else if (f.k === 'laser') {
+          // m5b laser: every segment is a rotated strip (haze + hot core) whose head runs out at the light's speed;
+          // later generations are thinner; once the last head lands the whole web burns down together
+          const after = Math.max(0, (f.t - f.end) / (f.life - f.end)), rf = FX.reduceFlash, dn = (f.dens || 1) * (rf ? 0.6 : 1);
+          const gw = G.Canvas.glow('#ffffff'), gc = G.Canvas.glow(f.color);
+          for (const s of f.segs) {
+            const lt = f.t - s.t0;
+            if (lt <= 0) continue;
+            const hp = Math.min(1, lt / s.dur), len = s.len * hp;
+            const flick = 1 + 0.1 * Math.sin(time * 70 + s.t0 * 90);
+            const w = f.w * (s.gen ? Math.max(0.5, 0.8 - 0.1 * s.gen) : 1) * (hp < 1 ? 0.85 : Math.max(0.12, 1 - after * 1.2)) * flick;
+            const a = hp < 1 ? 1 : Math.max(0, 1 - after);
+            g.save(); g.translate(s.x0, s.y0); g.rotate(s.ang);
+            const haze = g.createLinearGradient(0, -w * 2.4, 0, w * 2.4);
+            haze.addColorStop(0, Col.rgba(f.color, 0)); haze.addColorStop(0.5, Col.rgba(f.color, 0.32)); haze.addColorStop(1, Col.rgba(f.color, 0));
+            g.globalAlpha = a * dn * dn; g.fillStyle = haze; g.fillRect(0, -w * 2.4, len, w * 4.8);
+            g.globalAlpha = a * (0.35 + 0.65 * dn);
+            const core = g.createLinearGradient(0, -w, 0, w);
+            core.addColorStop(0, Col.rgba(f.color, 0)); core.addColorStop(0.3, Col.rgba(f.color, 0.75));
+            core.addColorStop(0.5, rf ? '#ffd6ea' : '#ffffff'); core.addColorStop(0.7, Col.rgba(f.color, 0.75)); core.addColorStop(1, Col.rgba(f.color, 0));
+            g.fillStyle = core; g.fillRect(0, -w, len, w * 2);
+            g.restore();
+            const hx = s.x0 + Math.cos(s.ang) * len, hy = s.y0 + Math.sin(s.ang) * len;
+            if (hp < 1) {
+              // racing head: white-hot point inside a pink bloom
+              const z = b.cell * (s.gen ? 0.55 : 0.8);
+              g.globalAlpha = rf ? 0.6 : 1; g.drawImage(gw, hx - z / 2, hy - z / 2, z, z);
+              g.globalAlpha = 0.8; g.drawImage(gc, hx - z, hy - z, z * 2, z * 2);
+            } else if (after < 1) {
+              // exit flare where the segment leaves the board / origin flare at the board edge
+              const z = b.cell * 0.5 * (1 - after);
+              g.globalAlpha = 0.7 * (1 - after); g.drawImage(gc, hx - z, hy - z, z * 2, z * 2);
+            }
+            if (s.edge && lt < 0.25) { const z = b.cell * 0.9 * (1 - lt / 0.25); g.globalAlpha = rf ? 0.4 : 0.85; g.drawImage(gw, s.x0 - z / 2, s.y0 - z / 2, z, z); g.drawImage(gc, s.x0 - z, s.y0 - z, z * 2, z * 2); }
+          }
         } else if (f.k === 'slash') {
           const e = Math.min(1, k * 3), w = 1 - k;
           const cx = Math.cos(f.a) * f.len / 2 * e, cy = Math.sin(f.a) * f.len / 2 * e;

@@ -2,7 +2,7 @@
 // Rules: docs/content/balance.md §2.2, §2.5, §2.6. Numbers live in G.Balance (run.js).
 (function () {
   const RARITIES = ['common', 'uncommon', 'rare'];
-  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity'];
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser'];
   const TEST_ID = /^t[0-9]*_/; // engine-test fixtures (t_ / t2_ / t6_ ...) never show up in rewards or shops
 
   // Cards that can show up as rewards / in shops: not starter, not flagged noReward, and (when `act` is given) not
@@ -87,25 +87,59 @@
     if (!F || !n) return 1;
     return Math.max(F.min, Math.pow(F.mult, n));
   }
-  function pickFresh(rng, pool, seen) {
-    if (!seen || !pool.some((id) => seen[id] > 0)) return rng.pick(pool);
+  // bias (m5b, schoolBias): {school: weight < 1} for the unrelated schools of an unfiltered pick. No seen card and no
+  // biased card in the pool = a plain rng.pick (the same rng stream as before either existed).
+  function pickFresh(rng, pool, seen, bias) {
+    const fresh = seen && pool.some((id) => seen[id] > 0);
+    const tilted = bias && pool.some((id) => bias[G.Data.cards[id].school] != null);
+    if (!fresh && !tilted) return rng.pick(pool);
     const w = {};
-    for (const id of pool) w[id] = freshWeight(seen, id);
+    for (const id of pool) {
+      const b = bias && bias[G.Data.cards[id].school];
+      w[id] = (fresh ? freshWeight(seen, id) : 1) * (b != null ? b : 1);
+    }
     return G.Map.weightedPick(rng, w);
+  }
+
+  // m5b reward-pool focus (laser-1.md §4, gravity-1.md risk 1): every new school makes the unfiltered reward slots
+  // thinner for the schools a run actually plays. Cards of UNRELATED schools (open, but neither the main school nor the
+  // second school) share the weight of `poolSchools - related` schools between them: with the 4 base schools open
+  // nothing changes (weight 1, the old rng stream), with 6 open and only a main school each of the 5 others weighs 3/5.
+  // Neutral cards, the main school and the second school (mixing, >= secondSchoolMin cards) always weigh 1, so a run
+  // still picks up off-school cards and a second school still grows into the mix. -> {school: w} | null
+  function openSchools(run) {
+    const skip = lockedCards(run);
+    return SCHOOLS.filter((s) => cardPool(null, s, null).some((id) => !skip.has(id)));
+  }
+  function schoolBias(run, open) {
+    const B = G.Balance, base = B.poolSchools || 4;
+    open = open || openSchools(run);
+    if (open.length <= base) return null;
+    const main = mainSchool(run), second = secondSchool(run);
+    const related = open.filter((s) => s === main || s === second);
+    const off = open.filter((s) => related.indexOf(s) < 0);
+    if (!off.length) return null;
+    const w = Math.max(B.offSchoolMin || 0, Math.min(1, (base - related.length) / off.length));
+    if (w >= 1) return null;
+    const out = {};
+    for (const s of off) out[s] = w;
+    return out;
   }
   function markSeen(run, ids) {
     if (!run.seenCards) run.seenCards = {};
     for (const id of ids) run.seenCards[id] = (run.seenCards[id] || 0) + 1;
   }
 
-  function pickCard(rng, weights, school, skip, act, seen) {
+  function pickCard(rng, weights, school, skip, act, seen, bias) {
     const ok = (id) => !skip.has(id);
     const rarity = G.Map.weightedPick(rng, weights);
     let pool = cardPool(rarity, school, act).filter(ok);
     if (!pool.length && school) pool = cardPool(null, school, act).filter(ok);
     if (!pool.length) pool = cardPool(rarity, null, act).filter(ok);
     if (!pool.length) pool = cardPool(null, null, act).filter(ok);
-    return pool.length ? pickFresh(rng, pool, seen) : null;
+    if (!pool.length) return null;
+    // a school-filtered pool is never biased (it is one school); the unfiltered fallbacks are
+    return pickFresh(rng, pool, seen, pool.every((id) => G.Data.cards[id].school === school) ? null : bias);
   }
 
   // n distinct card ids, no school filter.
@@ -158,6 +192,7 @@
     const main = mainSchool(run);
     const second = secondSchool(run);
     const skip = lockedCards(run); // meta unlocks: run.locked never shows up (architecture.md, G.Run run.locked)
+    const bias = schoolBias(run); // m5b: unrelated schools weigh less in the unfiltered slots
     const cardChoices = [];
     const first = type === 'elite' && B.firstEliteGuarantee && !run.firstEliteDone ? eliteGuarantee(run, rng) : null;
     if (first) { cardChoices.push(first); skip.add(first); }
@@ -165,7 +200,7 @@
       let school = null;
       if (i === 0 && main && rng.chance(B.mainSchoolSlot)) school = main;
       else if (i === 1 && second && rng.chance(B.secondSchoolSlot || 0)) school = second; // slot 2 leans to the mix-in school
-      const id = pickCard(rng, w, school, skip, run.act, run.seenCards);
+      const id = pickCard(rng, w, school, skip, run.act, run.seenCards, bias);
       if (!id) break;
       cardChoices.push(id); skip.add(id);
     }
@@ -192,7 +227,15 @@
     }
     if (!pool.length) pool = all.filter((id) => G.Data.relics[id].rarity !== 'boss');
     if (!pool.length && rarity === 'boss') pool = all;
-    return pool.length ? rng.pick(pool) : null;
+    if (!pool.length) return null;
+    // m5b: the same school focus as the card rewards (schoolBias; null with <= 4 schools open = the old rng stream)
+    const bias = rarity === 'boss' ? null : schoolBias(run);
+    if (bias && pool.some((id) => bias[G.Data.relics[id].school] != null)) {
+      const w = {};
+      for (const id of pool) { const b = bias[G.Data.relics[id].school]; w[id] = b != null ? b : 1; }
+      return G.Map.weightedPick(rng, w);
+    }
+    return rng.pick(pool);
   }
 
   // Boss relic choices (decisions.md balance-2 M7): up to n unowned boss relics. School boss relics are only offered
@@ -218,5 +261,5 @@
     return rng.int(range[0], range[1]);
   }
 
-  G.Rewards = { RARITIES, SCHOOLS, cardPool, lockedCards, mainSchool, secondSchool, starterSchool, schoolCounts, bossRelics, pickCard, pickCards, freshWeight, markSeen, rarityWeights, cardReward, cardChoices, randomRelic, gold };
+  G.Rewards = { RARITIES, SCHOOLS, cardPool, openSchools, schoolBias, lockedCards, mainSchool, secondSchool, starterSchool, schoolCounts, bossRelics, pickCard, pickCards, freshWeight, markSeen, rarityWeights, cardReward, cardChoices, randomRelic, gold };
 })();

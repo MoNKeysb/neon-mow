@@ -20,10 +20,25 @@
       M.drift = [];
       for (let i = 0; i < 14; i++) M.drift.push(newDrift(true));
       M.settings = loadSettings();
+      M.rv = null; M.rvKey = null;
     },
     update(dt) {
       M.t += dt;
       const L = UI.L();
+      // hotfix-m5a (acceptance-m5a S1-1): unlocks granted outside the end screen (catch-up on load / after the cloud
+      // merge / after an import, an abandoned run, veteran migration) play the end screen's reveal here, once
+      if (G.Meta && G.EndReveal) {
+        if (!M.rv) {
+          // (acceptance-m5a-2 suggestion 1: in the artifact, only once the cloud meta has merged in, G.Flow.metaSettled)
+          if (M.t > 0.6 && !Backup.isOpen() && !UI.overlay && !(G.Flow && G.Flow.metaSettled === false) && G.Meta.revealKey()) {
+            const p = G.Meta.pendingReveal();
+            if (p) { M.rv = G.EndReveal.create(p, { title: '新内容已解锁', max: 20 }); M.rvKey = p.key; }
+          }
+        } else {
+          G.EndReveal.update(M.rv, dt, L);
+          if (M.rv.closed) { G.Meta.ackReveal(M.rvKey); M.rv = null; M.rvKey = null; }
+        }
+      }
       for (const d of M.drift) { d.y += d.vy * dt; d.r += d.vr * dt; if (d.y > L.H + 30) Object.assign(d, newDrift(false)); }
       // every so often a bolt zaps one of the drifting shapes (shatters it)
       M.zapT -= dt;
@@ -106,17 +121,29 @@
       UI.button(g, 'export', bx, by, hw, 48, '导出存档', { color: '#7dff8a', size: 14 });
       UI.button(g, 'import', bx + hw + 10, by, hw, 48, '导入存档', { color: '#ffe14a', size: 14 });
       UI.text(g, 'v' + (G.VERSION || '1'), L.W - 10, L.H - sb - 10, 10, 'rgba(150,160,200,0.4)', 'right', '600');
+      drawLangToggle(g, L, st);
+      if (M.rv && !M.rv.closed) { UI.layer = 2; G.EndReveal.draw(g, L, M.rv); UI.layer = 0; }
     },
-    onButton(id) {
+    onTap() { if (M.rv && !M.rv.closed) G.EndReveal.skip(M.rv, UI.L()); },
+    onButton(id, b) {
+      if (id.startsWith('rv:')) { if (M.rv) G.EndReveal.button(M.rv, id, b); return; }
       if (id === 'continue') { G.Audio.play('pick'); G.Flow.resume(); }
-      else if (id === 'new') {
+      else if (id === 'lang') {
+        if (G.I18n) { G.I18n.toggle(); M.settings = loadSettings(); }
+        G.Audio.play('click');
+      } else if (id === 'new') {
         if (M.save) {
           UI.openConfirm({ title: '开始新游戏？', text: '当前进度（第 ' + M.save.act + ' 幕 第 ' + (M.save.floor || 0) + ' 层）会被覆盖。', ok: '开始', okColor: '#ff33aa', color: '#ff33aa',
-            onOk() { G.Audio.play('pick'); G.Flow.newGame(); } });
+            onOk() {
+              G.Audio.play('pick');
+              // hotfix-m5a: the overwritten run counts as abandoned (G.Meta.abandonRun, like 放弃本局)
+              try { if (G.Meta && M.save) G.Meta.abandonRun(M.save); } catch (e) { /* never block a new game */ }
+              G.Flow.newGame();
+            } });
         } else { G.Audio.play('pick'); G.Flow.newGame(); }
       } else if (id === 'codex') { G.Audio.play('select'); G.Screens.go('codex', { from: 'menu' });
       } else if (id === 'flash') {
-        M.settings = Object.assign({}, M.settings, { reduceFlash: !(G.FX && G.FX.reduceFlash != null ? G.FX.reduceFlash : M.settings && M.settings.reduceFlash) });
+        M.settings = Object.assign(loadSettings(), { reduceFlash: !(G.FX && G.FX.reduceFlash != null ? G.FX.reduceFlash : M.settings && M.settings.reduceFlash) });
         saveSettings(M.settings); G.FX.reduceFlash = !!M.settings.reduceFlash; G.Audio.play('click');
       } else if (id === 'export') { G.Audio.play('select'); Backup.openExport();
       } else if (id === 'import') { G.Audio.play('select'); Backup.openImport(); }
@@ -137,6 +164,7 @@
     },
     // {title, color, text, value, readonly, placeholder, buttons:[{id, label, color, primary, hidden}], onButton(id)}
     open(o) {
+      const T = (x) => (G.I18n ? G.I18n.t(x) : x);
       Backup.close();
       if (G.Input) G.Input.enabled = false; // the canvas underneath ignores pointer input while the dialog is up
       const color = o.color || '#44eeff';
@@ -148,17 +176,17 @@
       panel.style.cssText = 'width:100%;max-width:366px;max-height:100%;overflow:auto;box-sizing:border-box;padding:18px 14px 14px;border-radius:12px;' +
         'background:rgba(10,10,32,0.96);border:1.5px solid ' + color + ';box-shadow:0 0 28px ' + Col.rgba(color, 0.3) + ', inset 0 0 18px ' + Col.rgba(color, 0.08);
       const title = document.createElement('div');
-      title.textContent = o.title;
+      title.textContent = T(o.title);
       title.style.cssText = 'text-align:center;font-size:18px;font-weight:900;margin-bottom:10px;text-shadow:0 0 10px ' + color;
       const text = document.createElement('div');
       text.className = 'nb-text';
       text.style.cssText = 'font-size:13px;font-weight:600;line-height:1.5;color:rgba(220,228,255,0.92);margin-bottom:10px;white-space:pre-line';
-      text.textContent = o.text || '';
+      text.textContent = T(o.text || '');
       const ta = document.createElement('textarea');
       ta.className = 'nb-code';
       ta.value = o.value || '';
       ta.readOnly = !!o.readonly;
-      ta.placeholder = o.placeholder || '';
+      ta.placeholder = T(o.placeholder || '');
       ta.spellcheck = false; ta.autocomplete = 'off'; ta.setAttribute('autocapitalize', 'off'); ta.setAttribute('autocorrect', 'off');
       // 16px: iOS zooms into smaller inputs on focus. Selectable even though the page body is not.
       ta.style.cssText = 'display:block;width:100%;height:150px;box-sizing:border-box;resize:none;padding:8px;border-radius:8px;border:1px solid ' + Col.rgba(color, 0.6) + ';' +
@@ -176,7 +204,7 @@
         el.type = 'button';
         el.className = 'nb-btn';
         el.dataset.id = b.id;
-        el.textContent = b.label;
+        el.textContent = T(b.label);
         el.style.cssText = 'flex:1;min-height:48px;padding:6px 8px;border-radius:12px;border:' + (b.primary ? 2 : 1.4) + 'px solid ' + c + ';' +
           'background:linear-gradient(' + Col.rgba(c, b.primary ? 0.32 : 0.16) + ',rgba(10,8,30,0.92));color:#fff;font:900 16px ' + G.FONT + ';' +
           (b.primary ? 'box-shadow:0 0 16px ' + Col.rgba(c, 0.35) + ';' : '') + 'cursor:pointer;-webkit-tap-highlight-color:transparent' + (b.hidden ? ';display:none' : '');
@@ -193,10 +221,10 @@
       Backup.el = root;
       return {
         root, ta, btns,
-        setText(t) { text.textContent = t; },
-        setStatus(t, c) { status.textContent = t || ''; status.style.color = c || '#7dff8a'; },
+        setText(t) { text.textContent = T(t); },
+        setStatus(t, c) { status.textContent = T(t || ''); status.style.color = c || '#7dff8a'; },
         setButtons(list) { // [{id, label?, hidden?}]
-          for (const b of list) { const el = btns[b.id]; if (!el) continue; if (b.label != null) el.textContent = b.label; el.style.display = b.hidden ? 'none' : ''; }
+          for (const b of list) { const el = btns[b.id]; if (!el) continue; if (b.label != null) el.textContent = T(b.label); el.style.display = b.hidden ? 'none' : ''; }
         },
       };
     },
@@ -282,6 +310,11 @@
         try {
           const st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
           if (st && G.FX) G.FX.reduceFlash = !!st.reduceFlash;
+          // 简 / 繁 travels with the settings; an older code without it keeps the choice made here
+          if (G.I18n) {
+            if (st && (st.lang === 'hant' || st.lang === 'hans')) { G.I18n.set(st.lang, { noSave: true }); G.I18n.source = 'saved'; }
+            else if (G.I18n.source === 'user' || G.I18n.source === 'saved') G.I18n.set(G.I18n.lang);
+          }
         } catch (e) { /* storage blocked */ }
         G.Screens.go('menu', {}); // redraw: continue button, codex count
         d.setText('');
@@ -292,6 +325,10 @@
       setTimeout(() => { if (Backup.el === d.root) d.ta.focus(); }, 50);
     },
   };
+  // 简 / 繁 switch: top left, mirroring the pause button (G.Audio.drawButton, top right); out of the thumb zone.
+  // Drawn by G.UI.langPill (screens.js), the same pill as in the pause panel.
+  const LANG_BTN = { w: 88, h: 48 };  // >= 44 CSS px even at 360 px wide (scale 0.92)
+  function drawLangToggle(g, L, st) { UI.langPill(g, 'lang', 8, st + 4, LANG_BTN.w, LANG_BTN.h); }
   function newDrift(initial) {
     const L = UI.L();
     return {

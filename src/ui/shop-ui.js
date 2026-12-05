@@ -105,9 +105,16 @@
         const ok = r.gold >= it.price && !r.relics.includes(it.id);
         // effect text: shrink before cutting (playtest-2 N-f) - 2 lines down to 9px, then 3 lines (icon + name move
         // up a little to make room); an ellipsis only if even that can't hold it (full text in the confirm dialog)
+        // bugsweep-1: UI.wrap lets closing punctuation hang past the width ("…最多 3）。"), which pushed lines over the
+        // panel border: a size only counts as fitting when every (trimmed) line really is inside
+        const lines = (n, w) => UI.wrap(g, d.text || '', w, n).map((ln) => ln.trim());
+        const inside = (ls) => ls.every((ln) => g.measureText(ln).width <= p.w - 8);
         let fs = 10, ef = null, three = false;
-        for (; fs >= 9; fs -= 0.5) { g.font = G.font(fs, '600'); const all = UI.wrap(g, d.text || '', p.w - 8, 99); if (all.length <= 2) { ef = all; break; } }
-        if (!ef) { fs = 9; g.font = G.font(fs, '600'); ef = UI.wrap(g, d.text || '', p.w - 8, 3); three = true; fs = Math.min(fs, 9); }
+        for (; fs >= 9; fs -= 0.5) { g.font = G.font(fs, '600'); const all = lines(99, p.w - 8); if (all.length <= 2 && inside(all)) { ef = all; break; } }
+        if (!ef) {
+          fs = 9; g.font = G.font(fs, '600'); three = true;
+          for (let w = p.w - 8; w > p.w - 30 && !(ef && inside(ef)); w -= 2) ef = lines(3, w);
+        }
         const iy = three ? 15 : 20, ny = three ? 32 : 42, ey = three ? 45 : 56, lh = three ? 10 : 12;
         UI.relicIcon(g, it.id, cx, p.y + iy, three ? 22 : 28,{ alpha: ok ? 1 : 0.55 });
         g.font = G.font(11, '800');

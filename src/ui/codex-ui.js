@@ -6,7 +6,7 @@
 // Tap an unlocked card -> card detail with the upgrade comparison (UI.openCard {compare:true}).
 (function () {
   const UI = G.UI, Col = G.Colors;
-  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'neutral'];
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser', 'neutral'];
   const RANK = { starter: 0, common: 1, uncommon: 2, rare: 3, boss: 4, special: 5 };
   const COLS = 4, CW = 78, CH = Math.round(CW * 1.4), GY = 12, SEC_H = 40, RH = 96;
   const now = () => performance.now() / 1000;
@@ -64,7 +64,7 @@
     return M.isSeen(id) ? 'seen' : 'unseen';
   }
 
-  function hintOf(id) { const r = G.Meta && G.Meta.ruleOf(id); return r ? r.short || [r.hint] : ['未解锁']; }
+  function hintOf(id) { const r = G.Meta && (G.Meta.hintRule ? G.Meta.hintRule(id) : G.Meta.ruleOf(id)); return r ? r.short || [r.hint] : ['未解锁']; }
   function drawLocked(g, x, y, w, h, school, t, shake, id) {
     const c = Col.school[school] || '#8890b0';
     g.save();
@@ -238,7 +238,7 @@
         if (b.data && b.data.locked) {
           S.lockT[b.data.locked] = 0.35;
           G.Audio.play('deny');
-          const r = G.Meta && G.Meta.ruleOf(b.data.locked);
+          const r = G.Meta && (G.Meta.hintRule ? G.Meta.hintRule(b.data.locked) : G.Meta.ruleOf(b.data.locked));
           UI.float(Math.max(110, Math.min(UI.L().W - 110, b.x + b.w / 2)), b.y + 10, r ? r.hint : '打完一局解锁新卡', '#e8d8ff', 13, { life: 1.8 });
           return;
         }

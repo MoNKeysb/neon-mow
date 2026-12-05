@@ -6,7 +6,8 @@
   const MAX_DEPTH = 8; // hooks fired from inside hooks (e.g. onDamage -> damage -> onDamage) stop at this depth
   const NAMES = ['onCombatStart', 'onCombatReady', 'onTurnStart', 'onTurnEnd', 'onCardPlayed', 'onDamage', 'onKill',
     'onStatusApplied', 'onWaveStart', 'modifyDamage', 'modifyShatter', 'modifyChain',
-    'onCollide', 'modifyCollide', 'modifyCollapse']; // m5a gravity: onCollide(ctx, mover, blocker, info), modifyCollide(ctx, info, dmg), modifyCollapse(ctx, well, amount)
+    'onCollide', 'modifyCollide', 'modifyCollapse', // m5a gravity: onCollide(ctx, mover, blocker, info), modifyCollide(ctx, info, dmg), modifyCollapse(ctx, well, amount)
+    'onRefract', 'modifyBeam']; // m5b laser: onRefract(ctx, refract, info), modifyBeam(ctx, info, amount) per enemy hit
 
   // Per-turn counters live on cs (reset each combat); keyed by owner + key, reset when cs.turn changes.
   function perTurn(cs, owner, key, max) {

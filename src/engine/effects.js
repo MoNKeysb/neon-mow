@@ -463,6 +463,259 @@
   }
   G.Gravity = { pullAt, densest, crowdAt, tickWells, collapse, WELL_MAX };
 
+  // ---------- laser (m5b, docs/reviews/laser-1.md, cards.md §11) ----------
+  // A beam is a straight ray of cells. It hits every enemy on its path; a PRISM on a cell splits the beam there into the
+  // two directions 45 degrees to either side (the beam itself goes on straight). Every prism refracts at most once per
+  // beam effect, and every enemy is hit at most ONCE per beam effect however many rays cross it (the rays that cross it
+  // are counted: info.crossings, used by the focusing lens). Paths are traced on the board as it is BEFORE the damage, so
+  // a kill never bends the beam it died to.
+  // Directions in ring order: each neighbour is 45 degrees away.
+  const RING = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
+  const DIR = { up: 0, ur: 1, right: 2, dr: 3, down: 4, dl: 5, left: 6, ul: 7 };
+  const LASER = { SEG_MAX: 40, REFRACT_MAX: 12, PRISM_MAX: 8 };
+  const inB = (c, r) => G.Board.inBounds(c, r);
+  // A line through the target cell, as a ray from the board edge on the player's side:
+  //   col  = the target's column, from the bottom row up;   row  = the target's row, from the left edge to the right;
+  //   diag = the "/" diagonal (bottom-left -> top-right);    anti = the "\" diagonal (bottom-right -> top-left).
+  function lineRay(t, kind) {
+    let c = t.col, r = t.row;
+    switch (kind) {
+      case 'col': return { col: t.col, row: G.ROWS - 1, d: DIR.up };
+      case 'row': return { col: 0, row: t.row, d: DIR.right };
+      case 'diag': while (inB(c - 1, r + 1)) { c--; r++; } return { col: c, row: r, d: DIR.ur };
+      case 'anti': while (inB(c + 1, r + 1)) { c++; r++; } return { col: c, row: r, d: DIR.ul };
+      default: throw new Error('unknown beam line: ' + kind);
+    }
+  }
+  // The column with the most enemies, aimed at its bottom enemy (ties: lower bottom enemy, then left) - like the
+  // 'denseLane' unit aim. Used by beams without a target (powers). null = empty board.
+  function denseLane(cs) {
+    let best = null;
+    for (let c = 0; c < G.COLS; c++) {
+      let n = 0, low = -1;
+      for (let r = 0; r < G.ROWS; r++) if (G.Board.get(cs.board, c, r)) { n++; low = r; }
+      if (n && (!best || n > best.n || (n === best.n && low > best.row))) best = { n, col: c, row: low };
+    }
+    return best && { col: best.col, row: best.row };
+  }
+  // Prisms: cs.prisms = [{uid, col, row, on, turns}]. `on` = uid of the enemy carrying it (it moves with that enemy,
+  // G.Combat.moveEnemy); when that enemy dies or leaves, the prism stays on the cell (on = null). `turns` = player
+  // turns it lasts, counting the current one (ticked after units fire at the end of the turn).
+  function prismMap(cs, frozen) {
+    const m = new Map();
+    for (const p of cs.prisms || []) { const k = p.col + ',' + p.row; if (!m.has(k)) m.set(k, { col: p.col, row: p.row, uid: p.uid }); }
+    // ice_prism (frost combo): frozen enemies refract this beam too
+    if (frozen) for (const e of G.Board.enemies(cs.board)) {
+      const k = e.col + ',' + e.row;
+      if (e.status.freeze > 0 && !m.has(k)) m.set(k, { col: e.col, row: e.row, uid: null, frozen: true });
+    }
+    return m;
+  }
+  // trace(cs, rays, {frozen, used}) -> {segs, refracts}. rays = [{col, row, d, gen?, from?}] (the first cell is part of
+  // the ray). Breadth first: segs in the order the light reaches them; at = cells travelled from the beam's origin.
+  function trace(cs, rays, o) {
+    o = o || {};
+    const pm = prismMap(cs, !!o.frozen);
+    const used = new Set(o.used || []);
+    const segs = [], refracts = [];
+    const q = rays.map((r) => ({ col: r.col, row: r.row, d: r.d, gen: r.gen || 0, from: r.from || null, at: r.at || 0 }));
+    while (q.length && segs.length < LASER.SEG_MAX) {
+      const ray = q.shift();
+      const [dc, dr] = RING[ray.d];
+      const cells = [];
+      let c = ray.col, r = ray.row, at = ray.at;
+      while (inB(c, r)) {
+        cells.push({ col: c, row: r, at });
+        const k = c + ',' + r, p = pm.get(k);
+        if (p && !used.has(k) && refracts.length < LASER.REFRACT_MAX) {
+          used.add(k);
+          refracts.push({ col: c, row: r, gen: ray.gen + 1, uid: p.uid, frozen: !!p.frozen, d: ray.d, at });
+          for (const nd of [(ray.d + 1) % 8, (ray.d + 7) % 8]) {
+            q.push({ col: c + RING[nd][0], row: r + RING[nd][1], d: nd, gen: ray.gen + 1, from: { col: c, row: r }, at: at + 1 });
+          }
+        }
+        c += dc; r += dr; at++;
+      }
+      segs.push({ cells, d: ray.d, gen: ray.gen, from: ray.from, start: { col: ray.col, row: ray.row }, at: ray.at });
+    }
+    return { segs, refracts };
+  }
+  // Enemies on the traced segments, each once: {e, n (segments crossing it), gen (lowest), at (first arrival)}.
+  function beamHits(cs, segs) {
+    const map = new Map();
+    for (const s of segs) for (const c of s.cells) {
+      const e = G.Board.get(cs.board, c.col, c.row);
+      if (!e) continue;
+      let h = map.get(e.uid);
+      if (!h) map.set(e.uid, (h = { e, n: 0, gen: s.gen, at: c.at }));
+      h.n++;
+      if (s.gen < h.gen) h.gen = s.gen;
+      if (c.at < h.at) h.at = c.at;
+    }
+    return [...map.values()].sort((a, b) => a.at - b.at || b.e.row - a.e.row || a.e.col - b.e.col);
+  }
+  // The rays a beam effect starts with. from:'prisms' = every prism fires `dirs` (absolute: up, ur, right, ...) from the
+  // cell next to it (its own cell is not hit and does not refract these rays). Otherwise `dirs` are lines through the
+  // target (col / row / diag / anti); no target = the column with the most enemies.
+  function beamRays(cs, eff, ctx) {
+    const used = [];
+    if (eff.from === 'prisms') {
+      const rays = [];
+      for (const p of cs.prisms || []) {
+        used.push(p.col + ',' + p.row);
+        for (const name of eff.dirs || ['up', 'down', 'left', 'right']) {
+          const d = DIR[name];
+          if (d == null) throw new Error('unknown beam direction: ' + name);
+          rays.push({ col: p.col + RING[d][0], row: p.row + RING[d][1], d, from: { col: p.col, row: p.row }, at: 1 });
+        }
+      }
+      return { rays, used };
+    }
+    const t = (ctx.target && inB(ctx.target.col, ctx.target.row)) ? ctx.target : denseLane(cs);
+    if (!t) return { rays: [], used };
+    return { rays: (eff.dirs || ['col']).map((k) => lineRay(t, k)), used };
+  }
+  // Everything a beam effect would do, without doing it (also the aiming preview of the battle UI).
+  function planBeam(cs, eff, ctx) {
+    const { rays, used } = beamRays(cs, eff, ctx || {});
+    if (!rays.length) return null;
+    const frozen = !!eff.refractFrozen;
+    const tr = trace(cs, rays, { frozen, used });
+    return { segs: tr.segs, refracts: tr.refracts, hits: beamHits(cs, tr.segs) };
+  }
+  // geometry for the renderer: segment ends in cell units (centre = integer), from the board edge / the prism centre
+  // to the board edge
+  function segGeom(s) {
+    const [dc, dr] = RING[s.d];
+    const a = s.from ? { c: s.from.col, r: s.from.row } : { c: s.start.col - dc * 0.5, r: s.start.row - dr * 0.5 };
+    const last = s.cells.length ? s.cells[s.cells.length - 1] : null;
+    const b = last ? { c: last.col + dc * 0.5, r: last.row + dr * 0.5 } : { c: a.c + dc * 0.5, r: a.r + dr * 0.5 };
+    return { c0: a.c, r0: a.r, c1: b.c, r1: b.r, gen: s.gen, at: s.from ? s.at - 1 : s.at, len: s.cells.length, d: s.d };
+  }
+
+  // beam{dirs=['col'], amount, from?, refractFrozen?, status?, stacks?}: see above. Card beams (source 'card') spend all
+  // the player's charge (cs.powers.charge): +charge damage on every enemy hit. Per hit: modifyBeam(ctx, info, amount)
+  // with info = {gen, crossings, source, cardId}; the hit carries info.beam. onRefract(ctx, refract, info) per refraction.
+  ops.beam = function (cs, eff, ctx) {
+    if (exhausted(cs)) return;
+    const amount = num(cs, eff, 'amount', ctx);
+    const stacks = eff.status ? num(cs, eff, 'stacks', ctx, 1) : 0;
+    const plan = planBeam(cs, eff, ctx);
+    if (!plan) return;
+    let bonus = 0;
+    if (ctx.source === 'card' && cs.powers.charge > 0) {
+      bonus = cs.powers.charge;
+      delete cs.powers.charge;
+      G.Combat.emit(cs, 'power', { power: 'charge', stacks: 0, spent: bonus });
+    }
+    const base = amount + bonus;
+    G.Combat.emit(cs, 'beam', {
+      segs: plan.segs.map(segGeom), amount: base, charge: bonus,
+      refracts: plan.refracts.map((r) => ({ col: r.col, row: r.row, gen: r.gen, at: r.at, frozen: r.frozen })),
+      hits: plan.hits.map((h) => ({ uid: h.e.uid, col: h.e.col, row: h.e.row, n: h.n, gen: h.gen, at: h.at })),
+      source: ctx.source, unit: ctx.unit ? ctx.unit.uid : undefined,
+    });
+    const info0 = { source: ctx.source, cardId: ctx.card && ctx.card.id };
+    for (const r of plan.refracts) {
+      if (exhausted(cs)) break;
+      G.Hooks.fire(cs, 'onRefract', { col: r.col, row: r.row, gen: r.gen, frozen: r.frozen }, info0);
+    }
+    const hc = Object.assign(hitCtx(ctx), { beam: true });
+    for (const h of plan.hits) {
+      if (exhausted(cs)) break;
+      if (!h.e.alive) continue;
+      if (eff.status) G.Combat.applyStatus(cs, h.e, eff.status, stacks, hc);
+      if (!h.e.alive) continue;
+      const d = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyBeam', base,
+        { gen: h.gen, crossings: h.n, source: ctx.source, cardId: ctx.card && ctx.card.id })));
+      G.Combat.dealDamage(cs, h.e, d, hc);
+    }
+  };
+
+  function addPrism(cs, at, turns) {
+    if (!cs.prisms) cs.prisms = [];
+    let p = cs.prisms.find((x) => (at.on != null ? x.on === at.on : (x.on == null && x.col === at.col && x.row === at.row)));
+    if (p) {
+      p.turns = Math.max(p.turns, turns);
+      G.Combat.emit(cs, 'prism', { uid: p.uid, col: p.col, row: p.row, on: p.on, turns: p.turns, refresh: true });
+      return p;
+    }
+    while (cs.prisms.length >= LASER.PRISM_MAX) { const old = cs.prisms.shift(); G.Combat.emit(cs, 'prismFade', { uid: old.uid }); }
+    p = { uid: G.Combat.nextUid(cs), col: at.col, row: at.row, on: at.on != null ? at.on : null, turns };
+    cs.prisms.push(p);
+    G.Combat.emit(cs, 'prism', { uid: p.uid, col: p.col, row: p.row, on: p.on, turns: p.turns });
+    return p;
+  }
+  // prism{area='single', turns=2, fixed?}: every enemy in the area carries a prism (refreshes one it already has);
+  // fixed:true also puts prisms on the empty cells of the area. At most PRISM_MAX: the oldest goes first.
+  ops.prism = function (cs, eff, ctx) {
+    const turns = num(cs, eff, 'turns', ctx, 2);
+    if (turns <= 0 || exhausted(cs)) return;
+    const cells = G.Targeting.cells(cs, eff.area || 'single', ctx.target, ctx);
+    const seen = new Set();
+    for (const c of cells) {
+      const k = c.col + ',' + c.row;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const e = G.Board.get(cs.board, c.col, c.row);
+      if (e) addPrism(cs, { on: e.uid, col: e.col, row: e.row }, turns);
+      else if (eff.fixed) addPrism(cs, { on: null, col: c.col, row: c.row }, turns);
+    }
+  };
+  // charge{n}: +n charge (cs.powers.charge, shown like a power); the next card beam spends it all (+charge per hit)
+  ops.charge = function (cs, eff, ctx) {
+    const n = num(cs, eff, 'n', ctx);
+    if (!(n > 0)) return;
+    cs.powers.charge = Math.min(99, (cs.powers.charge || 0) + n);
+    G.Combat.emit(cs, 'power', { power: 'charge', stacks: cs.powers.charge, added: n });
+  };
+  sources.prisms = (cs) => (cs.prisms || []).length;
+  sources.charge = (cs) => cs.powers.charge || 0;
+
+  // engine glue (combat.js): a carried prism follows its enemy / stays behind on its cell; turn-end tick
+  function followPrisms(cs, e) {
+    if (!cs.prisms) return;
+    for (const p of cs.prisms) if (p.on === e.uid) { p.col = e.col; p.row = e.row; }
+  }
+  function dropPrisms(cs, e) {
+    if (!cs.prisms) return;
+    for (const p of cs.prisms) if (p.on === e.uid) {
+      p.on = null; p.col = e.col; p.row = e.row; // no event: the renderer drops it on the kill / silent kill
+    }
+  }
+  function tickPrisms(cs) {
+    if (!cs.prisms || !cs.prisms.length) return;
+    for (const p of cs.prisms.slice()) {
+      p.turns -= 1;
+      if (p.turns <= 0) { cs.prisms.splice(cs.prisms.indexOf(p), 1); G.Combat.emit(cs, 'prismFade', { uid: p.uid }); }
+    }
+  }
+  // Aiming preview (battle UI): the beams a card's effects would fire at `target`, with the card's own single / row / lane
+  // prisms placed first (temporary, cs is left as it was). Random areas and pulls are not previewed. -> [{segs, hits}]
+  function preview(cs, effects, target) {
+    const keep = cs.prisms;
+    cs.prisms = (keep || []).slice();
+    const out = [];
+    try {
+      for (const ef of effects || []) {
+        if (ef.op === 'prism') {
+          const t = typeof ef.area === 'object' ? ef.area.type : (ef.area || 'single');
+          if (t === 'random' || t === 'marked') continue;
+          for (const c of G.Targeting.cells(cs, ef.area || 'single', target, {})) {
+            const e = G.Board.get(cs.board, c.col, c.row);
+            if (!e && !ef.fixed) continue;
+            if (!cs.prisms.some((p) => p.col === c.col && p.row === c.row)) cs.prisms.push({ uid: -1, col: c.col, row: c.row, on: e ? e.uid : null, turns: 1 });
+          }
+        } else if (ef.op === 'beam') {
+          const plan = planBeam(cs, ef, { target });
+          if (plan) out.push({ segs: plan.segs.map(segGeom), refracts: plan.refracts.map((r) => ({ col: r.col, row: r.row })), hits: plan.hits.map((h) => ({ col: h.e.col, row: h.e.row })) });
+        }
+      }
+    } finally { cs.prisms = keep; }
+    return out;
+  }
+  G.Laser = { RING, DIR, LIMITS: LASER, lineRay, trace, beamHits, planBeam, segGeom, denseLane, addPrism, followPrisms, dropPrisms, tickPrisms, preview };
+
   ops.addPower = function (cs, eff, ctx) {
     if (!G.Data.powers[eff.power]) throw new Error('unknown power: ' + eff.power);
     const stacks = num(cs, eff, 'stacks', ctx, 1);

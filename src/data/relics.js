@@ -291,16 +291,20 @@
   });
 
   power({
-    id: 'rime_armor', name: '霜甲', text: '被敌人攻击后，下回合开始冻结攻击者 1 层。',
+    id: 'rime_armor', name: '霜甲', text: '回合开始冻结攻击者；冻住敌人各给 1 格挡（至多 4）。',
     // balance-4: cs.lastAttackers = the enemies that attacked the player in the last enemy turn (blocked or not). Applied at
     // the player turn start, not at the hit: the enemy-turn decay would take a fresh 1-stack freeze straight back to 0.
     // A boss (freeze resist 2) or a thaw-guarded attacker is chilled instead (G.Balance.frostChill).
+    // m5b (player feedback: frost is rarely hit, so the old power rarely did anything): afterwards +1 block per frozen
+    // enemy on the board (the attackers it just froze count), at most 4 per stack.
     hooks: {
       onTurnStart(ctx) {
         const uids = (ctx.cs.lastAttackers || []).slice();
         for (const e of G.Combat.enemies(ctx.cs)) {
           if (e.alive && uids.indexOf(e.uid) >= 0) ctx.run([{ op: 'status', area: 'single', status: 'freeze', stacks: ctx.stacks }], POS(e));
         }
+        const n = Math.min(4, G.Combat.enemies(ctx.cs).filter((e) => e.status.freeze > 0).length) * ctx.stacks;
+        if (n > 0) ctx.run([{ op: 'block', amount: n }]);
       },
     },
   });
@@ -385,9 +389,9 @@
     hooks: { modifyCollide(ctx, info, dmg) { return dmg + ctx.stacks; } },
   });
   power({
-    id: 'event_horizon', name: '事件视界', text: '每回合结束，最密集处生成奇点并塌缩。',
+    id: 'event_horizon', name: '事件视界', text: '每回合结束，最密集处放奇点并塌缩 5 起（至多 20）。',
     // onTurnEnd runs before the well tick, so this 1-turn well pulls twice and collapses in the same turn end
-    hooks: { onTurnEnd(ctx) { ctx.run([{ op: 'well', turns: 1, r: 1, blockedDamage: 1, amount: 4 * ctx.stacks, mass: 1, cap: 12 * ctx.stacks }]); } },
+    hooks: { onTurnEnd(ctx) { ctx.run([{ op: 'well', turns: 1, r: 1, blockedDamage: 1, amount: 5 * ctx.stacks, mass: 1, cap: 20 * ctx.stacks }]); } },
   });
 
   relic({
@@ -411,5 +415,48 @@
   relic({
     id: 'graviton_heart', name: '引力之心', rarity: 'boss', school: 'gravity', text: '所有互撞伤害翻倍。',
     hooks: { modifyCollide(ctx, info, dmg) { return dmg * 2; } },
+  });
+
+  // ================= laser (m5b): powers (cards.md §7, §11) and relics (relics.md §9) =================
+  // charge is shown like a power (cs.powers.charge); it has no hooks: the next card beam spends it (effects.js ops.beam)
+  power({ id: 'charge', name: '充能', text: '下一张光束牌：每个命中 +层数伤害，然后清零。', hooks: {} });
+  power({
+    id: 'photon_reactor', name: '光子反应堆', text: '每回合开始获得 5 充能。',
+    hooks: { onTurnStart(ctx) { ctx.run([{ op: 'charge', n: 5 * ctx.stacks }]); } },
+  });
+  power({
+    id: 'laser_matrix', name: '激光矩阵', text: '每回合结束，向敌人最多的列发射 12 伤害光束。',
+    // no target: the beam goes up the column with the most enemies (G.Laser.denseLane); it refracts at prisms
+    hooks: { onTurnEnd(ctx) { ctx.run([{ op: 'beam', dirs: ['col'], amount: 12 * ctx.stacks }]); } },
+  });
+
+  relic({
+    id: 'focusing_lens', name: '聚光透镜', rarity: 'common', school: 'laser', text: '被多道光束同时穿过的敌人，每多 1 道 +3 伤害。',
+    hooks: { modifyBeam(ctx, info, amount) { return amount + 3 * Math.max(0, (info.crossings || 1) - 1); } },
+  });
+  relic({
+    id: 'charge_crystal', name: '储能晶体', rarity: 'common', school: 'laser', text: '回合开始获得 1 充能。',
+    hooks: { onTurnStart(ctx) { ctx.run([{ op: 'charge', n: 1 }]); } },
+  });
+  relic({
+    id: 'mirror_shard', name: '碎镜', rarity: 'uncommon', school: 'laser', text: '回合开始：最前面的敌人成为棱镜（1 回合）。',
+    hooks: {
+      onTurnStart(ctx) {
+        // front: the lowest row, then closest to the middle column, then left (cards.md §5.1 'front')
+        let best = null;
+        for (const e of G.Board.enemies(ctx.cs.board)) {
+          if (!best || e.row > best.row || (e.row === best.row && Math.abs(e.col - 2) < Math.abs(best.col - 2))) best = e;
+        }
+        if (best) ctx.run([{ op: 'prism', turns: 1 }], POS(best));
+      },
+    },
+  });
+  relic({
+    id: 'afterimage', name: '残影', rarity: 'rare', school: 'laser', text: '光束击杀处留下棱镜（1 回合，每回合 4 次）。',
+    hooks: { onKill(ctx, e, info) { if (info && info.beam && ctx.perTurn(4)) ctx.run([{ op: 'prism', turns: 1, fixed: true }], POS(e)); } },
+  });
+  relic({
+    id: 'prism_heart', name: '棱镜之心', rarity: 'boss', school: 'laser', text: '折射出的光束伤害翻倍。',
+    hooks: { modifyBeam(ctx, info, amount) { return info.gen > 0 ? amount * 2 : amount; } },
   });
 })();

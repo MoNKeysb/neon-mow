@@ -1,11 +1,17 @@
 // Meta progression (across runs): which cards / boss relics are unlocked, which cards have been seen, run counters.
 // Format: {v:1, unlocked:{cardId:true}, relics:{relicId:true}, seen:{cardId:true}, runs, wins, bestAct,
+//          quits: n            (acceptance-m5a-2: runs abandoned, "放弃本局" / a new game over a saved run. NOT in runs:
+//                             only the school_gravity batch accepts it; epics, codex stats, the import summary and
+//                             later schools (laser: 2 really finished runs) count finished runs only)
 //          cleared:{school:true}  (schools that cleared the game: run.starterSchool of a won run),
 //          newUnlocks:[cardId|relicId] (fresh unlocks the player has not looked at: menu red dot),
 //          viewed:{id:true}   (fresh unlocks seen in the codex: the red dot stays cleared on every device),
 //          done:[seed]        (runs already settled by finishRun, newest last, capped),
 //          last:{seed, cards, relics, groups}  (the last settlement, so the end screen can re-show it),
-//          vet:true           (migrated veteran: had played before meta progress existed)}
+//          vet:true           (migrated veteran: had played before meta progress existed),
+//          reveal:{key, cards, relics, schools, groups}  (hotfix-m5a: unlocks granted outside the end screen - catch-up on
+//                             load / import, an abandoned run, veteran migration - waiting for the menu reveal),
+//          shown:{key:true}   (reveal keys already played: a union, so a reveal plays once across devices)}
 // Local key 'neon-meta-v1' (localStorage when it works, else an in-memory map, like G.Save).
 // Cloud mirror (optional): attachRemote({get, set}). Merging is a UNION, never "newest wins": every id map is a union,
 // counters take the max. Writes go out one at a time (latest value wins) and every write first reads the cloud copy
@@ -15,26 +21,38 @@
   // ===================== UNLOCK RULES (balance-2.md §8). Edit this table freely. =====================
   // Each batch: when `cond` holds (checked when a run ends, against the totals including that run) everything still
   // locked in it unlocks. Cards / relics in no batch are unlocked from the start (new cards always show up).
-  //   cond kinds: {bossAct1:true} first act-1 boss beaten | {runs:n} runs finished | {wins:n} games cleared |
+  //   cond kinds: {bossAct1:true} first act-1 boss beaten | {runs:n} runs finished (won or lost, never abandoned) |
+  //               {quits:n} runs abandoned (only for school_gravity: "完成 1 局（放弃也算）") | {wins:n} games cleared |
   //               {cleared:school} cleared with that school (run.starterSchool) | {clearedSchools:n} | {any:[conds]}
   //   reason(st): the line shown in the end-screen reveal ("击败第 1 幕首领 → …"); hint: the codex text on locked cards
   const UNLOCK_RULES = [
     // m5a: a new school is an unlock of its own (rule.school). Until then its starter is not offered at the start and its
     // school cards (the starter included) stay out of every reward pool; its combo cards follow their own batches.
     // The reveal shows a "新流派" tile first, then the cards.
-    { id: 'school_gravity', name: '新流派：引力', school: 'gravity', cond: { runs: 1 },
-      reason: () => '完成 1 局', hint: '完成 1 局解锁', short: ['完成 1 局', '解锁'],
+    // acceptance-m5a-2 S2-1: an abandoned run counts here (and only here)
+    { id: 'school_gravity', name: '新流派：引力', school: 'gravity', cond: { any: [{ runs: 1 }, { quits: 1 }] },
+      reason: (st) => (st.runs >= 1 ? '完成 1 局' : '放弃 1 局（也算）'), hint: '完成 1 局解锁（放弃也算）', short: ['完成 1 局', '解锁'],
       cards: ['gravity_pull', 'gravity_rail', 'crush', 'implode', 'gravity_barrier', 'tidal_force', 'slingshot',
-        'high_gravity', 'singularity', 'graviton_burst', 'converge', 'crushing_weight'], relics: [] },
+        'high_gravity', 'singularity', 'graviton_burst', 'converge', 'crushing_weight',
+        // hotfix-m5a (acceptance-m5a suggestion 7): the gravity x lightning combo no longer sits in the opening pool, it
+        // would show an "攻击·引力" card before the school exists. It unlocks with the school.
+        'magnet_crush'], relics: [] },
+    // m5b: laser opens after 2 finished runs (abandoned runs do not count: no quits here). Unlike gravity its school
+    // relics are locked with it, so a real first run (and the second one) has exactly the old relic pools too.
+    { id: 'school_laser', name: '新流派：雷射', school: 'laser', cond: { runs: 2 },
+      reason: () => '完成 2 局', hint: '完成 2 局解锁', short: ['完成 2 局', '解锁'],
+      cards: ['laser_bolt', 'sweep_beam', 'x_beam', 'prism_mark', 'focus_beam', 'charge_up', 'mirror_guard',
+        'photon_reactor', 'prism_array', 'crossfire', 'spectrum_burst', 'diffraction', 'gravity_lens'],
+      relics: ['focusing_lens', 'charge_crystal', 'mirror_shard', 'afterimage', 'prism_heart'] },
     // playtest-3 S2: the epic cards come in three smaller steps instead of all 10 after the first act-1 boss
     { id: 'epic1', name: '史诗牌·引擎', cond: { any: [{ bossAct1: true }, { runs: 2 }] },
       reason: (st) => (st.bestAct >= 2 || st.wins > 0 ? '击败第 1 幕首领' : '累计打完 2 局'),
       hint: '击败第 1 幕首领或累计打完 2 局解锁', short: ['击败第1幕首领', '或打完2局'],
-      cards: ['storm_core', 'inferno', 'shatter', 'overclock', 'event_horizon'], relics: [] },  // m5a: + event_horizon
+      cards: ['storm_core', 'inferno', 'shatter', 'overclock', 'event_horizon', 'laser_matrix'], relics: [] },  // m5a: + event_horizon, m5b: + laser_matrix
     { id: 'epic2', name: '史诗牌·大招', cond: { any: [{ bossAct2: true }, { runs: 4 }] },
       reason: (st) => (st.bestAct >= 3 || st.wins > 0 ? '击败第 2 幕首领' : '累计打完 4 局'),
       hint: '击败第 2 幕首领或累计打完 4 局解锁', short: ['击败第2幕首领', '或打完4局'],
-      cards: ['thunder_god', 'hellfire', 'absolute_zero', 'drone_swarm', 'black_hole'], relics: [] },  // m5a: + black_hole
+      cards: ['thunder_god', 'hellfire', 'absolute_zero', 'drone_swarm', 'black_hole', 'rainbow_cannon'], relics: [] },  // m5a: + black_hole, m5b: + rainbow_cannon
     { id: 'epic3', name: '史诗牌·核心', cond: { any: [{ wins: 1 }, { runs: 6 }] },
       reason: (st) => (st.wins > 0 ? '首次通关' : '累计打完 6 局'),
       hint: '通关一次或累计打完 6 局解锁', short: ['通关一次', '或打完6局'],
@@ -53,7 +71,10 @@
       cards: ['ember_recycle'], relics: [] },
     { id: 'combo_gravity', name: '引力联动', cond: { cleared: 'gravity' }, reason: () => '引力通关',
       hint: '用引力流派通关解锁', short: ['用引力通关', '解锁'],
-      cards: ['inferno_vortex', 'gravity_beacon'], relics: [] },  // m5a: magnet_crush is open from the start
+      cards: ['inferno_vortex', 'gravity_beacon'], relics: [] },  // magnet_crush: in school_gravity (hotfix-m5a)
+    { id: 'combo_laser', name: '雷射联动', cond: { cleared: 'laser' }, reason: () => '雷射通关',
+      hint: '用雷射流派通关解锁', short: ['用雷射通关', '解锁'],
+      cards: ['ice_prism', 'laser_turret'], relics: [] },  // m5b: gravity_lens comes with the school
     { id: 'mix', name: '混搭牌', cond: { any: [{ wins: 2 }, { clearedSchools: 2 }] },
       reason: (st) => (st.wins >= 2 ? '通关 2 次' : '2 个流派通关'),
       hint: '通关 2 次，或用 2 个流派各通关一次解锁', short: ['通关2次或', '2流派通关'],
@@ -61,22 +82,27 @@
   ];
   // a run that meets no new condition still unlocks GUARANTEE.n cards early, from the first batch (in this order) that
   // still has locked cards
-  const GUARANTEE = { rules: ['epic1', 'epic2', 'epic3', 'combo_lightning', 'combo_fire', 'combo_frost', 'combo_mech', 'combo_gravity', 'mix'], n: 2, reason: '每局保底' };
+  const GUARANTEE = { rules: ['epic1', 'epic2', 'epic3', 'combo_lightning', 'combo_fire', 'combo_frost', 'combo_mech', 'combo_gravity', 'combo_laser', 'mix'], n: 2, reason: '每局保底' };
   // veterans (played before meta progress existed) get these batches at once
-  // (m5a: + school_gravity; migration only happens on pristine meta data with runs === 0, so the runs:1 condition alone
-  // would not hold for a veteran)
-  const VETERAN_RULES = ['school_gravity', 'epic1', 'epic2', 'epic3', 'mix']; // the owner had already cleared twice before meta progress existed
+  // (m5a: + school_gravity, m5b: + school_laser; migration only happens on pristine meta data with runs === 0, so the
+  // runs:1 / runs:2 conditions alone would not hold for a veteran). hotfix-m5a: they apply to every vet:true player from
+  // then on, so a batch added to this list later (school_gravity, school_laser) also reaches players migrated before it
+  // existed (catchUp).
+  const VETERAN_RULES = ['school_gravity', 'school_laser', 'epic1', 'epic2', 'epic3', 'mix']; // the owner had already cleared twice before meta progress existed
+  const VETERAN_REASON = '老玩家直接开放';
   const DONE_CAP = 64;
-  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity'];
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser'];
 
   const LOCKED_START = [].concat.apply([], UNLOCK_RULES.map((r) => r.cards));
   const LOCKED_RELICS = [].concat.apply([], UNLOCK_RULES.map((r) => r.relics));
   const CARD_RULE = {}, RELIC_RULE = {};
   for (const r of UNLOCK_RULES) { for (const id of r.cards) CARD_RULE[id] = r; for (const id of r.relics) RELIC_RULE[id] = r; }
+  const SCHOOL_RULE = {};
+  for (const r of UNLOCK_RULES) if (r.school) SCHOOL_RULE[r.school] = r;
 
   const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
   function blank() {
-    return { v: 1, unlocked: {}, relics: {}, seen: {}, viewed: {}, cleared: {}, runs: 0, wins: 0, bestAct: 0, newUnlocks: [], done: [], last: null, vet: false };
+    return { v: 1, unlocked: {}, relics: {}, seen: {}, viewed: {}, cleared: {}, runs: 0, quits: 0, wins: 0, bestAct: 0, newUnlocks: [], done: [], last: null, vet: false, reveal: null, shown: {} };
   }
   function nat(x) { x = Math.floor(Number(x)); return Number.isFinite(x) && x > 0 ? Math.min(x, 1e9) : 0; }
   function idSet(x) {
@@ -104,17 +130,25 @@
       cards: idList(g.cards), relics: idList(g.relics) })) : [];
     return { seed: String(l.seed), cards: idList(l.cards || l.ids), relics: idList(l.relics), schools: idList(l.schools).filter((x) => SCHOOLS.indexOf(x) >= 0), groups };
   }
+  function sanitizeReveal(r) {
+    if (!r || typeof r !== 'object' || typeof r.key !== 'string' || !ID_RE.test(r.key)) return null;
+    const l = sanitizeLast({ seed: r.key, cards: r.cards, relics: r.relics, schools: r.schools, groups: r.groups });
+    return { key: r.key, cards: l.cards, relics: l.relics, schools: l.schools, groups: l.groups };
+  }
   // Any input (parsed JSON, garbage, older shapes) -> a valid meta object. Unknown / bad fields are dropped.
   function sanitize(o) {
     const d = blank();
     if (!o || typeof o !== 'object' || Array.isArray(o) || o.v !== 1) return d;
     d.unlocked = idSet(o.unlocked); d.relics = idSet(o.relics); d.seen = idSet(o.seen); d.viewed = idSet(o.viewed);
     const cl = idSet(o.cleared); for (const s of SCHOOLS) if (cl[s]) d.cleared[s] = true;
-    d.runs = nat(o.runs); d.wins = nat(o.wins); d.bestAct = nat(o.bestAct);
+    d.runs = nat(o.runs); d.quits = nat(o.quits); d.wins = nat(o.wins); d.bestAct = nat(o.bestAct);
     d.newUnlocks = idList(o.newUnlocks).filter((id) => isFreshId(d, id));
     d.done = seedList(o.done);
     d.last = sanitizeLast(o.last);
     d.vet = o.vet === true;
+    d.shown = idSet(o.shown);
+    d.reveal = sanitizeReveal(o.reveal);
+    if (d.reveal && d.shown[d.reveal.key]) d.reveal = null;
     return d;
   }
   function parseRaw(raw) {
@@ -126,14 +160,44 @@
     a = sanitize(a); b = sanitize(b);
     const m = blank();
     for (const k of ['unlocked', 'relics', 'seen', 'viewed', 'cleared']) m[k] = Object.assign({}, a[k], b[k]);
-    m.runs = Math.max(a.runs, b.runs); m.wins = Math.max(a.wins, b.wins); m.bestAct = Math.max(a.bestAct, b.bestAct);
+    m.runs = Math.max(a.runs, b.runs); m.quits = Math.max(a.quits, b.quits); m.wins = Math.max(a.wins, b.wins); m.bestAct = Math.max(a.bestAct, b.bestAct);
     m.newUnlocks = idList(a.newUnlocks.concat(b.newUnlocks)).filter((id) => isFreshId(m, id));
     m.done = seedList(a.done.concat(b.done.filter((s) => a.done.indexOf(s) < 0)));
     m.last = a.last || b.last;
     m.vet = a.vet || b.vet;
+    m.shown = Object.assign({}, a.shown, b.shown);
+    m.reveal = joinReveal(a.reveal && !m.shown[a.reveal.key] ? a.reveal : null, b.reveal && !m.shown[b.reveal.key] ? b.reveal : null);
     return m;
   }
   function sameData(a, b) { return JSON.stringify(sanitize(a)) === JSON.stringify(sanitize(b)); }
+
+  // ---- pending reveal (hotfix-m5a) ----
+  // Two pending reveals join into one, in a canonical order (table order), keyed by its content: the join is
+  // commutative and idempotent, so the union merge stays a union and two devices that granted the same batches agree
+  // on the key (once shown on one, shown on both).
+  const ORDER = {};
+  LOCKED_START.concat(LOCKED_RELICS).forEach((id, i) => { if (ORDER[id] == null) ORDER[id] = i; });
+  const ordered = (ids) => idList(ids).sort((x, y) => (ORDER[x] != null ? ORDER[x] : 1e6) - (ORDER[y] != null ? ORDER[y] : 1e6) || (x < y ? -1 : x > y ? 1 : 0));
+  function ruleIndex(name) { const i = UNLOCK_RULES.findIndex((r) => r.name === name); return i < 0 ? 1e6 : i; }
+  function makeReveal(cards, relics, schools, groups) {
+    const out = { key: '', cards: ordered(cards), relics: ordered(relics), schools: SCHOOLS.filter((x) => schools.indexOf(x) >= 0), groups: [] };
+    const seen = {};
+    for (const g of groups) { const k = g.name + '|' + g.reason; if (!seen[k]) { seen[k] = true; out.groups.push(g); } }
+    out.groups.sort((x, y) => ruleIndex(x.name) - ruleIndex(y.name) || (x.reason < y.reason ? -1 : x.reason > y.reason ? 1 : 0));
+    out.key = 'rv' + hashSeed(out.schools.concat(out.cards, ['|'], out.relics).join(',')).toString(36);
+    return out;
+  }
+  function joinReveal(a, b) {
+    if (!a || !b) return a || b ? JSON.parse(JSON.stringify(a || b)) : null;
+    if (a.key === b.key) return JSON.parse(JSON.stringify(a));
+    return makeReveal(a.cards.concat(b.cards), a.relics.concat(b.relics), a.schools.concat(b.schools), JSON.parse(JSON.stringify(a.groups.concat(b.groups))));
+  }
+  // add a grant result ({cards, relics, schools, groups}) to the pending reveal
+  function addReveal(st, out) {
+    if (!out.groups.length) return;
+    const r = makeReveal(out.cards, out.relics, out.schools, JSON.parse(JSON.stringify(out.groups)));
+    st.reveal = joinReveal(st.reveal && !st.shown[st.reveal.key] ? st.reveal : null, r);
+  }
 
   // ---- conditions ----
   function holds(c, st) {
@@ -142,11 +206,15 @@
     if (c.bossAct1) return st.bestAct >= 2 || st.wins > 0;
     if (c.bossAct2) return st.bestAct >= 3 || st.wins > 0;
     if (c.runs != null) return st.runs >= c.runs;
+    if (c.quits != null) return (st.quits || 0) >= c.quits;
     if (c.wins != null) return st.wins >= c.wins;
     if (c.cleared) return !!st.cleared[c.cleared];
     if (c.clearedSchools != null) return Object.keys(st.cleared).length >= c.clearedSchools;
     return false;
   }
+
+  // a batch is due when its condition holds, or for a migrated veteran when it is one of VETERAN_RULES
+  function applies(rule, st) { return holds(rule.cond, st) || (st.vet && VETERAN_RULES.indexOf(rule.id) >= 0); }
 
   // ---- local storage (same fallback as G.Save) ----
   let storage = null, memory = null, state = null, freshLoad = false;
@@ -228,9 +296,20 @@
     if (school && i > j && j >= 0) out.splice(j, 0, out.splice(i, 1)[0]);
     return out;
   }
-  function lockedIn(rule, st) {
+  // a school with a rule that still has locked cards in st (the 4 base schools have no rule: always open)
+  function schoolShut(st, school) {
+    const r = SCHOOL_RULE[school], c = cards();
+    return !!r && !r.cards.every((id) => !c[id] || !!st.unlocked[id]);
+  }
+  // integrate-m5b (laser-1 §9.2): a school card in a non-school batch (laser_matrix in epic1, rainbow_cannon in epic2)
+  // waits while its school is locked: it is not granted, revealed or picked by the per-run guarantee with its own batch.
+  // grantDue walks the table in order and the school rules come first, so the call that opens the school also grants
+  // (and reveals) the cards that were waiting for it, under their own batch's name.
+  function waiting(rule, id, st) { const d = cards()[id]; return !rule.school && !!d && schoolShut(st, d.school); }
+  // what a batch still has to grant: locked, existing, and (unless `all`: the end-screen goal count) not waiting for a school
+  function lockedIn(rule, st, all) {
     const c = cards(), r = relics();
-    return { cards: rule.cards.filter((id) => c[id] && !st.unlocked[id]), relics: rule.relics.filter((id) => r[id] && !st.relics[id]) };
+    return { cards: rule.cards.filter((id) => c[id] && !st.unlocked[id] && (all || !waiting(rule, id, st))), relics: rule.relics.filter((id) => r[id] && !st.relics[id]) };
   }
   function grant(st, ids, kind) {
     for (const id of ids) {
@@ -238,6 +317,30 @@
       if (st.newUnlocks.indexOf(id) < 0 && !st.viewed[id]) st.newUnlocks.push(id);
     }
   }
+  // Grant everything still locked in every due batch (applies()). -> {cards, relics, schools, groups}; a group's reason
+  // is the rule's own ("完成 1 局"), or VETERAN_REASON when only the veteran list made it due.
+  function grantDue(st) {
+    const out = { cards: [], relics: [], schools: [], groups: [] };
+    for (const rule of UNLOCK_RULES) {
+      if (!applies(rule, st)) continue;
+      const l = lockedIn(rule, st);
+      if (!l.cards.length && !l.relics.length) continue;
+      grant(st, l.cards, 'card'); grant(st, l.relics, 'relic');
+      out.cards.push.apply(out.cards, l.cards); out.relics.push.apply(out.relics, l.relics);
+      const gr = { reason: holds(rule.cond, st) ? rule.reason(st) : VETERAN_REASON, name: rule.name, cards: l.cards, relics: l.relics };
+      if (rule.school) { gr.school = rule.school; out.schools.push(rule.school); }
+      out.groups.push(gr);
+    }
+    return out;
+  }
+  // the counters of a finished or abandoned run (once per run: the caller checks st.done)
+  function countRun(st, run, won) {
+    st.runs += 1;
+    if (won) st.wins += 1;
+    st.bestAct = Math.max(st.bestAct, Math.floor(run.act || 1));
+    if (won) { const s = runSchool(run); if (s) st.cleared[s] = true; }
+  }
+  function runKey(run) { return run.uid != null ? String(run.uid) : String(run.seed); }
 
   const Meta = G.Meta = {
     KEY: 'neon-meta-v1',
@@ -253,6 +356,20 @@
     isSeen(id) { return !!S().seen[id]; },
     // the batch that unlocks a card / relic (null when it is free from the start)
     ruleOf(id) { return CARD_RULE[id] || RELIC_RULE[id] || null; },
+    // the rule whose hint the codex shows on a locked card: its batch, or its school's rule when the card waits for its
+    // school and opening the school is all it takes: the batch is already due (integrate-m5b: laser_matrix after an
+    // act-1 boss), or the school's own run count also makes the batch due (acceptance-m5b suggestion 2: laser_matrix for
+    // a brand-new player: "完成 2 局" opens laser AND epic batch 1). rainbow_cannon (epic 2: act-2 boss or 4 runs) keeps
+    // its own hint until that batch is due.
+    hintRule(id) {
+      const r = Meta.ruleOf(id), d = cards()[id], st = S();
+      if (!r || RELIC_RULE[id] === r || !waiting(r, id, st)) return r;
+      const sr = SCHOOL_RULE[d.school];
+      if (applies(r, st)) return sr;
+      const n = sr.cond && sr.cond.runs;
+      if (n != null && holds(r.cond, Object.assign({}, st, { runs: Math.max(st.runs, n) }))) return sr;
+      return r;
+    },
     // m5a: school unlocks. A school with no rule (the 4 base schools) is always open.
     schoolRule(school) { return UNLOCK_RULES.find((r) => r.school === school) || null; },
     isSchoolUnlocked(school) {
@@ -272,8 +389,30 @@
       return { locked: Meta.lockedCards(), lockedRelics: Meta.lockedRelics(), ensure };
     },
     // ids still locked (only ones that exist in the data), in table order
-    lockedCards() { const c = cards(), u = S().unlocked; return LOCKED_START.filter((id) => c[id] && !u[id]); },
+    // m5b: a card of a school that is still locked stays locked even when its own batch came first (laser_matrix in
+    // epic batch 1 can open on run 1, the laser school only after 2 runs)
+    lockedCards() {
+      const c = cards(), u = S().unlocked;
+      const shut = {};
+      for (const r of UNLOCK_RULES) if (r.school && !Meta.isSchoolUnlocked(r.school)) shut[r.school] = true;
+      return LOCKED_START.filter((id) => c[id] && (!u[id] || (shut[c[id].school] && CARD_RULE[id] && !CARD_RULE[id].school)));
+    },
     lockedRelics() { const r = relics(), u = S().relics; return LOCKED_RELICS.filter((id) => r[id] && !u[id]); },
+    // A saved, unfinished run brought up to the current locks (main.js Flow.relock: on resume, after the cloud merge).
+    // acceptance-m5b S2-1: unlocks only grow, so whatever is locked now was locked (or did not exist yet) when the run
+    // started: recompute from the current table instead of patching the old lists. A run saved by an older version
+    // (m5a / M4) then also locks content added since (laser_matrix in epic1, combo_laser, the laser relics); unlocks
+    // since the run started (a cloud merge, a catch-up) come out. Cards the deck already holds and relics the run
+    // already owns stay out of the lists (they are the player's). -> true when run.locked / run.lockedRelics changed.
+    relockRun(run) {
+      if (!run || run.over) return false;
+      const deck = new Set((run.deck || []).map((c) => c && c.id)), own = new Set(run.relics || []);
+      const nl = Meta.lockedCards().filter((id) => !deck.has(id)), nr = Meta.lockedRelics().filter((id) => !own.has(id));
+      const same = (a, b) => Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
+      if (same(nl, run.locked) && same(nr, run.lockedRelics)) return false;
+      run.locked = nl; run.lockedRelics = nr;
+      return true;
+    },
     // ids: card id, {id} or arrays of them. Returns the ids that were new.
     recordSeen(ids) {
       const st = S(), c = cards(), fresh = [];
@@ -305,24 +444,11 @@
       const none = { cards: [], relics: [], schools: [], groups: [] };
       if (!run || run.seed == null) return none;
       // dedupe key: run.uid (set at new game, acceptance-m4 S4: seeds alone can repeat); old saves fall back to the seed
-      const st = S(), key = run.uid != null ? String(run.uid) : String(run.seed);
+      const st = S(), key = runKey(run);
       if (st.done.indexOf(key) >= 0) return st.last && st.last.seed === key ? JSON.parse(JSON.stringify({ cards: st.last.cards, relics: st.last.relics, schools: st.last.schools || [], groups: st.last.groups })) : none;
       const won = result === 'won' || run.over === 'won';
-      st.runs += 1;
-      if (won) st.wins += 1;
-      st.bestAct = Math.max(st.bestAct, Math.floor(run.act || 1));
-      if (won) { const s = runSchool(run); if (s) st.cleared[s] = true; }
-      const out = { cards: [], relics: [], schools: [], groups: [] };
-      for (const rule of UNLOCK_RULES) {
-        if (!holds(rule.cond, st)) continue;
-        const l = lockedIn(rule, st);
-        if (!l.cards.length && !l.relics.length) continue;
-        grant(st, l.cards, 'card'); grant(st, l.relics, 'relic');
-        out.cards.push.apply(out.cards, l.cards); out.relics.push.apply(out.relics, l.relics);
-        const gr = { reason: rule.reason(st), name: rule.name, cards: l.cards, relics: l.relics };
-        if (rule.school) { gr.school = rule.school; out.schools.push(rule.school); }
-        out.groups.push(gr);
-      }
+      countRun(st, run, won);
+      const out = grantDue(st);
       if (!out.groups.length) {
         let rule = null, left = [];
         const order = schoolFirst(GUARANTEE.rules.map((rid) => UNLOCK_RULES.find((x) => x.id === rid)).filter(Boolean), runSchool(run));
@@ -349,27 +475,66 @@
     },
     // Migration: a player who played before meta progress existed gets VETERAN_RULES at once (only on pristine
     // meta data: no settled run, not migrated yet). Returns the unlocked ids, or [] when nothing happened.
+    // hotfix-m5a: what it grants also goes to the menu reveal ("老玩家直接开放").
     migrateVeteran() {
       const st = S();
       if (st.vet || st.runs > 0 || st.done.length) return [];
       st.vet = true;
-      const ids = [];
-      for (const rule of UNLOCK_RULES) {
-        if (VETERAN_RULES.indexOf(rule.id) < 0) continue;
-        const l = lockedIn(rule, st);
-        grant(st, l.cards, 'card'); grant(st, l.relics, 'relic');
-        ids.push.apply(ids, l.cards.concat(l.relics));
-      }
+      const out = grantDue(st);
+      addReveal(st, out);
       commit();
-      return ids;
+      return out.cards.concat(out.relics);
     },
+    // hotfix-m5a (acceptance-m5a S1-1): grant every batch that is due but still has locked content. Batches only
+    // grow (a new school, new cards in an old batch), and finishRun only checks them when a run ends, so a player whose
+    // condition already held (runs >= 1, an act-1 boss beaten, a veteran) would wait a whole run for content they
+    // already earned. Called after the meta loads, after the cloud copy merges in, and after a backup import.
+    // The result is queued for the menu reveal (pendingReveal) and synced. -> {cards, relics, schools, groups}
+    catchUp() {
+      const st = S();
+      const out = grantDue(st);
+      if (out.groups.length) { addReveal(st, out); commit(); }
+      return out;
+    },
+    // hotfix-m5a (acceptance-m5a suggestion 5) / acceptance-m5a-2 S2-1: an abandoned run ("放弃本局", or a new game over
+    // a saved run) is counted in st.quits, NOT in st.runs: it unlocks the gravity school (the only batch with a quits
+    // condition) but never the "打完 N 局" epic batches, and it is never a win, and has no per-run guarantee. bestAct still
+    // counts (an act-1 boss beaten in an abandoned run was beaten). Once per run (same key as finishRun). Its unlocks go
+    // to the menu reveal. (Metas from 11857ec that counted abandons in runs can't be told apart: left as they are.)
+    abandonRun(run) {
+      const none = { cards: [], relics: [], schools: [], groups: [] };
+      if (!run || run.seed == null || run.over) return none;
+      const st = S(), key = runKey(run);
+      if (st.done.indexOf(key) >= 0) return none;
+      st.quits += 1;
+      st.bestAct = Math.max(st.bestAct, Math.floor(run.act || 1));
+      const out = grantDue(st);
+      addReveal(st, out);
+      st.done.push(key); if (st.done.length > DONE_CAP) st.done = st.done.slice(-DONE_CAP);
+      commit();
+      return out;
+    },
+    // the reveal waiting for the menu (a copy), or null; its key only (cheap, for polling every frame)
+    pendingReveal() { const st = S(); return st.reveal && !st.shown[st.reveal.key] ? JSON.parse(JSON.stringify(st.reveal)) : null; },
+    revealKey() { const st = S(); return st.reveal && !st.shown[st.reveal.key] ? st.reveal.key : null; },
+    // the menu played it: never again, on any device
+    ackReveal(key) {
+      const st = S();
+      key = key || (st.reveal && st.reveal.key);
+      if (!key || !ID_RE.test(key)) return;
+      st.shown[key] = true;
+      if (st.reveal && st.reveal.key === key) st.reveal = null;
+      commit();
+    },
+    // write the current data locally and to the cloud mirror now (hotfix-m5a S2-1: after a backup import)
+    sync() { S(); commit(); },
     // playtest-3 S2: the next things to unlock, for the end screen -> [{name, hint, n}] (table order, at most `max`);
     // `school` (optional) puts that school's combo batch first among the combo batches
     nextGoals(max, school) {
       const st = S(), out = [];
       for (const rule of schoolFirst(UNLOCK_RULES, school)) {
-        const l = lockedIn(rule, st), n = l.cards.length + l.relics.length;
-        if (!n || holds(rule.cond, st)) continue;
+        const l = lockedIn(rule, st, true), n = l.cards.length + l.relics.length;
+        if (!n || applies(rule, st)) continue;
         out.push(rule.school ? { name: rule.name, hint: rule.hint, n, school: rule.school } : { name: rule.name, hint: rule.hint, n });
         if (out.length >= (max || 2)) break;
       }

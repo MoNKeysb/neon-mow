@@ -7,7 +7,7 @@
     startHp: 75,
     startGold: 99,
     startDeck: ['strike', 'strike', 'strike', 'strike', 'strike', 'defend', 'defend', 'defend', 'defend'],
-    starterPool: ['static_arc', 'ignite', 'cold_snap', 'assemble_bot', 'gravity_pull'], // m5a: + gravity (open from the start) // newRun offers `starterChoices` of these (pending 'starter')
+    starterPool: ['static_arc', 'ignite', 'cold_snap', 'assemble_bot', 'gravity_pull', 'laser_bolt'], // m5a: + gravity, m5b: + laser (each one locked until its school unlocks) // newRun offers `starterChoices` of these (pending 'starter')
     starterChoices: 3,
     startRelics: [],
     restHealPct: 0.3,          // rest: heal floor(maxHp * pct)
@@ -32,6 +32,8 @@
     rarePerAct: 3,             // fight / elite rewards: rare weight +3 per act after act 1 (taken from common)
     rewardUpgrade: { 1: 0, 2: 0.10, 3: 0.25 }, // chance each reward card comes upgraded (not boss rewards)
     mainSchoolSlot: 0.75,      // reward slot 1 comes from the main school with this chance
+    poolSchools: 4,            // m5b reward focus: unrelated schools together weigh as much as (poolSchools - related) schools
+    offSchoolMin: 0.25,        // ...but each unrelated school card never weighs less than this (G.Rewards.schoolBias)
     starterSchoolBonus: 3,     // main school: the school picked at the start counts this many extra cards (balance-2 M1)
     secondSchoolSlot: 0.4,     // reward slot 2 comes from the second school (>= secondSchoolMin cards) with this chance
     secondSchoolMin: 2,

@@ -111,12 +111,42 @@
   G.Canvas.onResize(() => { for (const k in iconCache) delete iconCache[k]; });
 
   const RARITY_NAME = { starter: '初始', common: '普通', uncommon: '稀有', rare: '史诗', boss: '首领', special: '特殊' };
+  // power list (openPowers): what a power does at its current stack count, mirroring the hooks in src/data/relics.js.
+  // Powers missing here just show their text.
+  const POWER_NOW = {
+    killing_rhythm: (s) => '每 4 杀得 ' + s + ' 能量（每回合最多 3）',
+    chain_explosion: (s) => '爆炸 ' + 4 * s + ' 伤害',
+    overload_core: (s) => '每回合 +' + s + ' 能量',
+    echo: (s) => '还剩 ' + s + ' 次',
+    cold_fracture: (s) => '伤害 ×' + (1 + s),
+    ember_recycle: (s) => '每回合最多 ' + s + ' 次',
+    catalyst: (s) => '受伤 +' + 50 * s + '%',
+    high_voltage: (s) => '全场各 +' + s + ' 感电',
+    storm_cloud: (s) => '每回合 ' + s + ' 道雷',
+    storm_core: (s) => '闪电命中 ' + (s + 1) + ' 个',
+    accelerant: (s) => '燃烧额外 +' + s + ' 层',
+    brittle: (s) => '伤害 +' + 50 * s + '%',
+    eternal_winter: (s) => '每回合冻结 ' + s + ' 个敌人',
+    shatter: (s) => '碎裂伤害 +' + s,
+    assembly_line: (s) => '每回合 ' + s + ' 架无人机',
+    incendiary_rounds: (s) => '命中 +' + s + ' 层燃烧',
+    overclock: (s) => '多开火 ' + s + ' 轮',
+    high_gravity: (s) => '互撞伤害 +' + s,
+    rime_armor: (s) => '冻结攻击者 ' + s + ' 层；冻住的敌人各 +' + s + ' 格挡（至多 ' + 4 * s + '）',  // m5b rework
+    // integrate-m5b (acceptance-m5b suggestion 1): the numbers of the hooks in relics.js, per stack
+    event_horizon: (s) => '奇点塌缩 ' + 5 * s + ' 起（至多 ' + 20 * s + '）',
+    photon_reactor: (s) => '每回合开始 +' + 5 * s + ' 充能',
+    laser_matrix: (s) => '每回合结束 ' + 12 * s + ' 伤害光束',
+    charge: (s) => '下一张光束牌每个命中 +' + s + ' 伤害',
+    harvest: (s) => (s > 1 ? '多张不叠加，仍是每 3 杀抽 1 张' : ''),
+  };
   const RARITY_COLOR = { starter: '#8890b0', common: '#c8d0f0', uncommon: '#44eeff', rare: '#ffcc33', boss: '#ff3b8a', special: '#b37bff' };
-  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', neutral: '通用' };
+  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', laser: '雷射', neutral: '通用' };
 
   function hashStr(s) { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
   function rr(g, x, y, w, h, r) { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h); }
   function wrap(g, text, maxW, maxLines) {
+    if (G.I18n) text = G.I18n.t(text);  // 简 / 繁: convert the whole text first so a phrase split by a line break keeps its wording
     const NO_START = '，。、；：！？）》」』】,.;:!?)%';
     const out = []; let line = '';
     const chars = Array.from(String(text || ''));
@@ -131,8 +161,10 @@
       } else line = t;
     }
     if (line) out.push(line);
-    if (maxLines && out.length > maxLines) { const k = out.slice(0, maxLines); k[maxLines - 1] = k[maxLines - 1].slice(0, -1) + '…'; return k; }
-    return out;
+    const res = maxLines && out.length > maxLines ? out.slice(0, maxLines) : out;
+    if (res !== out) res[maxLines - 1] = res[maxLines - 1].slice(0, -1) + '…';
+    if (G.I18n) for (const l of res) G.I18n.mark(l);  // already converted: fillText must not convert a cut line again
+    return res;
   }
   function easeOutBack(t) { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); }
 
@@ -142,6 +174,11 @@
     orbit(g, s) { g.arc(0, 0, s * 0.36, 0, Math.PI * 2); g.fill(); g.beginPath(); g.ellipse(0, 0, s, s * 0.34, -0.45, 0, Math.PI * 2); g.stroke(); },
     vortex(g, s) { for (let k = 0; k < 3; k++) { g.moveTo(0, 0); for (let i = 1; i <= 16; i++) { const a = k * Math.PI * 2 / 3 + i * 0.22, r = s * i / 16; g.lineTo(Math.cos(a) * r, Math.sin(a) * r); } } g.stroke(); },
     well(g, s) { for (const k of [1, 0.66, 0.36]) { g.beginPath(); g.ellipse(0, s * (1 - k) * 0.55 - s * 0.2, s * k, s * k * 0.42, 0, 0, Math.PI * 2); g.stroke(); } g.beginPath(); g.arc(0, s * 0.3, s * 0.14, 0, Math.PI * 2); g.fill(); },
+    // m5b laser: beam (ray + flare), lens (biconvex + focused rays), spectrum (prism fanning out), mirror (reflected ray)
+    beam(g, s) { g.moveTo(-s, s * 0.55); g.lineTo(s, -s * 0.55); g.stroke(); g.beginPath(); g.arc(s * 0.35, -s * 0.19, s * 0.22, 0, Math.PI * 2); g.fill(); g.beginPath(); g.moveTo(s * 0.35, -s * 0.75); g.lineTo(s * 0.35, s * 0.37); g.moveTo(-s * 0.21, -s * 0.19); g.lineTo(s * 0.91, -s * 0.19); g.stroke(); },
+    lens(g, s) { g.moveTo(0, -s * 0.9); g.quadraticCurveTo(s * 0.55, 0, 0, s * 0.9); g.quadraticCurveTo(-s * 0.55, 0, 0, -s * 0.9); g.stroke(); g.beginPath(); g.moveTo(-s, -s * 0.45); g.lineTo(0, -s * 0.45); g.lineTo(s, 0); g.moveTo(-s, s * 0.45); g.lineTo(0, s * 0.45); g.lineTo(s, 0); g.stroke(); },
+    spectrum(g, s) { g.moveTo(-s * 0.3, -s * 0.7); g.lineTo(s * 0.25, s * 0.6); g.lineTo(-s * 0.85, s * 0.6); g.closePath(); g.stroke(); g.beginPath(); for (const a of [-0.5, -0.15, 0.2]) { g.moveTo(-s * 0.05, -s * 0.05); g.lineTo(s, a * s); } g.stroke(); },
+    mirror(g, s) { g.moveTo(-s * 0.8, s * 0.8); g.lineTo(s * 0.8, -s * 0.8); g.stroke(); g.beginPath(); g.moveTo(-s, -s * 0.2); g.lineTo(-s * 0.1, -s * 0.2); g.lineTo(-s * 0.1, -s); g.stroke(); g.beginPath(); g.arc(-s * 0.1, -s * 0.2, s * 0.16, 0, Math.PI * 2); g.fill(); },
     atom(g, s) { for (let k = 0; k < 3; k++) { g.beginPath(); g.ellipse(0, 0, s, s * 0.32, k * Math.PI / 3, 0, Math.PI * 2); g.stroke(); } g.beginPath(); g.arc(0, 0, s * 0.16, 0, Math.PI * 2); g.fill(); },
     bolt(g, s) { g.moveTo(s * 0.18, -s); g.lineTo(-s * 0.5, s * 0.12); g.lineTo(-s * 0.02, s * 0.12); g.lineTo(-s * 0.2, s); g.lineTo(s * 0.52, -s * 0.16); g.lineTo(s * 0.04, -s * 0.16); g.closePath(); g.fill(); },
     bolt2(g, s) { for (const o of [-0.32, 0.32]) { g.moveTo(o * s + s * 0.1, -s * 0.9); g.lineTo(o * s - s * 0.22, 0); g.lineTo(o * s + s * 0.08, 0); g.lineTo(o * s - s * 0.1, s * 0.9); } g.stroke(); },
@@ -170,7 +207,7 @@
   };
   const SCHOOL_GLYPHS = {
     lightning: ['bolt', 'bolt2', 'coil', 'battery'], fire: ['flame', 'sun', 'bomb', 'drop'], frost: ['snow', 'crystal', 'shard', 'drop'],
-    mech: ['gear', 'chip', 'bot', 'wrench'], gravity: ['orbit', 'vortex', 'well', 'atom'], neutral: ['core', 'eye', 'star', 'prism', 'heart', 'coin', 'hourglass', 'shield'],
+    mech: ['gear', 'chip', 'bot', 'wrench'], gravity: ['orbit', 'vortex', 'well', 'atom'], laser: ['spectrum', 'lens', 'beam', 'mirror'], neutral: ['core', 'eye', 'star', 'prism', 'heart', 'coin', 'hourglass', 'shield'],
   };
   const ALL_GLYPHS = Object.keys(GLYPHS);
   function framePath(g, kind, r) {
@@ -516,7 +553,11 @@
       const ids = Object.keys(powers || {}).filter(id => powers[id]);
       const items = ids.map((id) => {
         const d = (G.Data.powers && G.Data.powers[id]) || { name: id, text: '' };
-        return { icon: 'power', id, name: d.name || id, text: d.text || '', tag: '能力 ×' + powers[id], color: '#ff8af0', extra: '' };
+        // bugsweep-1: the power text is written for one copy of the base card ("落下 2 道雷"), but the effect scales with
+        // the stacks (upgraded card / several copies): add what it does right now
+        const nl = POWER_NOW[id] ? POWER_NOW[id](powers[id]) : '';
+        const now = nl ? '\n当前：' + nl : '';
+        return { icon: 'power', id, name: d.name || id, text: (d.text || '') + now, tag: '能力 ×' + powers[id], color: '#ff8af0', extra: '' };
       });
       UI.overlay = Object.assign({ kind: 'relics', ids, items, title: '能力（' + ids.length + '）', scroll: 0, open: 0 }, o || {});
       G.Audio.play('select');
@@ -776,6 +817,26 @@
   };
   G.UI = UI;
 
+  // 简 / 繁 switch pill (main menu top left, pause panel): the hit area is a hidden button (id), the pill is drawn like
+  // the pause button (dark glass, thin cyan rim); the active script is bright, the other dim. G.I18n converts every
+  // canvas string, so in 繁 mode it reads 簡 / 繁. data.lang tells e2e which script is on.
+  UI.langPill = function (g, id, x, y, w, h) {
+    const hant = !!(G.I18n && G.I18n.lang === 'hant');
+    const b = UI.button(g, id, x, y, w, h, '', { hidden: true, data: { lang: hant ? 'hant' : 'hans' } });
+    const pt = UI.pops[id] != null ? UI.t - UI.pops[id] : 9, k = pt < 0.25 ? 1 - 0.08 * Math.sin(Math.min(1, pt / 0.25) * Math.PI) : 1;
+    const pw = Math.min(80, w - 8) * k, ph = (h - 6) * k, px = x + (w - pw) / 2, py = y + (h - ph) / 2;
+    g.save();
+    UI.rr(g, px, py, pw, ph, ph / 2);
+    g.globalAlpha = 0.9; g.fillStyle = 'rgba(10,6,30,0.75)'; g.fill();
+    g.lineWidth = 1; g.strokeStyle = 'rgba(68,238,255,0.55)'; g.stroke();
+    g.restore();
+    const cx = x + w / 2, cy = y + h / 2 + 1, on = '#ffffff', off = 'rgba(160,175,220,0.45)';
+    UI.text(g, '简', cx - 20, cy, hant ? 15 : 18, hant ? off : on, 'center', '900');
+    UI.text(g, '/', cx, cy, 14, 'rgba(68,238,255,0.6)', 'center', '700');
+    UI.text(g, '繁', cx + 20, cy, hant ? 18 : 15, hant ? on : off, 'center', '900');
+    return b;
+  };
+
   // ---------- pause / settings panel (polish-1) ----------
   // Opened by the top-right button (G.Audio.drawButton / input.js) or Escape. Continue / sound on-off / volume /
   // reduce flash / give up the run (two-step confirm; clears the save and returns to the menu).
@@ -795,7 +856,7 @@
       g.save();
       g.fillStyle = 'rgba(3,3,12,' + (0.86 * Math.min(1, Pause.t * 6)) + ')'; g.fillRect(0, 0, L.W, L.H);
       const quit = Pause.canQuit();
-      const pw = L.W - 48, ph = quit ? 404 : 340, px = 24, py = Math.max(st + 64, (L.H - ph) / 2 - 10);
+      const pw = L.W - 48, ph = quit ? 408 : 344, px = 24, py = Math.max(st + 64, (L.H - ph) / 2 - 10);
       g.translate(L.W / 2, py + ph / 2); g.scale(0.9 + 0.1 * k, 0.9 + 0.1 * k); g.translate(-L.W / 2, -(py + ph / 2));
       UI.panel(g, px, py, pw, ph, '#44eeff');
       UI.neonText(g, quit ? '暂 停' : '设 置', L.W / 2, py + 32, 24, '#44eeff');
@@ -817,8 +878,11 @@
       }
       UI.text(g, '音量 ' + Math.round(v * 100) + '%', bx + bw / 2, y + 44, 11, 'rgba(200,210,255,0.75)', 'center', '700');
       y += 64;
-      UI.button(g, 'p:flash', px + 16, y, pw - 32, 44, '减少闪光：' + (G.FX && G.FX.reduceFlash ? '开' : '关'), { color: '#9aa3c8', size: 13 });
-      y += 56;
+      // reduce flash + 简 / 繁 (the same pill as on the main menu) share a row
+      const lw = 96;
+      UI.button(g, 'p:flash', px + 16, y, pw - 32 - lw - 8, 48, '减少闪光：' + (G.FX && G.FX.reduceFlash ? '开' : '关'), { color: '#9aa3c8', size: 13 });
+      UI.langPill(g, 'p:lang', px + pw - 16 - lw, y, lw, 48);
+      y += 60;
       if (quit) {
         UI.button(g, 'p:quit', px + 16, y, pw - 32, 48, Pause.confirm ? '再点一次：确认放弃本局' : '放弃本局', { color: '#ff3b5c', size: 15, primary: Pause.confirm });
         y += 56;
@@ -838,6 +902,7 @@
       const A = G.Audio;
       if (b.id === 'p:resume') { G.Audio.play('click'); Pause.close(); }
       else if (b.id === 'p:mute') { A.toggleMute(); }
+      else if (b.id === 'p:lang') { if (G.I18n) G.I18n.toggle(); A.play('click'); }
       else if (b.id === 'p:vol-' || b.id === 'p:vol+') { A.setVolume((A.muted ? 0 : A.volume) + (b.id === 'p:vol+' ? 0.1 : -0.1)); if (A.volume <= 0) A.setMuted(true); A.play('click'); }
       else if (b.id === 'p:flash') {
         let st = {}; try { st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
@@ -848,6 +913,10 @@
       } else if (b.id === 'p:quit') {
         if (!Pause.confirm) { Pause.confirm = true; A.play('deny'); return; }
         Pause.close();
+        // an abandoned run counts as a quit (G.Meta.abandonRun, acceptance-m5a-2 S2-1): st.quits + 1, never st.runs, never
+        // a win, no per-run guarantee; only the gravity school accepts it. What it unlocks plays on the menu
+        // (G.Meta.pendingReveal)
+        try { if (G.Meta && G.Flow && G.Flow.run) G.Meta.abandonRun(G.Flow.run); } catch (e) { /* never block quitting */ }
         try { G.Save.clear(); } catch (e) { /* ignore */ }
         if (G.Flow) G.Flow.run = null;
         A.play('defeat');

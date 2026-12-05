@@ -9,7 +9,7 @@
   G.Canvas.onResize(() => { for (const k in faceCache) delete faceCache[k]; });
 
   const TYPE_NAME = { attack: '攻击', skill: '技能', power: '能力' };
-  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', neutral: '通用' };
+  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', laser: '雷射', neutral: '通用' };
   const RARITY_COLOR = { starter: '#8890b0', common: '#c8d0f0', uncommon: '#44eeff', rare: '#ffcc33' };
   const REASON = { energy: '能量不足', target: '目标无效', status: '战斗已结束' };
 
@@ -30,6 +30,7 @@
   // ---------- card face rendering (cached per id/upgrade/size) ----------
   const NO_LINE_START = '，。、；：！？）》」』】,.;:!?)%';
   function wrapText(g, text, maxW, maxLines) {
+    if (G.I18n) text = G.I18n.t(text);  // 简 / 繁: convert the whole text first so a phrase split by a line break keeps its wording
     const lines = []; let cur = '';
     for (const ch of String(text || '')) {
       if (ch === '\n') { lines.push(cur); cur = ''; continue; }
@@ -39,6 +40,7 @@
     }
     if (cur && lines.length < maxLines) lines.push(cur);
     if (lines.length === maxLines && text && lines.join('').length < String(text).replace(/\n/g, '').length) lines[maxLines - 1] = lines[maxLines - 1].slice(0, -1) + '…';
+    if (G.I18n) for (const l of lines) G.I18n.mark(l);  // already converted: fillText must not convert a cut line again
     return lines;
   }
   // effect lists come from the planner's data (new ops / areas may appear at any time): read them defensively
@@ -59,6 +61,8 @@
       if (ef.op === 'chain') set.add('chain');
       else if (ef.area) set.add(areaType(ef));
       else if (ef.op === 'well') set.add('within'); // m5a gravity: a well pulls / collapses around the target
+      else if (ef.op === 'beam') for (const d of (ef.from === 'prisms' ? ['star'] : ef.dirs || ['col'])) set.add('beam_' + d); // m5b laser
+      else if (ef.op === 'prism') set.add('single');
       else if (ef.op === 'unitsFire' || ef.op === 'lockOn') set.add(ef.op === 'lockOn' ? 'single' : 'units');
     }
     return set;
@@ -76,6 +80,12 @@
     units: (c, r) => r === 3 && c % 2 === 0,
     within: (c, r) => Math.abs(c - 2) + Math.abs(r - 1.5) <= 2.5,          // m5a gravity
     packed: (c, r) => (c >= 1 && c <= 2 && r >= 1 && r <= 2) || (c === 4 && r >= 2),
+    // m5b laser: lines through the target cell (2, 1) of the mini grid; 'star' = rays out of a prism
+    beam_col: (c) => c === 2,
+    beam_row: (c, r) => r === 1,
+    beam_diag: (c, r) => c - 2 === 1 - r,
+    beam_anti: (c, r) => c - 2 === r - 1,
+    beam_star: (c, r) => (c === 2 || r === 1) && !(c === 2 && r === 1),
   };
   const KNOWN_STATUS = { burn: 1, freeze: 1, shock: 1, weak: 1 };
   function statusGlyph(def) { const ef = effectsOf(def).find(e => e.op === 'status' && KNOWN_STATUS[e.status]); return ef ? ef.status : null; }
@@ -157,7 +167,8 @@
     inferno: '燃死→爆炸传火', brittle: '冻结敌 伤害+{0}%', eternal_winter: '回合始 冻结{0}敌', shatter: '碎裂冻周围 伤害+{1}',
     assembly_line: '每回合 +1无人机', incendiary_rounds: '单位命中→燃烧', overclock: '单位多开火{0}轮',
     catalyst: '多状态敌 受伤+{1}%', ember_recycle: '燃死→单位攻+{0}', echo: '下张攻击 再结算', cold_fracture: '闪电打冻结 伤害×2',
-    high_gravity: '互撞伤害+{0}', event_horizon: '回合末 奇点塌缩',
+    high_gravity: '互撞伤害+{0}', event_horizon: '回合末 塌缩{0}起',  // hotfix-m5a: like 奇点 / 黑洞 "塌缩5起"
+    photon_reactor: '回合始 充能+{0}', laser_matrix: '回合末 光束{0}', charge: '下张光束 每击+{0}', // m5b laser
   };
   // first clause of the card text (fallback for content this table doesn't know yet)
   function textClause(def, max) {
@@ -189,7 +200,7 @@
   function keyParts(def) {
     if (def.type === 'power') return [powerShort(def) || String(def.name || '')];
     const parts = [];
-    const dmgFirst = (e) => (e.op === 'damage' || e.op === 'chain' ? 0 : 1);
+    const dmgFirst = (e) => (e.op === 'damage' || e.op === 'chain' || e.op === 'beam' ? 0 : 1);
     const effs = effectsOf(def).slice().sort((a, b) => dmgFirst(a) - dmgFirst(b));
     for (const ef of effs) {
       const area = areaType(ef);
@@ -222,6 +233,19 @@
           // m5a gravity: "拉近 互撞2" / "横拉 互撞1" / "奇点 塌缩5起" / "黑洞 塌缩8起"
           case 'pull': p = (ef.axis === 'col' ? '横拉' : '拉近') + (num(ef.steps) > 1 ? num(ef.steps) : '') + (num(ef.blockedDamage) > 0 ? ' 互撞' + num(ef.blockedDamage) : ''); break;
           case 'well': p = (num(ef.turns) > 1 ? '黑洞' : '奇点') + ' 塌缩' + nv(ef.amount) + (num(ef.mass) > 0 ? '起' : ''); break;
+          // m5b laser: "4 光束整行" / "9 光束整列" / "11 棱镜十字" / "棱镜2回合" / "充能3"
+          case 'beam': {
+            const BW = { col: '整列', row: '整行', diag: '斜线', anti: '斜线' };
+            const dirs = ef.dirs || ['col'];
+            // (acceptance-m5b suggestion 5: from the prisms "11 棱镜十字" - "11 光束棱镜×4向" was cut off on hand cards)
+            if (ef.from === 'prisms') { p = nv(ef.amount) + ' 棱镜' + (dirs.length === 4 ? '十字' : '×' + dirs.length + '向'); break; }
+            const w = dirs.length > 1 && dirs.every(d => d === 'diag' || d === 'anti') ? '双斜线' : dirs.length > 1 ? '十字' : (BW[dirs[0]] || '');
+            p = nv(ef.amount) + ' 光束' + w;
+            if (ef.status) { parts.push(p); p = (STATUS_WORD[ef.status] || '状态') + (nv(ef.stacks) || ''); }
+            break;
+          }
+          case 'prism': p = '棱镜' + (num(ef.turns) > 0 ? num(ef.turns) + '回合' : ''); break;
+          case 'charge': p = '充能' + nv(ef.n); break;
           case 'unitsFire': p = '单位齐射' + (num(ef.times) > 1 ? '×' + num(ef.times) : ''); break;
           case 'unitBuff': p = (ef.temp ? '本轮' : '') + '单位攻+' + nv(ef.atk); break;
           case 'lockOn': p = '锁定'; break;
@@ -675,6 +699,8 @@
     if (!S.targetSet.has(key(S.hover))) return null;
     const v = viewOf(S.selected);
     if (!v) return null;
+    const bp = beamPreview();
+    if (bp) return bp.hits.length ? bp.hits : [S.hover];
     const a = areaOf(v.def);
     if (a.type === 'chain' || a.type === 'single') return [S.hover];
     try {
@@ -688,6 +714,52 @@
       if (out.length) return out;
     } catch (e) { /* ignore */ }
     return [S.hover];
+  }
+
+  // m5b laser aiming: the exact light paths (refractions included) of the selected card at the hovered cell, from the
+  // engine's own planner on the live state (G.Laser.preview; read only). Real battles only. -> {segs, refracts, hits}
+  function beamPreview() {
+    if (S.selected == null || !S.hover || S.src.mode !== 'real' || !G.Laser || !G.Laser.preview) return null;
+    if (!S.targetSet.has(key(S.hover))) return null;
+    const v = viewOf(S.selected);
+    if (!v || !(v.def.effects || []).some(ef => ef.op === 'beam')) return null;
+    const k = S.selected + '|' + key(S.hover) + '|' + (S.cs.prisms || []).map(p => p.col + ',' + p.row).join(';') + '|' +
+      G.Board.enemies(S.cs.board).map(e => e.uid + ':' + e.col + ',' + e.row + (e.status.freeze > 0 ? '*' : '')).join(';');
+    if (S.beamPv && S.beamPv.k === k) return S.beamPv.v;
+    let out = null;
+    try {
+      const plans = G.Laser.preview(S.cs, v.def.effects, S.hover);
+      if (plans.length) {
+        out = { segs: [], refracts: [], hits: [] };
+        const seen = new Set();
+        for (const p of plans) {
+          out.segs.push(...p.segs); out.refracts.push(...p.refracts);
+          for (const h of p.hits) if (!seen.has(key(h))) { seen.add(key(h)); out.hits.push(h); }
+        }
+      }
+    } catch (e) { out = null; }
+    S.beamPv = { k, v: out };
+    return out;
+  }
+  function drawBeamPreview(g, Lr, bp, t) {
+    const b = Lr.board, cell = b.cell, pink = Col.school.laser || '#ff3d9a';
+    const px = (c, r) => [b.x + (c + 0.5) * cell, b.y + (r + 0.5) * cell];
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    g.lineCap = 'round';
+    for (const s of bp.segs) {
+      const [x0, y0] = px(s.c0, s.r0), [x1, y1] = px(s.c1, s.r1);
+      g.globalAlpha = s.gen ? 0.45 : 0.7; g.strokeStyle = pink; g.lineWidth = s.gen ? 3 : 5;
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      // marching dashes: the direction the light travels
+      g.globalAlpha = 0.85; g.strokeStyle = '#ffffff'; g.lineWidth = 1.2; g.setLineDash([5, 7]); g.lineDashOffset = -t * 40;
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); g.setLineDash([]);
+    }
+    for (const r of bp.refracts) {
+      const [x, y] = px(r.col, r.row), z = cell * (0.32 + 0.06 * Math.sin(t * 8));
+      g.globalAlpha = 0.8; g.drawImage(G.Canvas.glow(pink), x - z, y - z, z * 2, z * 2);
+    }
+    g.restore();
   }
 
   // ---------- draw helpers ----------
@@ -748,8 +820,8 @@
     ['横拉', '引力：只横着把敌人拉向目标那一列。'],
     ['互撞', '被推或被拉的敌人被挡住时，它和挡路的敌人都受伤；引力每拉一次，每个敌人最多受伤一次。'],
     ['撞向', '周围的敌人朝目标拉 1 格，被挡住就互撞，两个都受伤。'],
-    ['奇点', '引力井：立刻吸一次，回合结束再吸一次后塌缩，九宫格受伤，吸到的敌人越多越痛。'],
-    ['黑洞', '持续多回合的引力井：每回合结束吸一次，最后塌缩，九宫格受伤。'],
+    ['奇点', '引力井：吸附周围并互撞，回合末塌缩，九宫格受伤；吸得越多越痛，有上限。'],
+    ['黑洞', '持续 2 回合的引力井：每回合末吸附，最后塌缩；吸得越多越痛，至多 60。'],
   ];
   const TRAIT_TEXT = {
     explodeOnDeath: '死亡时爆炸，伤害周围 8 格的敌人', split: '死亡时分裂成小怪', shield: '进场带护盾，先扣护盾',
@@ -988,9 +1060,12 @@
         R().drawCellHighlights(g, Lr, S.targets, color, 0.75 + 0.25 * Math.sin(t * 6), t);
         const pv = previewCells();
         if (pv) R().drawCellHighlights(g, Lr, pv, '#ffffff', 1.6, t);
+        const bp = beamPreview();
+        if (bp) drawBeamPreview(g, Lr, bp, t);
       }
       if (S.hoverIsMouse) { S.hover = null; S.hoverIsMouse = false; }
       R().drawEnemies(g, Lr, m, t);
+      if (R().drawPrisms) R().drawPrisms(g, Lr, m, t); // m5b laser prisms float over their enemies
       R().drawPlayer(g, Lr, m, t);
       FX().drawWorld(g);
       g.restore();
@@ -1092,7 +1167,18 @@
       }
       if (d.active) S.hover = G.Layout.cellAt(L(), x, y);
     },
-    onUp() { if (G.UI && G.UI.overlay) G.UI.overlayUp(); S.pressBtn = false; S.lastDrag = S.drag; S.drag = null; S.lastAim = S.aim; S.aim = null; S.hover = null; },
+    onUp(x, y) {
+      if (G.UI && G.UI.overlay) G.UI.overlayUp();
+      const held = S.aim && S.aim.held ? S.aim : null;
+      S.pressBtn = false; S.lastDrag = S.drag; S.drag = null; S.lastAim = S.aim; S.aim = null; S.hover = null;
+      // acceptance-m5b suggestion 4: a long press while aiming only held the preview up (onLongPress); input.js sends no
+      // tap / swipe after a long press, so the release is handled here like any aim release: on a valid target it plays,
+      // slid off the target (or a cancelled pointer) it does nothing and the card stays selected
+      if (held && x > -1e3) {
+        const cell = G.Layout.cellAt(L(), x, y);
+        if (cell && S.selected === held.uid && S.targetSet.has(key(cell)) && S.cs.status === 'playing') { userActed(); tryPlayAt(cell); }
+      }
+    },
     onWheel(dy) {
       const o = G.UI && G.UI.overlay;
       if (o && o.maxScroll != null) { o.scroll = Math.max(0, Math.min(o.maxScroll, (o.scroll || 0) + dy)); return true; }
@@ -1186,6 +1272,9 @@
         if (v) { S.overlay = { kind: 'card', def: v.def }; userActed(); }
         return;
       }
+      // acceptance-m5b suggestion 4: aiming (a card selected, finger held on the board) keeps the aim preview (beam paths)
+      // up instead of opening the enemy info; enemy info stays a long press with no card selected
+      if (S.aim) { S.aim.held = true; return; }
       const cell = G.Layout.cellAt(L(), x, y);
       if (cell) {
         for (const e of FX().model.enemies.values()) {

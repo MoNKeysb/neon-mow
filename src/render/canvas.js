@@ -62,7 +62,7 @@
   G.Colors = {
     bg: '#05050f', cyan: '#44eeff', pink: '#ff33aa', yellow: '#ffee44', orange: '#ff8a2a', red: '#ff3b5c',
     blue: '#5ab8ff', ice: '#9fe6ff', violet: '#b37bff', green: '#6dff9a', white: '#ffffff',
-    school: { lightning: '#ffe14a', fire: '#ff6a2a', frost: '#5fd4ff', mech: '#7dff8a', gravity: '#c46bff', neutral: '#d8deff' }, // m5a gravity: electric violet
+    school: { lightning: '#ffe14a', fire: '#ff6a2a', frost: '#5fd4ff', mech: '#7dff8a', gravity: '#c46bff', laser: '#ff3d9a', neutral: '#d8deff' }, // m5a gravity: electric violet; m5b laser: neon pink
     rgba(hex, a) {
       const n = parseInt(hex.slice(1), 16);
       const r = hex.length === 4 ? ((n >> 8) & 15) * 17 : (n >> 16) & 255;
@@ -112,6 +112,7 @@
       C.cssW = cw; C.cssH = ch; C.dpr = dpr;
       el.width = Math.round(cw * dpr); el.height = Math.round(ch * dpr);
       const ins = C.safeInsets();
+      C.insKey = ins.top + '/' + ins.bottom;
       C.gap = C.standaloneGap();
       if (C.gap > 0) ins.bottom = 0;
       C.L = Layout.compute(cw, ch, ins);
@@ -125,7 +126,9 @@
       if (!el) return false;
       const cw = Math.max(1, el.clientWidth || window.innerWidth), ch = Math.max(1, el.clientHeight || window.innerHeight);
       const dpr = Math.min(3, window.devicePixelRatio || 1);
-      if (cw === C.cssW && ch === C.cssH && dpr === C.dpr) return false;
+      // iOS can also update env(safe-area-inset-*) or the standalone dead strip without any size change
+      const ins = C.safeInsets();
+      if (cw === C.cssW && ch === C.cssH && dpr === C.dpr && ins.top + '/' + ins.bottom === C.insKey && C.standaloneGap() === C.gap) return false;
       C.resize();
       return true;
     },
