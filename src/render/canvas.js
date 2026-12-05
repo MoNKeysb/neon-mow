@@ -86,6 +86,13 @@
       C.resize();
       window.addEventListener('resize', C.resize);
       window.addEventListener('orientationchange', () => setTimeout(C.resize, 120));
+      // iOS home-screen app: the standalone viewport (status bar / safe areas) can settle after launch or after
+      // returning from the background WITHOUT a window resize event; the canvas' CSS box then no longer matches the
+      // bitmap and taps land off the drawn buttons (playtest 12-05). Watch the element itself, plus the visual viewport.
+      if (typeof ResizeObserver === 'function') new ResizeObserver(() => C.syncSize()).observe(el);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', () => C.syncSize());
+      window.addEventListener('pageshow', () => C.syncSize());
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => C.syncSize(), 60); });
     },
     resize() {
       const el = C.el;
@@ -97,6 +104,16 @@
       C.bg = null;
       for (const k in glowCache) delete glowCache[k];
       for (const fn of C.listeners) fn(C.L);
+    },
+    // re-layout only when the element's CSS size really changed (cheap; safe to call from input handlers)
+    syncSize() {
+      const el = C.el;
+      if (!el) return false;
+      const cw = Math.max(1, el.clientWidth || window.innerWidth), ch = Math.max(1, el.clientHeight || window.innerHeight);
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      if (cw === C.cssW && ch === C.cssH && dpr === C.dpr) return false;
+      C.resize();
+      return true;
     },
     onResize(fn) { C.listeners.push(fn); },
     // CSS env(safe-area-inset-*) measured with a hidden probe element

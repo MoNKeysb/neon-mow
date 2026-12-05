@@ -41,8 +41,11 @@
     },
   };
   function toL(e) {
+    G.Canvas.syncSize(); // the canvas box may have changed size without a resize event (iOS standalone app)
     const r = G.Canvas.el.getBoundingClientRect();
-    return G.Layout.toLogical(G.Canvas.L, e.clientX - r.left, e.clientY - r.top);
+    // map through the displayed box -> layout size ratio, so a tap lands on what is drawn even mid-resize
+    const sx = r.width > 0 ? G.Canvas.cssW / r.width : 1, sy = r.height > 0 ? G.Canvas.cssH / r.height : 1;
+    return G.Layout.toLogical(G.Canvas.L, (e.clientX - r.left) * sx, (e.clientY - r.top) * sy);
   }
   function blocked() { return !I.enabled || G.Canvas.landscapeBlocked(); }
   function down(e) {
@@ -50,6 +53,13 @@
     if (active) return; // single-pointer only
     e.preventDefault();
     const p = toL(e);
+    // tap diagnostics (playtest 12-05 tap offset): 5 quick taps along the top edge toggle an overlay that marks where each
+    // tap is mapped and shows the viewport numbers; harmless otherwise
+    I.lastTap = { cx: e.clientX, cy: e.clientY, x: p.x, y: p.y };
+    const now = performance.now();
+    I._taps = (I._taps || []).filter((t) => now - t < 2000);
+    if (p.y < G.Canvas.L.H * 0.15) I._taps.push(now); else I._taps = []; // only quick taps along the top edge count
+    if (I._taps.length >= 5) { I._taps = []; I.diag = !I.diag; }
     // pause / settings button sits above every screen (G.Pause; volume, mute, give up)
     if (G.Audio.hitButton && G.Audio.hitButton(p.x, p.y) && !(G.Pause && G.Pause.open)) {
       G.Audio.unlock();

@@ -289,12 +289,35 @@
       try { G.Audio.drawButton(g, L); } catch (e) { console.error(e); }
       g.restore();
     }
+    if (G.Input && G.Input.diag) drawTapDiag(g);
     if (DEBUG && window.__debug) {
       G.Canvas.setScreen(g);
       g.font = '10px monospace'; g.fillStyle = 'rgba(100,255,100,0.7)'; g.textAlign = 'left'; g.textBaseline = 'bottom';
       g.fillText(window.__debug.fps + 'fps ' + (window.__debug.frameMs || 0) + 'ms p:' + G.Particles.count + ' q:' + G.FX.pending + ' a:' + G.Audio.state, 4, G.Canvas.cssH - 2);
     }
     workAcc += performance.now() - t0;
+  }
+  // tap diagnostics overlay (5 quick taps along the top edge toggle it): the green cross is where the game thinks you touched
+  function drawTapDiag(g) {
+    const C = G.Canvas, L = C.L, el = C.el, r = el.getBoundingClientRect(), vv = window.visualViewport, t = G.Input.lastTap;
+    G.Canvas.setScreen(g);
+    if (t) {
+      const sx = L.frame.x + t.x * L.scale, sy = L.frame.y + t.y * L.scale;
+      g.strokeStyle = '#6dff9a'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(sx - 18, sy); g.lineTo(sx + 18, sy); g.moveTo(sx, sy - 18); g.lineTo(sx, sy + 18); g.stroke();
+      g.beginPath(); g.arc(sx, sy, 10, 0, Math.PI * 2); g.stroke();
+    }
+    const lines = [
+      '点击诊断（在顶部连点 5 下关闭）',
+      'inner ' + window.innerWidth + 'x' + window.innerHeight + '  screen ' + screen.width + 'x' + screen.height,
+      'canvas css ' + C.cssW + 'x' + C.cssH + '  box ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' top ' + Math.round(r.top),
+      'vv ' + (vv ? Math.round(vv.width) + 'x' + Math.round(vv.height) + ' off ' + Math.round(vv.offsetTop) : '-') + '  scrollY ' + Math.round(window.scrollY),
+      'safe ' + L.safe.top + '/' + L.safe.bottom + '  dpr ' + C.dpr + '  standalone ' + (!!navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches)),
+      t ? 'tap client ' + Math.round(t.cx) + ',' + Math.round(t.cy) + ' -> logic ' + Math.round(t.x) + ',' + Math.round(t.y) : 'tap -',
+    ];
+    g.fillStyle = 'rgba(0,0,0,0.75)'; g.fillRect(0, C.cssH * 0.42, C.cssW, lines.length * 16 + 10);
+    g.font = '12px monospace'; g.fillStyle = '#6dff9a'; g.textAlign = 'left'; g.textBaseline = 'top';
+    lines.forEach((s, i) => g.fillText(s, 6, C.cssH * 0.42 + 5 + i * 16));
   }
   function drawRotatePrompt(g, L, t) {
     g.fillStyle = '#05050f'; g.fillRect(0, 0, L.W, L.H);
