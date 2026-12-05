@@ -66,10 +66,10 @@
       g.save(); g.translate(L.W / 2, ty); g.scale(pop, pop);
       const flick = (Math.sin(t * 23) > 0.96) ? 0.6 : 1;
       g.globalAlpha = flick;
-      UI.neonText(g, '霓虹割草', 0, 0, 54, '#ff33aa');
+      UI.neonText(g, '荣耀的传说', 0, 0, 54, '#ff33aa');
       g.globalAlpha = 1;
       g.restore();
-      UI.text(g, 'NEON  MOWER', L.W / 2, ty + 40, 13, Col.rgba('#44eeff', 0.9), 'center', '900');
+      UI.text(g, 'LEGEND  OF  GLORY', L.W / 2, ty + 40, 13, Col.rgba('#44eeff', 0.9), 'center', '900');
       UI.text(g, '成群敌人压下来，用范围牌一口气割掉', L.W / 2, ty + 66, 13, 'rgba(210,220,255,0.75)', 'center', '600');
       // buttons
       const bw = 250, bx = (L.W - bw) / 2;

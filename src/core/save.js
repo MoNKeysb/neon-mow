@@ -182,11 +182,11 @@
       const s = String(code == null ? '' : code).replace(/\s+/g, '');
       if (!s) return { ok: false, error: '没有粘贴任何文字' };
       const m = /^NEON1\.([A-Za-z0-9+/=]+)\.([0-9a-fA-F]{8})$/.exec(s);
-      if (!m) return { ok: false, error: '这不是霓虹割草的存档码（应以 NEON1. 开头），请完整复制后再粘贴' };
+      if (!m) return { ok: false, error: '这不是荣耀的传说的存档码（应以 NEON1. 开头），请完整复制后再粘贴' };
       if (fnv(m[1]) !== m[2].toLowerCase()) return { ok: false, error: '校验失败：存档码不完整或被改动，请重新完整复制' };
       let obj;
       try { obj = JSON.parse(utf8String(b64Decode(m[1]))); } catch (e) { return { ok: false, error: '存档码已损坏，无法读取' }; }
-      if (!plainObj(obj) || obj.app !== APP) return { ok: false, error: '这不是霓虹割草的存档码' };
+      if (!plainObj(obj) || obj.app !== APP) return { ok: false, error: '这不是荣耀的传说的存档码' };
       if (obj.fmt !== FMT) return { ok: false, error: '存档码来自不同版本的游戏，无法导入' };
       const data = { at: Number(obj.at) || 0, run: null, meta: null, prefs: {} };
       const info = { runSkipped: false, run: null, meta: null };
