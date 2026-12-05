@@ -28,10 +28,15 @@
     },
   });
   power({
-    id: 'harvest', name: '收割', text: '每 3 杀抽 1 张（每回合最多 4），回合外顺延。',
+    id: 'harvest', name: '收割', text: '每 3 杀抽 1 张，每回合限 4，可叠加，回合外顺延。',
+    // m5c (player-approved): stacks now count - every 3rd kill draws `stacks` cards, at most 4 + 2 x (stacks - 1) a turn
     hooks: {
       onKill(ctx) {
-        if (ctx.cs.combo % 3 === 0 && ctx.perTurn(4)) ctx.run([{ op: 'draw', n: 1 }]);
+        if (ctx.cs.combo % 3 !== 0) return;
+        const cap = 4 + 2 * (ctx.stacks - 1);
+        let n = 0;
+        while (n < ctx.stacks && ctx.perTurn(cap)) n++; // min(stacks, what is left of this turn's cap)
+        if (n) ctx.run([{ op: 'draw', n }]);
       },
     },
   });
@@ -134,8 +139,12 @@
     },
   });
   relic({
-    id: 'storm_capacitor', name: '雷霆电容', rarity: 'boss', school: 'lightning', text: '你的所有闪电多命中 1 个敌人。',
-    hooks: { modifyChain(ctx, info, jumps) { return jumps + 1; } }, // balance-3: +2 -> +1
+    id: 'storm_capacitor', name: '雷霆电容', rarity: 'boss', school: 'lightning', text: '闪电多命中 1 个敌人；首领的感电上限 +4。',
+    hooks: {
+      modifyChain(ctx, info, jumps) { return jumps + 1; }, // balance-3: +2 -> +1
+      // m5c: lightning's own answer to the boss shock cap (4): +4 on every enemy that has a cap, from the start of the combat
+      onCombatReady(ctx) { for (const e of G.Combat.enemies(ctx.cs)) if (e.shockCap != null) e.shockCap += 4; },
+    },
   });
   relic({
     id: 'cinder_crown', name: '余烬王冠', rarity: 'boss', school: 'fire', text: '回合结束时，燃烧的敌人受层数一半的伤害。',

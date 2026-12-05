@@ -170,6 +170,16 @@
     high_gravity: '互撞伤害+{0}', event_horizon: '回合末 塌缩{0}起',  // hotfix-m5a: like 奇点 / 黑洞 "塌缩5起"
     photon_reactor: '回合始 充能+{0}', laser_matrix: '回合末 光束{0}', charge: '下张光束 每击+{0}', // m5b laser
   };
+  // m5c (bugsweep-1 §4.2): narrower wording for hand cards whose key line would otherwise be cut with "…" (64 px cards on
+  // a 375-wide phone). Used only when the normal key line does not fit. Takes the normal key parts and returns
+  // [[text, [indexes of the normal parts it shows]], ...], so the upgrade highlight and the numbers stay right.
+  const KEY_COMPACT = {
+    immolate: (p) => [[p[0], [0]], [p[2].replace('燃烧', '燃') + ' ' + p[1], [2, 1]]],  // 3 全场 / 燃1 自伤3
+    overcharge: (p) => [[p[0].replace('本轮单位', '本轮'), [0]], [p[1], [1]]],          // 本轮攻+2 / 单位齐射
+    drone_swarm: (p) => [[p[0].replace(/^召唤/, ''), [0]], [p[1], [1]]],               // 3架无人机 / 单位齐射
+    converge: (p) => [[p[0], [0]], [p[1].replace('互撞', '撞'), [1]]],                  // 4 溅射 / 横拉2 撞1
+    rainbow_cannon: (p) => [[p[0].replace(' ', ''), [0]], [p[1], [1]]],                 // 24光束整列 / 棱镜1回合
+  };
   // first clause of the card text (fallback for content this table doesn't know yet)
   function textClause(def, max) {
     return String(def.text || '').replace(/【[^】]*】/g, '').replace(/（[^）]*）/g, '').replace(/\s+/g, '').split(/[，。；：]/)[0].slice(0, max || 8);
@@ -374,15 +384,26 @@
     g.fillText(name, 24 * k, 13.5 * k);
     // area pictogram
     drawAreaIcon(g, def, w / 2, 41 * k, 32 * k, color);
-    // type line
+    // type line (bugsweep-2: not on tiny tiles, < 60 wide (unlock reveal of 15+ cards): at its 8 px minimum it ran into
+    // the key line; the reveal writes the rarity under the tile and the long press shows the rest)
     g.textAlign = 'center';
     g.font = G.font(Math.max(8, 8.5 * k), '700'); g.fillStyle = RARITY_COLOR[def.rarity] || '#c8d0f0';
-    g.fillText((TYPE_NAME[def.type] || '') + ' · ' + (SCHOOL_NAME[def.school] || ''), w / 2, 60 * k);
+    if (w >= 60) g.fillText((TYPE_NAME[def.type] || '') + ' · ' + (SCHOOL_NAME[def.school] || ''), w / 2, 60 * k);
     // key line (the one thing to read at a glance): shrinks, then wraps to two lines; full text in the long-press overlay.
     // Hand-sized cards keep the right ~9px free: in a 6-card fan the next card covers it (playtest-2 G-N4).
     const reserve = w <= 80 ? Math.round(9 * k) : 0, kcx = (w - reserve) / 2 + 1;
     const side = w > 80 ? Math.round(9 * k) : 8; // big cards (forge/reward): keep the stroke off the frame
-    const fit = fitKey(g, keyParts(def), w - side - reserve,Math.max(11, 13 * k), Math.max(10, 10.5 * k), 9);
+    const kp = keyParts(def), kw = w - side - reserve, kargs = [Math.max(11, 13 * k), Math.max(10, 10.5 * k), 9];
+    let fit = fitKey(g, kp, kw, ...kargs);
+    const cut = fit.lines.some((l) => l.some((sg) => sg.i < 0));
+    if (cut && KEY_COMPACT[def.id]) {
+      try {
+        const cp = KEY_COMPACT[def.id](kp);
+        if (cp.some((c) => typeof c[0] !== 'string' || !c[1].every((i) => i < kp.length))) throw new Error('parts');
+        fit = fitKey(g, cp.map((c) => c[0]), kw, ...kargs);
+        if (hl && hl.parts) hl = Object.assign({}, hl, { parts: cp.map((c) => c[1].some((i) => hl.parts[i])) });
+      } catch (e) { /* keep the normal key line */ }
+    }
     g.lineJoin = 'round'; g.lineWidth = 3; g.strokeStyle = 'rgba(5,5,20,0.9)';
     g.font = G.font(fit.fs, '900');
     const ky = fit.lines.length > 1 ? [72 * k, 72 * k + fit.fs + 1] : [77 * k];
@@ -406,7 +427,7 @@
     if (def.exhaust) tags.push('消耗');
     if (def.retain) tags.push('保留');
     if (def.innate) tags.push('固有');
-    if (tags.length) {
+    if (tags.length && w >= 60) { // (tiny tiles: no room under the key line, see the type line above)
       const ty = Math.max(h - 9 * k, ky[ky.length - 1] + fit.fs * 0.5 + 6);
       g.font = G.font(Math.max(9, 9 * k), '800'); g.fillStyle = def.type === 'power' ? '#ff8af0' : Col.rgba(color, 0.95); g.fillText(tags.join(' · '), w / 2, Math.min(h - 6, ty));
     }
@@ -867,6 +888,92 @@
     g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, 12) : g.rect(x, y, w, h); g.fill();
     g.strokeStyle = color; g.lineWidth = 1.5; g.stroke();
   }
+  function enemyTraits(e, d) {
+    return (e.traits && e.traits.length ? e.traits : d.traits || []).map(t => typeof t === 'string' ? t : (t.id || t.type || t.name)).filter(t => t !== 'boss');
+  }
+  // next move of an enemy, shared by the enemy info overlay and the held-aim peek
+  function enemyIntent(e, d, traits, Lr) {
+    const frozen = e.status.freeze > 0;
+    const atk = e.atk != null ? e.atk : d.atk;
+    const it = FX().model.intents && FX().model.intents[e.uid];
+    let intent = frozen ? '冻结中：下回合不行动' : (e.row === Lr.board.rows - 1 || d.ranged || e.ranged) ? '下回合：攻击你 ' + atk + ' 点' : traits.includes('stationary') ? '下回合：原地不动' : '下回合：向下推进 1 格';
+    if (it && !frozen) {
+      const a = it.action || {}, parts = [];
+      if (a.attack) parts.push('攻击 ' + a.attack);
+      if (a.summon && a.summon.length) parts.push((a.mode === 'deploy' ? '直接投放 ' : '召唤 ') + a.summon.length + ' 只');
+      if (a.shieldSelf) parts.push('自身护盾 ' + a.shieldSelf);
+      if (a.shieldAll) parts.push('全体护盾 ' + a.shieldAll);
+      intent = '下回合：' + (it.name ? '【' + it.name + '】' : '') + (parts.join('，') || '蓄力');
+    }
+    return { frozen, atk, intent };
+  }
+  // bugsweep-2: a long press while aiming is an inspection, never a play. While the finger stays down the aim preview
+  // keeps following it, and this compact, non-modal panel (drawn over the hand, so the board and the beam paths stay
+  // visible) shows the enemy under the finger; releasing just ends the inspection and the card stays selected.
+  const PEEK_HINT = '松手结束查看 · 不会出牌';
+  function peekEnemy() {
+    if (!S.aim || !S.aim.held || !S.hover) return null;
+    for (const e of FX().model.enemies.values()) if (e.col === S.hover.col && e.row === S.hover.row && e.dying <= 0) return e;
+    return null;
+  }
+  function drawAimPeek(g, Lr) {
+    if (!S.aim || !S.aim.held) { S.peekRect = null; S.peekUid = null; return; }
+    const e = peekEnemy(), bottom = Lr.H - (Lr.safe ? Lr.safe.bottom : 0) - 8;
+    const px = 14, pw = Lr.W - 28;
+    g.save();
+    g.textBaseline = 'middle';
+    S.peekUid = e ? e.uid : null;
+    if (!e) {
+      g.font = G.font(12, '800');
+      const w = g.measureText(PEEK_HINT).width + 28, y = Lr.hand.y + 14;
+      g.fillStyle = 'rgba(8,8,26,0.94)'; g.strokeStyle = 'rgba(180,190,230,0.7)'; g.lineWidth = 1;
+      g.beginPath(); g.roundRect ? g.roundRect(Lr.W / 2 - w / 2, y - 13, w, 26, 13) : g.rect(Lr.W / 2 - w / 2, y - 13, w, 26); g.fill(); g.stroke();
+      g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.fillText(PEEK_HINT, Lr.W / 2, y + 0.5);
+      g.restore();
+      S.peekRect = { x: Lr.W / 2 - w / 2, y: y - 13, w, h: 26 };
+      return;
+    }
+    const d = e.defObj || {}, traits = enemyTraits(e, d), { frozen, atk, intent } = enemyIntent(e, d, traits, Lr);
+    g.font = G.font(13, '900');
+    const il = wrapText(g, intent, pw - 24, 2);
+    const st = { burn: '燃烧', freeze: '冻结', shock: '感电', weak: '虚弱' };
+    const stat = Object.keys(e.status || {}).filter(k => e.status[k] > 0);
+    const ph = 90 + il.length * 18 + (stat.length ? 20 : 0) + 2;
+    const py = bottom - ph;
+    panel(g, px, py, pw, ph, d.color || '#ff33aa');
+    g.fillStyle = '#0a0a20'; // fully opaque: the bright hand cards underneath must not show through
+    g.beginPath(); g.roundRect ? g.roundRect(px + 1, py + 1, pw - 2, ph - 2, 11) : g.rect(px + 1, py + 1, pw - 2, ph - 2); g.fill();
+    g.textAlign = 'left';
+    g.font = G.font(11, '700'); g.fillStyle = 'rgba(200,210,240,0.85)'; g.fillText(PEEK_HINT, px + 12, py + 13);
+    const spr = R().enemySprite(d.shape || 'diamond', d.color || '#ff33aa', 56, 'base', R().patternOf(d));
+    g.drawImage(spr, px + 8, py + 24, 56, 56);
+    let x = px + 72, y = py + 38;
+    g.font = G.font(16, '900'); g.fillStyle = '#ffffff'; g.fillText(d.name || d.id, x, y);
+    const nw = g.measureText(d.name || d.id || '').width;
+    g.font = G.font(11, '700'); g.fillStyle = d.tier === 'boss' ? '#ff3b5c' : d.tier === 'elite' ? '#ffcc33' : '#9aa3c8';
+    g.fillText({ normal: '普通', elite: '精英', boss: '首领' }[d.tier] || '普通', x + nw + 8, y + 1);
+    y += 25;
+    g.font = G.font(13, '800'); g.fillStyle = '#ff7a9a';
+    const hpT = '生命 ' + Math.max(0, Math.ceil(e.hp)) + ' / ' + e.maxHp + (e.shield > 0 ? '  护盾 ' + e.shield : '');
+    g.fillText(hpT, x, y);
+    g.fillStyle = '#ffb0b0'; g.fillText('攻击 ' + atk + (d.ranged || e.ranged ? '（远程）' : ''), x + g.measureText(hpT).width + 14, y);
+    y = py + 96;
+    g.font = G.font(13, '900'); g.fillStyle = frozen ? '#9fe6ff' : '#ff5a78';
+    for (const ln of il) { g.fillText(ln, px + 12, y); y += 18; }
+    if (stat.length) {
+      let sx = px + 12;
+      g.font = G.font(12, '700');
+      for (const k of stat) {
+        if (sx > px + pw - 70) break;
+        if (st[k]) R().glyph(g, k, sx + 6, y, 12, R().STATUS_COLOR[k]);
+        else { g.fillStyle = '#c8d0f0'; g.beginPath(); g.arc(sx + 6, y, 4, 0, Math.PI * 2); g.fill(); }
+        g.fillStyle = '#ffffff'; g.fillText((st[k] || (G.Data.statusNames && G.Data.statusNames[k]) || k) + ' ' + e.status[k], sx + 15, y);
+        sx += 74;
+      }
+    }
+    g.restore();
+    S.peekRect = { x: px, y: py, w: pw, h: ph };
+  }
   function drawOverlay(g, Lr) {
     const o = S.overlay;
     if (!o) return;
@@ -905,7 +1012,7 @@
     } else if (o.kind === 'enemy') {
       const e = o.e, d = e.defObj;
       const pw = Lr.W - 40, px = 20;
-      const traits = (e.traits && e.traits.length ? e.traits : d.traits || []).map(t => typeof t === 'string' ? t : (t.id || t.type || t.name)).filter(t => t !== 'boss');
+      const traits = enemyTraits(e, d);
       // ranges on the board (above the dim backdrop): heal / blast / spawn / shield aura / next move
       const rg = enemyRanges(e, d, traits, Lr);
       for (const r of rg) R().drawCellHighlights(g, Lr, r.cells, r.color, 1.5 + 0.4 * Math.sin(S.time * 5), S.time);
@@ -914,18 +1021,7 @@
       if (e.thawGuard && !(e.status.freeze > 0)) extra.push('刚解冻：下个敌方回合结束前冻不住（冻它改为虚弱）');
       if (e.chillRest) extra.push('刚冻僵：之后两个敌方回合结束前不会再冻僵');
       if (traits.includes('spawner') && d.spawnMax != null) extra.push('还能生成 ' + Math.max(0, d.spawnMax - (e.spawned || 0)) + ' 个');
-      const frozen = e.status.freeze > 0;
-      const atk = e.atk != null ? e.atk : d.atk;
-      const it = FX().model.intents && FX().model.intents[e.uid];
-      let intent = frozen ? '冻结中：下回合不行动' : (e.row === Lr.board.rows - 1 || d.ranged || e.ranged) ? '下回合：攻击你 ' + atk + ' 点' : traits.includes('stationary') ? '下回合：原地不动' : '下回合：向下推进 1 格';
-      if (it && !frozen) {
-        const a = it.action || {}, parts = [];
-        if (a.attack) parts.push('攻击 ' + a.attack);
-        if (a.summon && a.summon.length) parts.push((a.mode === 'deploy' ? '直接投放 ' : '召唤 ') + a.summon.length + ' 只');
-        if (a.shieldSelf) parts.push('自身护盾 ' + a.shieldSelf);
-        if (a.shieldAll) parts.push('全体护盾 ' + a.shieldAll);
-        intent = '下回合：' + (it.name ? '【' + it.name + '】' : '') + (parts.join('，') || '蓄力');
-      }
+      const { frozen, atk, intent } = enemyIntent(e, d, traits, Lr);
       g.font = G.font(12, '600');
       const descLines = wrapText(g, d.text || '', pw - 36, 3);
       const hasStatus = Object.keys(e.status || {}).some(k => e.status[k] > 0);
@@ -1140,6 +1236,7 @@
         G.UI && G.UI.text(g, '点击继续', Lr.W / 2, Lr.board.y + Lr.board.h * 0.62, 14, '#ffffff', 'center', '800');
         g.globalAlpha = 1;
       }
+      drawAimPeek(g, Lr);
       drawOverlay(g, Lr);
       if (G.UI && G.UI.overlay) G.UI.drawOverlay(g, Lr);
     },
@@ -1169,15 +1266,10 @@
     },
     onUp(x, y) {
       if (G.UI && G.UI.overlay) G.UI.overlayUp();
-      const held = S.aim && S.aim.held ? S.aim : null;
-      S.pressBtn = false; S.lastDrag = S.drag; S.drag = null; S.lastAim = S.aim; S.aim = null; S.hover = null;
-      // acceptance-m5b suggestion 4: a long press while aiming only held the preview up (onLongPress); input.js sends no
-      // tap / swipe after a long press, so the release is handled here like any aim release: on a valid target it plays,
-      // slid off the target (or a cancelled pointer) it does nothing and the card stays selected
-      if (held && x > -1e3) {
-        const cell = G.Layout.cellAt(L(), x, y);
-        if (cell && S.selected === held.uid && S.targetSet.has(key(cell)) && S.cs.status === 'playing') { userActed(); tryPlayAt(cell); }
-      }
+      // bugsweep-2: a held aim (long press while a card is selected) was an inspection: releasing it never plays (players
+      // long-press enemies to read them). input.js sends no tap / swipe after a long press; the card stays selected.
+      S.pressBtn = false; S.lastDrag = S.drag; S.drag = null; S.lastAim = S.aim && !S.aim.held ? S.aim : null; S.aim = null; S.hover = null;
+      S.peekRect = null; S.peekUid = null;
     },
     onWheel(dy) {
       const o = G.UI && G.UI.overlay;
@@ -1272,9 +1364,10 @@
         if (v) { S.overlay = { kind: 'card', def: v.def }; userActed(); }
         return;
       }
-      // acceptance-m5b suggestion 4: aiming (a card selected, finger held on the board) keeps the aim preview (beam paths)
-      // up instead of opening the enemy info; enemy info stays a long press with no card selected
-      if (S.aim) { S.aim.held = true; return; }
+      // aiming (a card selected, finger held still on the board): the press becomes an inspection. The aim preview
+      // (target area, beam paths) stays up and follows the finger, the enemy under it is shown in a peek panel
+      // (drawAimPeek); the release plays nothing. Enemy info as a modal stays a long press with no card selected.
+      if (S.aim) { S.aim.held = true; userActed(); return; }
       const cell = G.Layout.cellAt(L(), x, y);
       if (cell) {
         for (const e of FX().model.enemies.values()) {

@@ -1137,7 +1137,14 @@
       const Lr = L();
       FX.model.relicFlash[ev.relic] = time;
       G.Audio.play('relicPing');
-      addText(Lr.player.x, Lr.player.y - 50, (d ? d.name : ev.relic) + ' 触发', { size: 12, color: '#ffe14a', life: 1.1 });
+      // bugsweep-2: several triggers in a row used to print on top of each other (unreadable): the same relic again
+      // counts up ("… 触发 ×2"), a different one goes on the next line up
+      const name = (d ? d.name : ev.relic) + ' 触发';
+      const live = texts.filter((t) => t.relic && t.t < t.life * 0.7);
+      const same = live.find((t) => t.relic === ev.relic);
+      if (same) { same.n = (same.n || 1) + 1; same.str = name + ' ×' + same.n; same.t = Math.min(same.t, 0.2); return; }
+      const t = addText(Lr.player.x, Lr.player.y - 50 - live.length * 16, name, { size: 12, color: '#ffe14a', life: 1.1 });
+      if (t) { t.relic = ev.relic; t.x = Lr.player.x; }
     },
     won() {
       FX.model.status = 'won';
@@ -1747,7 +1754,7 @@
         const a = inK * (1 - outK);
         // big: upper board; small (turn banners): the queue strip above the board, so the top row stays readable
         const cy = bn.big ? b.y + b.h * 0.24 : Lr.queue.y + Lr.queue.h / 2;
-        const h = bn.big ? 64 : 26;
+        const h = bn.big ? 64 : Lr.queue.h; // small: exactly the queue strip, never over the top bar (能量 label)
         g.save();
         g.globalAlpha = a * 0.85;
         const bg = g.createLinearGradient(0, 0, Lr.W, 0);

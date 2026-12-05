@@ -138,7 +138,7 @@
     photon_reactor: (s) => '每回合开始 +' + 5 * s + ' 充能',
     laser_matrix: (s) => '每回合结束 ' + 12 * s + ' 伤害光束',
     charge: (s) => '下一张光束牌每个命中 +' + s + ' 伤害',
-    harvest: (s) => (s > 1 ? '多张不叠加，仍是每 3 杀抽 1 张' : ''),
+    harvest: (s) => '每 3 杀抽 ' + s + ' 张（每回合最多 ' + (4 + 2 * (s - 1)) + '）',  // m5c: copies stack
   };
   const RARITY_COLOR = { starter: '#8890b0', common: '#c8d0f0', uncommon: '#44eeff', rare: '#ffcc33', boss: '#ff3b8a', special: '#b37bff' };
   const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', laser: '雷射', neutral: '通用' };
@@ -148,16 +148,44 @@
   function wrap(g, text, maxW, maxLines) {
     if (G.I18n) text = G.I18n.t(text);  // 简 / 繁: convert the whole text first so a phrase split by a line break keeps its wording
     const NO_START = '，。、；：！？）》」』】,.;:!?)%';
+    const OPEN = '「『（《【(';
+    const CLOSE = '」』）》】)';
     const out = []; let line = '';
     const chars = Array.from(String(text || ''));
+    // bugsweep-2: a short bracketed word that is open at the end of the line moves down whole ("…贴着" /
+    // "「今日特价」。"), never "「今日特" / "价」。" - when the word (with its closing punctuation) fits on one line.
+    // cs = the line's characters, k = planned break (cs[k..] moves down), i = index of the character that overflowed;
+    // returns where the line should break.
+    function keepWord(cs, i, k) {
+      let j = k - 1;
+      for (; j > 0 && j >= k - 6; j--) { if (OPEN.indexOf(cs[j]) >= 0) break; if (CLOSE.indexOf(cs[j]) >= 0) return k; }
+      if (j <= 0 || OPEN.indexOf(cs[j]) < 0) return k;
+      const rest = cs.slice(k).concat(chars.slice(i));
+      let e = 0;
+      while (e < rest.length && e < 8 && CLOSE.indexOf(rest[e]) < 0) e++;
+      if (e >= rest.length || CLOSE.indexOf(rest[e]) < 0) return k;
+      while (e + 1 < rest.length && NO_START.indexOf(rest[e + 1]) >= 0) e++;
+      const word = cs.slice(j, k).join('') + rest.slice(0, e + 1).join('');
+      return g.measureText(word).width <= maxW ? j : k;
+    }
     for (let i = 0; i < chars.length; i++) {
       const ch = chars[i];
       if (ch === '\n') { out.push(line); line = ''; continue; }
       if (!line && out.length && NO_START.indexOf(ch) >= 0) { out[out.length - 1] += ch; continue; }
       const t = line + ch;
       if (g.measureText(t).width > maxW && line) {
-        if (NO_START.indexOf(ch) >= 0) { out.push(t); line = ''; continue; }
-        out.push(line); line = ch;
+        const cs = Array.from(line);
+        let k = cs.length;
+        if (NO_START.indexOf(ch) >= 0) {
+          // bugsweep-2: closing punctuation never starts a line, and it no longer hangs past the margin either (a hung
+          // "）。" touched the panel border and the line break after it left an empty line): the last character before the
+          // punctuation run moves down with it ("…（至多 " / "4）。"). Only a line that is all punctuation still hangs.
+          k = cs.length - 1;
+          while (k > 0 && NO_START.indexOf(cs[k]) >= 0) k--;
+          if (k <= 0) { line = t; continue; }
+        }
+        k = keepWord(cs, i, k);
+        out.push(cs.slice(0, k).join('')); line = cs.slice(k).join('') + ch;
       } else line = t;
     }
     if (line) out.push(line);

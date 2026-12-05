@@ -84,7 +84,9 @@
     if (gr.relics.length) parts.push('遗物 ' + gr.relics.map((id) => relicDef(id).name || id).join('、'));
     return gr.reason + ' → ' + (gr.reason === '每局保底' ? '提前解锁 ' : '解锁 ') + parts.join('、');
   }
+  const MAX_LINES = 10; // reason rows at most (the 10th says "…另有 N 项" when there are more groups)
   const Reveal = {
+    MAX_LINES,
     // o (hotfix-m5a, the menu reveal): {title: heading instead of 解锁新流派 / 新卡 ..., max: at most this many tiles
     // (the reason lines still name everything)}
     create(res, o) {
@@ -104,14 +106,18 @@
           .sort((x, y) => x[1] - y[1]).map((x) => x[0]);
       }
       const n = items.length;
-      return { title: o.title || null, items, lines: (res.groups || []).map(reasonLine).slice(0, 8), fdt: n <= 5 ? 0.45 : Math.max(0.17, 2.4 / n), flyDt: n <= 7 ? 0.07 : 0.035,
+      // bugsweep-2: every group gets a line (it used to cut at 8 without a word). 9–10 lines are set tighter (lineH);
+      // past MAX_LINES the last row says how many more there are, so the card grid keeps its room at 375×667
+      let lines = (res.groups || []).map(reasonLine);
+      if (lines.length > MAX_LINES) lines = lines.slice(0, MAX_LINES - 1).concat('…另有 ' + (lines.length - MAX_LINES + 1) + ' 项解锁，见图鉴');
+      return { title: o.title || null, items, lines, fdt: n <= 5 ? 0.45 : Math.max(0.17, 2.4 / n), flyDt: n <= 7 ? 0.07 : 0.035,
         t: 0, flipped: 0, stamped: false, flew: false, done: false, closed: false, flash: 0, shake: 0, doneT: 0 };
     },
     titleY(L) { return (L.safe ? L.safe.top : 0) + Math.max(80, L.H * 0.12); },
     // reason lines: up to 4 at 13 px / 19 px apart; more (a veteran catch-up has 6 groups) are all shown, tighter
     // (acceptance-m5b suggestion 3)
-    lineH(rv) { return rv.lines.length > 4 ? 16 : 19; },
-    lineFont(rv) { return rv.lines.length > 4 ? 12 : 13; },
+    lineH(rv) { return rv.lines.length > 8 ? 14 : rv.lines.length > 4 ? 16 : 19; },
+    lineFont(rv) { return rv.lines.length > 8 ? 11 : rv.lines.length > 4 ? 12 : 13; },
     slots(L, rv) {
       const n = rv.items.length, sb = L.safe ? L.safe.bottom : 0;
       const cols = n <= 3 ? n : n === 4 ? 2 : n <= 6 ? 3 : n <= 12 ? 4 : 5;
@@ -249,7 +255,7 @@
         g.font = G.font(fs, '800');
         let s = ln; while (g.measureText(s).width > L.W - 28 && s.length > 6) s = s.slice(0, -2);
         if (s !== ln) s += '…';
-        UI.text(g, s, L.W / 2, ty + 36 + i * Reveal.lineH(rv), fs, i === 0 ? '#ffe14a' : '#ffd27a', 'center', '800');
+        UI.text(g, s, L.W / 2, ty + 36 + i * Reveal.lineH(rv), fs, i === 0 ? '#ffe14a' : ln.indexOf('…另有') === 0 ? 'rgba(210,200,255,0.85)' : '#ffd27a', 'center', '800');
         g.restore();
       });
       // cards / relics

@@ -800,7 +800,9 @@
         R.powerRect = { x: x0 - 4, y: t.y + hy + 4, w: Math.max(48, px0 - x0 + 8), h: 48 };
       }
       // energy orb (center)
-      const ex = 195, ey = 28, er = 19;
+      // bugsweep-2: orb 2 px higher / 1 px smaller and the 能量 label kept inside the top bar (it reached 2 px past it and the turn banner,
+      // which starts at the queue strip, covered its lower half on screens with no gap under the top bar)
+      const ex = 195, ey = 26, er = 18;
       g.globalCompositeOperation = 'lighter';
       g.globalAlpha = 0.6 + 0.25 * Math.sin(time * 3) + (model.energyPulse || 0);
       g.drawImage(C().glow('#ffd84a'), ex - er * 1.9, ey - er * 1.9, er * 3.8, er * 3.8);
@@ -811,7 +813,7 @@
       g.fillStyle = model.energy > 0 ? '#fff7c8' : '#8a7f50';
       g.fillText(model.energy, ex, ey + 1);
       g.font = G.font(10, '700'); g.fillStyle = 'rgba(255,230,120,0.8)';
-      g.fillText('能量', ex, ey + er + 6);
+      g.fillText('能量', ex, ey + er + 5);
       // right: wave + gold (the corner speaker button sits at the far right, see G.Audio.drawButton)
       const rx = t.w - 60;
       g.textAlign = 'right';

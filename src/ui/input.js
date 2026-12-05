@@ -54,17 +54,13 @@
     e.preventDefault();
     const p = toL(e);
     // tap diagnostics (playtest 12-05 tap offset): 5 quick taps along the top edge toggle an overlay that marks where each
-    // tap is mapped and shows the viewport numbers; harmless otherwise
+    // tap is mapped and shows the viewport numbers; harmless otherwise. Counted on release (diagTap): taps only.
     I.lastTap = { cx: e.clientX, cy: e.clientY, x: p.x, y: p.y };
-    const now = performance.now();
-    I._taps = (I._taps || []).filter((t) => now - t < 2000);
-    if (p.y < G.Canvas.L.H * 0.15) I._taps.push(now); else I._taps = []; // only quick taps along the top edge count
-    if (I._taps.length >= 5) { I._taps = []; I.diag = !I.diag; }
     // pause / settings button sits above every screen (G.Pause; volume, mute, give up)
     if (G.Audio.hitButton && G.Audio.hitButton(p.x, p.y) && !(G.Pause && G.Pause.open)) {
       G.Audio.unlock();
       if (G.Pause) G.Pause.toggle(); else G.Audio.toggleMute();
-      active = { id: e.pointerId, swallow: true, x0: p.x, y0: p.y, x: p.x, y: p.y };
+      active = { id: e.pointerId, swallow: true, x0: p.x, y0: p.y, x: p.x, y: p.y, t0: performance.now() };
       return;
     }
     I.lastInputAt = performance.now();
@@ -86,13 +82,25 @@
     if (!active.moved && Math.hypot(p.x - active.x0, p.y - active.y0) > MOVE_TOL) { active.moved = true; clearTimeout(active.timer); }
     G.Screens.call('onMove', p.x, p.y);
   }
+  // bugsweep-2 (round-1 leftover 4): only real taps count toward the diagnostics toggle: pressed in the top 15%, released
+  // within DIAG_MS and DIAG_TOL of where it went down. A swipe (scrolling the map / codex from the top) or a long press
+  // resets the count instead of adding to it.
+  const DIAG_MS = 350, DIAG_TOL = 10;
+  function diagTap(a, p) {
+    const now = performance.now();
+    const tap = !a.moved && !a.long && now - a.t0 < DIAG_MS && Math.hypot(p.x - a.x0, p.y - a.y0) <= DIAG_TOL;
+    I._taps = (I._taps || []).filter((t) => now - t < 2000);
+    if (tap && a.y0 < G.Canvas.L.H * 0.15) I._taps.push(now); else I._taps = [];
+    if (I._taps.length >= 5) { I._taps = []; I.diag = !I.diag; }
+  }
   function up(e) {
     if (!active || e.pointerId !== active.id) return;
     e.preventDefault();
     const a = active; active = null;
-    if (a.swallow) return;
     clearTimeout(a.timer);
     const p = toL(e);
+    diagTap(a, p);
+    if (a.swallow) return;
     I.lastInputAt = performance.now();
     G.Screens.call('onUp', p.x, p.y);
     if (a.long) return;
@@ -102,7 +110,7 @@
   function cancel(e) {
     if (!active || e.pointerId !== active.id) return;
     const sw = active.swallow;
-    clearTimeout(active.timer); active = null;
+    clearTimeout(active.timer); active = null; I._taps = [];
     if (sw) return;
     G.Screens.call('onUp', -1e4, -1e4);
   }
