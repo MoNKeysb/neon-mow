@@ -15,7 +15,10 @@
 <style>
   html, body { margin: 0; padding: 0; height: 100%; background: #05050f; overflow: hidden; }
   body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-  #game { display: block; width: 100vw; height: 100vh; height: 100dvh; touch-action: none; }
+  /* iOS home-screen app (black-translucent status bar): 100vh/100dvh can come out one status bar SHORTER than the
+     screen, squeezing the game upward and leaving a strip at the bottom. A fixed element pinned to all four edges
+     always fills the real screen. */
+  #game { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; touch-action: none; }
 </style>
 </head>
 <body>
