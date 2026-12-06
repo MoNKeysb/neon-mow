@@ -263,6 +263,20 @@
       newRun: (seed) => Flow.newGame(seed),
       buttons: () => (G.UI ? G.UI.cssButtons() : []),
       fps: 0,
+      // endless-1 e2e: jump the current run to act `act` (default: the last act), standing next to the boss, and enter
+      // the boss fight. Debug only (#debug).
+      toBoss(act) {
+        const r = Flow.run;
+        if (!r || r.over) return false;
+        if (r.pending && r.pending.kind === 'starter') G.Run.chooseStarter(r, r.pending.payload.choices[0]);
+        r.act = act || G.Balance.acts;
+        G.Run.useRng(r, (rng) => { r.map = G.Map.generate(rng, r.act); });
+        const pre = r.map.nodes.find((n) => n.next.indexOf('boss') >= 0);
+        r.nodeId = pre.id; r.visited = [pre.id]; r.floor = pre.row + 1; r.pending = null; r.actFights = 3;
+        G.Save.save(r);
+        Flow.enter('boss');
+        return true;
+      },
       winCombat() {
         const cs = G.Screens.currentName === 'battle' ? G.BattleUI.state.cs : null;
         if (!cs || cs.status !== 'playing') return false;

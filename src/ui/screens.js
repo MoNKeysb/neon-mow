@@ -469,6 +469,8 @@
       UI.neonText(g, text, L.W / 2, y, 26, color || '#44eeff');
       if (sub) UI.text(g, sub, L.W / 2, y + 26, 13, 'rgba(210,220,255,0.75)', 'center', '600');
     },
+    // endless-1: 「无尽 · 第 N 战」 for a run in endless (N = the endless boss fight it is at), '' otherwise
+    endlessLabel(run) { const n = run && run.endless && G.Run.endlessFight ? G.Run.endlessFight(run) : 0; return n ? '无尽 · 第 ' + n + ' 战' : ''; },
     // header for run screens: hp / gold / act-floor / deck button + relic row. Returns the y below it.
     header(g, L, run, o) {
       o = o || {};
@@ -493,7 +495,9 @@
       const gs = gp < 0.35 ? 1 + 0.35 * Math.sin(gp / 0.35 * Math.PI) : 1;
       R.glyph(g, 'gold', hx + 7, gy, 12 * gs, '#ffe14a');
       UI.text(g, String(o.gold != null ? o.gold : run.gold), hx + 18, gy + 0.5, 13 * gs, '#ffe14a', 'left', '900');
-      UI.text(g, '第 ' + run.act + ' 幕 · ' + (run.floor || 0) + '/' + ((G.Balance && G.Balance.map && G.Balance.map.floors) || 12) + ' 层', hx + 70, gy + 0.5, 11, 'rgba(200,210,255,0.75)', 'left', '700');
+      // endless-1: an endless run reads 「无尽 · 第 N 战」 (the boss fight it is at) instead of act / floor
+      const ef = run.endless && G.Run.endlessFight ? G.Run.endlessFight(run) : 0;
+      UI.text(g, ef ? UI.endlessLabel(run) : '第 ' + run.act + ' 幕 · ' + (run.floor || 0) + '/' + ((G.Balance && G.Balance.map && G.Balance.map.floors) || 12) + ' 层', hx + 70, gy + 0.5, 11, ef ? '#ff7ad0' : 'rgba(200,210,255,0.75)', 'left', ef ? '900' : '700');
       // deck button (left of the speaker toggle)
       const dp = UI.pops.deck != null ? UI.t - UI.pops.deck : 9;
       const dk = o.deckCount != null ? o.deckCount : run.deck.length;
@@ -893,6 +897,11 @@
     open: false, t: 0, confirm: false, btns: [],
     toggle() { if (Pause.open) Pause.close(); else { Pause.open = true; Pause.t = 0; Pause.confirm = false; G.Audio.play('select'); } },
     close() { Pause.open = false; Pause.confirm = false; },
+    // the act screen of the last act (final boss beaten, continue/end prompt pending) — a quit there is a victory
+    finalPrompt() {
+      const r = G.Flow && G.Flow.run;
+      return !!(r && !r.over && G.Screens.currentName === 'act' && r.act >= ((G.Balance && G.Balance.acts) || 3));
+    },
     canQuit() { return !!(G.Flow && G.Flow.run && RUN_SCREENS[G.Screens.currentName]); },
     update(dt) { Pause.t += dt || 0; UI.t += dt || 0; },
     draw(g) {
@@ -903,6 +912,8 @@
       g.save();
       g.fillStyle = 'rgba(3,3,12,' + (0.86 * Math.min(1, Pause.t * 6)) + ')'; g.fillRect(0, 0, L.W, L.H);
       const quit = Pause.canQuit();
+      // endless-1: a cleared run (endless) ends as a victory: 「结束本局」 instead of 放弃本局
+      const won = quit && (!!(G.Flow.run && G.Flow.run.cleared && !G.Flow.run.over) || Pause.finalPrompt());
       const pw = L.W - 48, ph = quit ? 408 : 344, px = 24, py = Math.max(st + 64, (L.H - ph) / 2 - 10);
       g.translate(L.W / 2, py + ph / 2); g.scale(0.9 + 0.1 * k, 0.9 + 0.1 * k); g.translate(-L.W / 2, -(py + ph / 2));
       UI.panel(g, px, py, pw, ph, '#44eeff');
@@ -934,7 +945,8 @@
       UI.langPill(g, 'p:lang', px + pw - 16 - lw, y, lw, 48);
       y += 60;
       if (quit) {
-        UI.button(g, 'p:quit', px + 16, y, pw - 32, 48, Pause.confirm ? '再点一次：确认放弃本局' : '放弃本局', { color: '#ff3b5c', size: 15, primary: Pause.confirm });
+        if (won) UI.button(g, 'p:quit', px + 16, y, pw - 32, 48, Pause.confirm ? '再点一次：确认结束本局' : '结束本局（算胜利）', { color: '#ffe14a', size: 15, primary: Pause.confirm });
+        else UI.button(g, 'p:quit', px + 16, y, pw - 32, 48, Pause.confirm ? '再点一次：确认放弃本局' : '放弃本局', { color: '#ff3b5c', size: 15, primary: Pause.confirm });
         y += 56;
       }
       UI.text(g, '若没有声音：关闭手机侧边的静音开关', L.W / 2, py + ph - 14, 11, 'rgba(180,190,230,0.6)', 'center', '600');
@@ -964,6 +976,19 @@
       } else if (b.id === 'p:quit') {
         if (!Pause.confirm) { Pause.confirm = true; A.play('deny'); return; }
         Pause.close();
+        // endless-1: ending a cleared (endless) run is a victory: the end screen settles it (record, unlock reveal)
+        const fr = G.Flow && G.Flow.run;
+        // acceptance-endless-1 S2-1: on the first continue/end prompt (final boss beaten, not yet cleared) 结束本局 is
+        // the prompt's own 「结束」: settle the clear through nextAct, never abandonRun
+        if (fr && !fr.cleared && Pause.finalPrompt()) {
+          const res = G.Run.nextAct(fr);
+          if (res && res.ok && res.victory) { A.play('victory'); G.Flow.route({ result: 'won' }); return; }
+        }
+        if (fr && fr.cleared && !fr.over && G.Run.endRun && G.Run.endRun(fr).ok) {
+          A.play('victory');
+          G.Flow.route({ result: 'won', ended: true });
+          return;
+        }
         // an abandoned run counts as a quit (G.Meta.abandonRun, acceptance-m5a-2 S2-1): st.quits + 1, never st.runs, never
         // a win, no per-run guarantee; only the gravity school accepts it. What it unlocks plays on the menu
         // (G.Meta.pendingReveal)

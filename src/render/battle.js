@@ -1067,6 +1067,23 @@
       g.fillText(gs, rx, 40);
       const gw = g.measureText(gs).width;
       glyph(g, 'gold', rx - 8 - gw, 40, 11, '#ffe14a');
+      // endless-1: 「无尽 · 第 N 战」 on the gold line, between the energy orb and the gold (shorter / left out when the
+      // gold number leaves no room). R.endlessRect: its box in logical units (tests/e2e/endless.e2e.js overlap check)
+      R.endlessRect = null;
+      const fr = G.Flow && G.Flow.run;
+      if (fr && fr.endless && G.UI && G.UI.endlessLabel && G.BattleUI && G.BattleUI.state && G.BattleUI.state.cs && G.BattleUI.state.cs.run === fr) {
+        const right = rx - 8 - gw - 12, left = ex + er + 6;
+        g.font = G.font(10, '900');
+        let s = G.UI.endlessLabel(fr);
+        if (g.measureText(s).width > right - left) s = s.replace(' · ', ' ');
+        if (g.measureText(s).width > right - left) s = s.replace(/^无尽 /, '');
+        const w = g.measureText(s).width;
+        if (w <= right - left) {
+          g.fillStyle = '#ff7ad0'; g.textAlign = 'right';
+          g.fillText(s, right, 40);
+          R.endlessRect = { x: right - w, y: t.y + 40 - 7, w, h: 14 };
+        }
+      }
       g.restore();
     },
     drawQueue(g, L, model, time) {

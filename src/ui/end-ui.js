@@ -9,7 +9,8 @@
   function progress(r) {
     const acts = (G.Balance && G.Balance.acts) || 3;
     const perAct = r && r.map && r.map.nodes && r.map.nodes.length ? Math.max(...r.map.nodes.map(n => n.row)) + 1 : 13;
-    const done = r ? (r.act - 1) * perAct + Math.min(perAct, r.floor || 0) : 0;
+    // endless-1: never past the last act (an endless run stays on it; the bar can't go over 100 %)
+    const done = r ? Math.min(acts * perAct, (Math.min(r.act, acts) - 1) * perAct + Math.min(perAct, r.floor || 0)) : 0;
     return { acts, perAct, done, total: acts * perAct, left: Math.max(0, acts * perAct - done) };
   }
   // polish-2 (playtest-2 minor 12): the defeat line depends on where and how the run ended. The engine has no
@@ -313,14 +314,22 @@
     },
   };
   G.EndReveal = Reveal;
+  G.EndScreen = { progress };  // endless-1 e2e: the defeat bar's numbers
 
   UI.screen('end', {
     run,
     enter(ctx) {
       const r = run();
       S.t = 0; S.confT = 0; S.stamped = false; S.ticks = 0; S.rated = false;
-      S.won = (ctx && ctx.result === 'won') || (r && r.over === 'won');
+      // endless-1: a cleared run is a victory however it ended (dying in endless, 结束, 结束本局)
+      S.won = (ctx && ctx.result === 'won') || (r && r.over === 'won') || !!(r && r.cleared);
       S.words = null;
+      S.endless = null;
+      if (r && r.endless) {
+        const fight = G.Run.endlessFight ? G.Run.endlessFight(r) : 0;
+        S.endless = { fight, beaten: r.endlessDepth || 0, rec: null };
+        if (G.Meta && G.Meta.recordEndless) { try { S.endless.rec = G.Meta.recordEndless(r); } catch (e) { S.endless.rec = null; } }
+      }
       G.Audio.play(S.won ? 'victory' : 'defeat');
       // meta-1: settle the run once (G.Meta dedupes by run.seed) -> the unlock reveal plays after the stats
       S.unlocks = { cards: [], relics: [], groups: [] }; S.nUnlocks = 0; S.complete = false; S.rv = null; S.completeStamped = false; S.goal = null;
@@ -372,7 +381,11 @@
       const sa = Math.min(1, Math.max(0, (S.t - STAMP) / 0.3));
       const pr = progress(r);
       if (!S.won && r && !S.words) { try { S.words = deathText(r, pr); } catch (e) { S.words = ['敌潮淹没了你的防线', '']; } }
-      const words = S.won ? ['霓虹都市被你割得一干二净', ''] : S.words || ['敌潮淹没了你的防线', ''];
+      let words = S.won ? ['霓虹都市被你割得一干二净', ''] : S.words || ['敌潮淹没了你的防线', ''];
+      if (S.endless) {
+        const e = S.endless, rec = e.rec;
+        words = ['胜利 · 无尽第 ' + e.fight + ' 战', (e.beaten ? '击败 ' + e.beaten + ' 个无尽首领' : '倒在第一个无尽首领前') + (rec && rec.newBest ? ' · 新纪录！' : rec && rec.best ? ' · 纪录 ' + rec.best + ' 个' : '')];
+      }
       g.save(); g.globalAlpha = sa;
       UI.text(g, words[0], L.W / 2, ty + 44, 14, S.won ? 'rgba(220,228,255,0.85)' : '#ffd0dc', 'center', S.won ? '600' : '800');
       if (words[1]) { g.globalAlpha = sa * 0.85; UI.text(g, words[1], L.W / 2, ty + 63, 12, 'rgba(200,210,255,0.8)', 'center', '600'); }
@@ -381,7 +394,7 @@
       // stats panel: each number rolls up when its row lands
       const roll = (i, v) => { const k = Math.min(1, Math.max(0, (S.t - ROW0 - i * ROW_DT) / 0.4)); return Math.round(v * (1 - Math.pow(1 - k, 3))); };
       const rows = [
-        ['到达', () => '第 ' + r.act + ' 幕 · 第 ' + (r.floor || 0) + ' 层'],
+        ['到达', () => (S.endless ? '无尽 · 第 ' + S.endless.fight + ' 战' : '第 ' + r.act + ' 幕 · 第 ' + (r.floor || 0) + ' 层')],
         ['击杀', (i) => String(roll(i, st0.kills || 0))],
         ['单回合最多击杀', (i) => String(roll(i, st0.best || 0))],
         ['战斗胜利', (i) => roll(i, st0.fights || 0) + ' 场（精英 ' + (st0.elites || 0) + ' · 首领 ' + (st0.bosses || 0) + '）'],

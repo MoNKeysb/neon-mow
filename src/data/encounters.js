@@ -25,7 +25,8 @@
     if (startRow) w.startRow = startRow;
     return w;
   }
-  function enc(id, name, waves) { return { id, name, waves }; }
+  // opts: extra fields of the encounter, e.g. { endless: false } (a boss kept out of the endless pool, see the end)
+  function enc(id, name, waves, opts) { return Object.assign({ id, name, waves }, opts || {}); }
 
   // ---------------- act 1 (hp x1.0, atk x1.0) ----------------
   // balance-2 (playtest-2 S-N1): fewer enemies, but they start in the lower half of the board (rows 4-5), so the front row
@@ -118,4 +119,12 @@
       ]),
     ],
   };
+
+  // ---------------- 无尽模式 (endless-1) ----------------
+  // The endless boss pool (G.Run.endlessPool): every act's boss encounter above, unless it is marked endless: false
+  // (e.g. a dedicated final boss: enc(id, name, waves, { endless: false })), plus the endless-only boss encounters
+  // listed here (same shape as the act tables; endless: false keeps one out too). New bosses are added in data only:
+  // an endless fight picks one of the pool at random (the run's seeded rng), never the boss fought just before.
+  // Rewards come from the last act's tables; hp / atk come from G.Run.endlessScale(n, id) (G.Balance.endless).
+  G.Data.endlessBosses = [];
 })();

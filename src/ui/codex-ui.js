@@ -228,7 +228,8 @@
         const bg = g.createLinearGradient(bx, 0, bx + bw, 0); bg.addColorStop(0, '#b37bff'); bg.addColorStop(1, '#ff33aa');
         g.fillStyle = bg; g.fill();
       }
-      UI.text(g, '局数 ' + s.runs + '   ·   胜场 ' + s.wins + '   ·   最远 ' + (s.bestAct ? '第 ' + s.bestAct + ' 幕' : '—'), L.W / 2, py + 55, 12, 'rgba(210,218,255,0.85)', 'center', '700');
+      const sep = s.endlessBest ? ' · ' : '   ·   ';  // endless-1: + the endless record
+      UI.text(g, '局数 ' + s.runs + sep + '胜场 ' + s.wins + sep + '最远 ' + (s.bestAct ? '第 ' + s.bestAct + ' 幕' : '—') + (s.endlessBest ? sep + '无尽 ' + s.endlessBest + ' 战' : ''), L.W / 2, py + 55, 12, 'rgba(210,218,255,0.85)', 'center', '700');
       // ---- footer ----
       UI.button(g, 'back', (L.W - 200) / 2, L.H - A.sb - 62, 200, 50, '返回', { color: '#b37bff', size: 17 });
     },

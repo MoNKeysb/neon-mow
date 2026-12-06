@@ -11,7 +11,9 @@
 //          vet:true           (migrated veteran: had played before meta progress existed),
 //          reveal:{key, cards, relics, schools, groups}  (hotfix-m5a: unlocks granted outside the end screen - catch-up on
 //                             load / import, an abandoned run, veteran migration - waiting for the menu reveal),
-//          shown:{key:true}   (reveal keys already played: a union, so a reveal plays once across devices)}
+//          shown:{key:true}   (reveal keys already played: a union, so a reveal plays once across devices),
+//          endlessBest: n     (endless-1: most endless bosses one run beat, 0 = never; bestAct stays capped at the last
+//                             act), endlessBy:{school: n} (the same per school, run.starterSchool)}
 // Local key 'neon-meta-v1' (localStorage when it works, else an in-memory map, like G.Save).
 // Cloud mirror (optional): attachRemote({get, set}). Merging is a UNION, never "newest wins": every id map is a union,
 // counters take the max. Writes go out one at a time (latest value wins) and every write first reads the cloud copy
@@ -102,9 +104,16 @@
 
   const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
   function blank() {
-    return { v: 1, unlocked: {}, relics: {}, seen: {}, viewed: {}, cleared: {}, runs: 0, quits: 0, wins: 0, bestAct: 0, newUnlocks: [], done: [], last: null, vet: false, reveal: null, shown: {} };
+    return { v: 1, unlocked: {}, relics: {}, seen: {}, viewed: {}, cleared: {}, runs: 0, quits: 0, wins: 0, bestAct: 0, newUnlocks: [], done: [], last: null, vet: false, reveal: null, shown: {}, endlessBest: 0, endlessBy: {} };
   }
   function nat(x) { x = Math.floor(Number(x)); return Number.isFinite(x) && x > 0 ? Math.min(x, 1e9) : 0; }
+  // endless-1: {school: endless bosses beaten} for the known schools only
+  function schoolNats(x) {
+    const out = {};
+    if (x && typeof x === 'object' && !Array.isArray(x)) for (const s of SCHOOLS) { const n = nat(x[s]); if (n) out[s] = n; }
+    return out;
+  }
+  function lastAct() { return (G.Balance && G.Balance.acts) || 3; }
   function idSet(x) {
     const out = {};
     if (Array.isArray(x)) { for (const id of x) if (typeof id === 'string' && ID_RE.test(id)) out[id] = true; }
@@ -142,6 +151,7 @@
     d.unlocked = idSet(o.unlocked); d.relics = idSet(o.relics); d.seen = idSet(o.seen); d.viewed = idSet(o.viewed);
     const cl = idSet(o.cleared); for (const s of SCHOOLS) if (cl[s]) d.cleared[s] = true;
     d.runs = nat(o.runs); d.quits = nat(o.quits); d.wins = nat(o.wins); d.bestAct = nat(o.bestAct);
+    d.endlessBest = nat(o.endlessBest); d.endlessBy = schoolNats(o.endlessBy);
     d.newUnlocks = idList(o.newUnlocks).filter((id) => isFreshId(d, id));
     d.done = seedList(o.done);
     d.last = sanitizeLast(o.last);
@@ -161,6 +171,8 @@
     const m = blank();
     for (const k of ['unlocked', 'relics', 'seen', 'viewed', 'cleared']) m[k] = Object.assign({}, a[k], b[k]);
     m.runs = Math.max(a.runs, b.runs); m.quits = Math.max(a.quits, b.quits); m.wins = Math.max(a.wins, b.wins); m.bestAct = Math.max(a.bestAct, b.bestAct);
+    m.endlessBest = Math.max(a.endlessBest, b.endlessBest);
+    for (const s of SCHOOLS) { const n = Math.max(a.endlessBy[s] || 0, b.endlessBy[s] || 0); if (n) m.endlessBy[s] = n; }
     m.newUnlocks = idList(a.newUnlocks.concat(b.newUnlocks)).filter((id) => isFreshId(m, id));
     m.done = seedList(a.done.concat(b.done.filter((s) => a.done.indexOf(s) < 0)));
     m.last = a.last || b.last;
@@ -337,7 +349,7 @@
   function countRun(st, run, won) {
     st.runs += 1;
     if (won) st.wins += 1;
-    st.bestAct = Math.max(st.bestAct, Math.floor(run.act || 1));
+    st.bestAct = Math.max(st.bestAct, Math.min(lastAct(), Math.floor(run.act || 1))); // endless-1: capped at the last act
     if (won) { const s = runSchool(run); if (s) st.cleared[s] = true; }
   }
   function runKey(run) { return run.uid != null ? String(run.uid) : String(run.seed); }
@@ -507,11 +519,27 @@
       const st = S(), key = runKey(run);
       if (st.done.indexOf(key) >= 0) return none;
       st.quits += 1;
-      st.bestAct = Math.max(st.bestAct, Math.floor(run.act || 1));
+      st.bestAct = Math.max(st.bestAct, Math.min(lastAct(), Math.floor(run.act || 1)));
       const out = grantDue(st);
       addReveal(st, out);
       st.done.push(key); if (st.done.length > DONE_CAP) st.done = st.done.slice(-DONE_CAP);
       commit();
+      return out;
+    },
+    // endless-1: the endless record of a run (endless bosses beaten, overall and for its school). Separate from finishRun (which
+    // settles a run once, at 「继续 · 无尽」): a max, so calling it again (the end screen re-entering, a run overwritten
+    // by a new game) changes nothing. A run that beat no endless boss records nothing.
+    // -> {depth, school, best, schoolBest, newBest, newSchoolBest}
+    recordEndless(run) {
+      const st = S();
+      const depth = run && run.endless ? nat(run.endlessDepth) : 0;
+      const school = run ? runSchool(run) : null;
+      const out = { depth, school, best: st.endlessBest, schoolBest: (school && st.endlessBy[school]) || 0, newBest: false, newSchoolBest: false };
+      if (!depth) return out;
+      if (depth > st.endlessBest) { st.endlessBest = depth; out.newBest = true; }
+      if (school && depth > (st.endlessBy[school] || 0)) { st.endlessBy[school] = depth; out.newSchoolBest = true; }
+      out.best = st.endlessBest; out.schoolBest = (school && st.endlessBy[school]) || 0;
+      if (out.newBest || out.newSchoolBest) commit();
       return out;
     },
     // the reveal waiting for the menu (a copy), or null; its key only (cheap, for polling every frame)
@@ -557,7 +585,8 @@
       const st = S(), ids = Object.keys(cards());
       let collected = 0, unlocked = 0;
       for (const id of ids) { if (Meta.isUnlocked(id)) { unlocked++; if (st.seen[id]) collected++; } }
-      return { collected, unlocked, total: ids.length, runs: st.runs, wins: st.wins, bestAct: st.bestAct, cleared: Object.keys(st.cleared) };
+      return { collected, unlocked, total: ids.length, runs: st.runs, wins: st.wins, bestAct: Math.min(st.bestAct, lastAct()), cleared: Object.keys(st.cleared),
+        endlessBest: st.endlessBest, endlessBy: Object.assign({}, st.endlessBy) };
     },
     // remote = { get: async () => raw|null, set: async raw => void }. Merges the cloud copy into the local one
     // (union) and writes the result back. Returns {changed, existed}: the cloud added something locally / a cloud

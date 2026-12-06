@@ -86,12 +86,15 @@
       g.restore();
       UI.text(g, 'LEGEND  OF  GLORY', L.W / 2, ty + 40, 13, Col.rgba('#44eeff', 0.9), 'center', '900');
       UI.text(g, '成群敌人压下来，用范围牌一口气割掉', L.W / 2, ty + 66, 13, 'rgba(210,220,255,0.75)', 'center', '600');
+      // endless-1: the endless record (most endless bosses one run beat)
+      const eb = G.Meta && G.Meta.stats ? G.Meta.stats().endlessBest || 0 : 0;
+      if (eb > 0) UI.text(g, '无尽纪录：击败 ' + eb + ' 个首领', L.W / 2, ty + 88, 12, '#ffe14a', 'center', '800');
       // buttons
       const bw = 250, bx = (L.W - bw) / 2;
       let by = Math.max(ty + 110, L.H - sb - 304);
       const s = M.save;
       if (s) {
-        UI.button(g, 'continue', bx, by, bw, 62, '继续', { primary: true, color: '#44eeff', size: 20, sub: '第 ' + s.act + ' 幕 · 第 ' + (s.floor || 0) + ' 层 · 生命 ' + s.hp + '/' + s.maxHp });
+        UI.button(g, 'continue', bx, by, bw, 62, '继续', { primary: true, color: '#44eeff', size: 20, sub: (s.endless ? UI.endlessLabel(s) : '第 ' + s.act + ' 幕 · 第 ' + (s.floor || 0) + ' 层') + ' · 生命 ' + s.hp + '/' + s.maxHp });
         by += 76;
         UI.button(g, 'new', bx, by, bw, 52, '新游戏', { color: '#ff33aa', size: 17 });
       } else {
@@ -136,11 +139,13 @@
         G.Audio.play('click');
       } else if (id === 'new') {
         if (M.save) {
-          UI.openConfirm({ title: '开始新游戏？', text: '当前进度（第 ' + M.save.act + ' 幕 第 ' + (M.save.floor || 0) + ' 层）会被覆盖。', ok: '开始', okColor: '#ff33aa', color: '#ff33aa',
+          UI.openConfirm({ title: '开始新游戏？', text: '当前进度（' + (M.save.endless ? UI.endlessLabel(M.save) : '第 ' + M.save.act + ' 幕 第 ' + (M.save.floor || 0) + ' 层') + '）会被覆盖。', ok: '开始', okColor: '#ff33aa', color: '#ff33aa',
             onOk() {
               G.Audio.play('pick');
               // hotfix-m5a: the overwritten run counts as abandoned (G.Meta.abandonRun, like 放弃本局)
               try { if (G.Meta && M.save) G.Meta.abandonRun(M.save); } catch (e) { /* never block a new game */ }
+              // endless-1: a cleared run was already settled; its endless record still counts
+              try { if (G.Meta && M.save && M.save.endless) G.Meta.recordEndless(M.save); } catch (e) { /* never block a new game */ }
               G.Flow.newGame();
             } });
         } else { G.Audio.play('pick'); G.Flow.newGame(); }
@@ -425,10 +430,25 @@
   }
 
   // ---------------- act transition (boss beaten, reward handled) ----------------
-  const A = { t: 0, busy: false };
+  // endless-1: after the last act's boss (and after every endless boss) the screen asks 「继续 · 无尽」 (primary: the
+  // game is settled as cleared right then, G.Meta.finishRun, and the next endless boss fight starts) or 「结束」
+  // (再点一次确认: the normal victory). Nothing changes before a choice, so a reload comes back here (G.Flow.route).
+  // Taps in the first GUARD seconds are ignored (a double tap on the reward screen must not carry over).
+  const A = { t: 0, busy: false, confirmEnd: false };
+  const GUARD = 0.6;
+  // the prompt's layout (also read by tests/e2e/endless.e2e.js through G.Screens.get('act').def.layout)
+  function actLayout(L, prompt) {
+    const sb = L.safe ? L.safe.bottom : 0;
+    const cy = L.H * 0.36;
+    if (!prompt) return { cy, next: { x: (L.W - 260) / 2, y: L.H - sb - 96, w: 260, h: 60 } };
+    const end = { x: (L.W - 220) / 2, y: L.H - sb - 84, w: 220, h: 56 };  // 56: still >= 44 CSS px at 320 wide
+    const go = { x: (L.W - 280) / 2, y: end.y - 18 - 64, w: 280, h: 64 };
+    return { cy, go, end };
+  }
   UI.screen('act', {
     run,
-    enter() { A.t = 0; A.busy = false; const L = UI.L(); UI.confetti(L, ['#ffe14a', '#44eeff', '#ff33aa', '#7dff8a'], 4); G.Audio.play('victory'); },
+    layout: actLayout,
+    enter() { A.t = 0; A.busy = false; A.confirmEnd = false; const L = UI.L(); UI.confetti(L, ['#ffe14a', '#44eeff', '#ff33aa', '#7dff8a'], 4); G.Audio.play('victory'); },
     update(dt) { A.t += dt; },
     draw(g, L) {
       const r = run();
@@ -436,25 +456,65 @@
       if (!r) return;
       UI.header(g, L, r);
       const last = r.act >= ((G.Balance && G.Balance.acts) || 3);
-      const cy = L.H * 0.36, k = UI.easeOutBack(Math.min(1, A.t / 0.5));
+      const lay = actLayout(L, last);
+      const cy = lay.cy, k = UI.easeOutBack(Math.min(1, A.t / 0.5));
+      const fight = G.Run.endlessFight ? G.Run.endlessFight(r) : 0;
       g.save(); g.translate(L.W / 2, cy); g.scale(k, k);
-      UI.neonText(g, last ? '最终首领 击破' : '第 ' + r.act + ' 幕 通关', 0, 0, 32, '#ffe14a');
+      UI.neonText(g, fight ? '无尽 · 第 ' + fight + ' 战 击破' : last ? '最终首领 击破' : '第 ' + r.act + ' 幕 通关', 0, 0, fight ? 28 : 32, '#ffe14a');
       g.restore();
       const heal = Math.floor((r.maxHp - r.hp) * ((G.Balance && G.Balance.actHealPct) || 0.5));
-      const lines = last ? ['霓虹都市的最后一道防线已经崩塌。'] : ['前方是更深的霓虹区，敌人更多更强。', heal > 0 ? '进入下一幕前恢复 ' + heal + ' 点生命。' : '你状态完好。'];
-      lines.forEach((ln, i) => UI.text(g, ln, L.W / 2, cy + 46 + i * 22, 14, 'rgba(220,228,255,0.85)', 'center', '600'));
-      const sb = L.safe ? L.safe.bottom : 0;
-      UI.button(g, 'next', (L.W - 260) / 2, L.H - sb - 96, 260, 60, last ? '查看结算' : '进入第 ' + (r.act + 1) + ' 幕', { primary: true, color: '#ffe14a', size: 19, enabled: !A.busy });
+      let lines;
+      if (!last) lines = ['前方是更深的霓虹区，敌人更多更强。', heal > 0 ? '进入下一幕前恢复 ' + heal + ' 点生命。' : '你状态完好。'];
+      else {
+        const best = G.Meta && G.Meta.stats ? G.Meta.stats().endlessBest || 0 : 0;
+        lines = [fight ? '无尽首领一个比一个强。' : '霓虹都市的最后一道防线已经崩塌。',
+          fight ? '已击败 ' + fight + ' 个无尽首领' + (best > fight ? '，纪录 ' + best + ' 个。' : '。') : '本局已记为通关。',
+          '继续：挑战下一个更强的首领' + (heal > 0 ? '，先恢复 ' + heal + ' 点生命' : '') + '。',
+          '随时可在暂停里结束，结果仍算胜利。'];
+      }
+      lines.forEach((ln, i) => UI.text(g, ln, L.W / 2, cy + 46 + i * 22, i >= 2 ? 13 : 14, i >= 2 ? 'rgba(200,210,255,0.75)' : 'rgba(220,228,255,0.85)', 'center', '600'));
+      if (!last) {
+        const b = lay.next;
+        UI.button(g, 'next', b.x, b.y, b.w, b.h, '进入第 ' + (r.act + 1) + ' 幕', { primary: true, color: '#ffe14a', size: 19, enabled: !A.busy });
+        return;
+      }
+      // the two choices fade in over the input guard
+      g.save(); g.globalAlpha = Math.min(1, 0.25 + 0.75 * A.t / GUARD);
+      UI.button(g, 'endless', lay.go.x, lay.go.y, lay.go.w, lay.go.h, '继续 · 无尽', { primary: true, color: '#ff33aa', size: 20, sub: '下一战：无尽 · 第 ' + (fight + 1) + ' 战', enabled: !A.busy });
+      UI.button(g, 'end', lay.end.x, lay.end.y, lay.end.w, lay.end.h, A.confirmEnd ? '再点一次：确认结束' : '结束', { color: A.confirmEnd ? '#ffe14a' : '#9aa3c8', size: A.confirmEnd ? 15 : 17, primary: A.confirmEnd, enabled: !A.busy });
+      g.restore();
     },
+    onTap() { if (A.confirmEnd) A.confirmEnd = false; },
     onButton(id) {
-      if (id !== 'next' || A.busy) return;
+      if (A.busy) return;
       const r = run();
-      const res = G.Run.nextAct(r);
-      if (!res.ok) { G.Flow.route(); return; }
-      A.busy = true;
-      if (res.victory) G.Audio.play('victory');  // the map plays 'wave' itself on actIntro (was played twice)
-      if (res.victory) G.Flow.route({ result: 'won' });
-      else G.Screens.go('map', { actIntro: true });
+      if (id === 'next') {
+        const res = G.Run.nextAct(r);
+        if (!res.ok) { G.Flow.route(); return; }
+        A.busy = true;
+        if (res.victory) G.Audio.play('victory');  // the map plays 'wave' itself on actIntro (was played twice)
+        if (res.victory) G.Flow.route({ result: 'won' });
+        else G.Screens.go('map', { actIntro: true });
+        return;
+      }
+      if (A.t < GUARD) return;  // input guard: a tap carried over from the reward screen
+      if (id === 'end') {
+        if (!A.confirmEnd) { A.confirmEnd = true; G.Audio.play('deny'); return; }
+        const res = G.Run.nextAct(r);
+        if (!res.ok) { G.Flow.route(); return; }
+        A.busy = true;
+        G.Audio.play('victory');
+        G.Flow.route({ result: 'won' });
+      } else if (id === 'endless') {
+        A.confirmEnd = false;
+        // the game counts as cleared now: unlocks / win / first clear are settled once here (the end screen re-shows them)
+        if (G.Meta && !r.cleared) { try { G.Meta.finishRun(r, 'won'); } catch (e) { /* never block the run */ } }
+        const res = G.Run.nextAct(r, { endless: true });
+        if (!res.ok) { G.Flow.route(); return; }
+        A.busy = true;
+        G.Audio.play('pick');
+        G.Flow.route({ endless: res.endless });
+      }
     },
   });
 })();

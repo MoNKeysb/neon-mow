@@ -73,6 +73,8 @@
         const shown = Math.max(0, Math.min(p.gold, p.gold - (r.gold - Math.min(S.gold0, r.gold))));
         UI.text(g, '+' + (taking ? p.gold : shown) + ' 金币', L.W / 2, ly, 16, '#ffe14a', 'center', '900');
         ly += 24;
+        // endless-1: no boss relic left -> gold instead
+        if (p.relicGold) { UI.text(g, '首领遗物已全部拿到，改为 ' + p.relicGold + ' 金币', L.W / 2, ly - 4, 12, 'rgba(255,225,74,0.8)', 'center', '700'); ly += 18; }
       }
       const sb = L.safe ? L.safe.bottom : 0, by = L.H - sb - 74, bw = (L.W - 48) / 2;
       const rc = relicPhase(r, p);

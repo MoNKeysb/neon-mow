@@ -291,11 +291,21 @@
   G.Traits.register('boss', { onDeath(cs) { G.Combat.clearField(cs); } });
 
   // pattern: replaces the attack with the current step of def.pattern, then the pointer advances (loops).
-  // Frozen enemies don't attack, so a frozen boss neither acts nor advances. Values are final (not scaled).
+  // Frozen enemies don't attack, so a frozen boss neither acts nor advances. Values are final (not scaled by the act),
+  // except in an endless fight (endless-1): cs.scale.pattern multiplies the step's attack and shields (G.Run.endlessScale).
   // step = { name, attack?, summon?:[ids], mode?:'queue'|'deploy', rows?, shieldSelf?, shieldAll? }
   function patternStep(e) {
     const p = edef(e).pattern || [];
     return p.length ? { index: (e.patternStep || 0) % p.length, step: p[(e.patternStep || 0) % p.length] } : null;
+  }
+  function patternValue(cs) {
+    const pm = (cs.scale && cs.scale.pattern) || 1;
+    return (v) => (pm === 1 ? v : Math.round(v * pm));
+  }
+  function scaledStep(cs, st) {
+    const pv = patternValue(cs), out = Object.assign({}, st);
+    for (const k of ['attack', 'shieldSelf', 'shieldAll']) if (out[k]) out[k] = pv(out[k]);
+    return out;
   }
   G.Traits.register('pattern', {
     onAttack(cs, e) {
@@ -308,17 +318,19 @@
         const rest = st.mode === 'deploy' ? G.Combat.deploy(cs, list, st.rows || 1) : list;
         cs.queue.unshift(...rest);
       }
-      if (st.shieldSelf) shieldAtLeast(cs, e, st.shieldSelf);
-      if (st.shieldAll) for (const t of G.Combat.enemies(cs)) if (t !== e) shieldAtLeast(cs, t, st.shieldAll);
+      const pv = patternValue(cs);
+      if (st.shieldSelf) shieldAtLeast(cs, e, pv(st.shieldSelf));
+      if (st.shieldAll) for (const t of G.Combat.enemies(cs)) if (t !== e) shieldAtLeast(cs, t, pv(st.shieldAll));
       if (st.attack) {
-        const amount = e.status.weak > 0 ? Math.floor(st.attack * 0.75) : st.attack;
+        const amount = e.status.weak > 0 ? Math.floor(pv(st.attack) * 0.75) : pv(st.attack);
         if (amount > 0) G.Combat.attackPlayer(cs, e, amount);
       }
       return true;
     },
     onPlayerTurnStart(cs, e) {
       const cur = patternStep(e);
-      if (cur) G.Combat.intent(cs, e, cur.index, cur.step, { name: cur.step.name });
+      // the intent shows the values the step will really use (endless: scaled), not the def's
+      if (cur) G.Combat.intent(cs, e, cur.index, scaledStep(cs, cur.step), { name: cur.step.name });
     },
   });
 

@@ -794,7 +794,7 @@
   // ---------- journal: mid-combat reload (playtest-1 S3) ----------
   // Bump RULES_VERSION whenever a change can make the same (run, encounter, log) play out differently (cards, enemies,
   // relics, combat rules): saved journals from other versions are dropped and the fight restarts (acceptance-m4 M1).
-  const RULES_VERSION = 'm5c'; // m5c: harvest stacks, lightning (high_voltage cost, storm_capacitor)
+  const RULES_VERSION = 'end1'; // end1: endless boss chain (G.Run.nextAct endless, endlessScale, random boss from the data pool); m5c: harvest stacks, lightning (high_voltage cost, storm_capacitor)
   // A combat started from the run's own pending combat (G.Combat.start(run, run.pending.payload.encounter)) appends every
   // accepted action to run.pending.payload.log and saves the run right away:
   //   ['p', handIndex] / ['p', handIndex, col, row]   playCard        ['e'] endTurn        ['w'] debugWin

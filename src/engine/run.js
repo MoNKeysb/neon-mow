@@ -60,6 +60,19 @@
     // qa 平衡请求 2: enemies that join mid-combat (wave deploy / queue refill, not the opening board, not trait spawns) get
     // round(maxHp x act share) shield for one round (G.Combat: enemyShield{entry:true}, then {expired:true}). 0 = off.
     entryShield: { act: { 1: 0, 2: 0.5, 3: 0 } },
+    // 无尽模式 v1 (docs/design/endless-1.md, 玩家改动：只有首领战): after the last act's boss the run may go on as a chain of
+    // boss fights (G.Run.nextAct(run, {endless: true})): no map, no other nodes. Endless fight n (1, 2, ...) is a boss of
+    // the data pool (G.Run.endlessPool), drawn at random with the run's rng, never the one fought last, scaled
+    // endlessScale(n) = last act's actScale x hp^(n-1) / atk^(n-1). The run stays on the last act (its reward tables). Before each fight actHealPct of the missing hp
+    // comes back; a boss reward with no boss relic left pays relicGold instead.
+    // Calibrated with node sim/run-sim.js --endless (docs/reviews/endless-1.md): per fight hp x1.15 / atk x1.08 (the boss's
+    // pattern steps grow with atk too); the act-1 / act-2 bosses are lighter by design, so they get a constant on top,
+    // and the act-3 boss's pattern hits a little softer (it was the one boss that ended almost every endless run).
+    endless: {
+      hp: 1.15, atk: 1.08,
+      boss: { a1_boss: { hp: 1.35, atk: 1.45, pattern: 1.9 }, a2_boss: { hp: 1.2, atk: 1.25, pattern: 1.5 }, a3_boss: { pattern: 0.85 } },
+      relicGold: 100,
+    },
     map: {
       floors: 12, minWidth: 2, maxWidth: 4, slots: 7,
       diagonalChance: 0.5,     // staircase edges: chance to advance both sides at once (fewer branches)
@@ -98,6 +111,41 @@
     return true;
   }
   function byAct(table, act) { return table[act] || table[1]; }
+
+  // ---- 无尽模式 (endless-1) ----
+  // enemy hp / atk multipliers of endless fight n (1 = the first): the last act's, then compounding per fight, times
+  // the boss's own constant (G.Balance.endless.boss[id]: the act-1 / act-2 bosses are lighter fights by design).
+  // pattern: a boss's pattern steps (attack / shields, otherwise final values) grow with the atk curve too (hooks.js).
+  // Fresh object.
+  function endlessScale(n, bossId) {
+    const B = G.Balance, E = B.endless || {}, base = Object.assign({ hp: 1, atk: 1 }, (B.actScale || {})[B.acts] || {});
+    const k = Math.max(0, (Math.floor(n) || 1) - 1), own = (E.boss && E.boss[bossId]) || {}, ga = Math.pow(E.atk || 1, k);
+    return { hp: base.hp * Math.pow(E.hp || 1, k) * (own.hp || 1), atk: base.atk * ga * (own.atk || 1), pattern: (E.patternGrowth === false ? 1 : ga) * (own.pattern || 1) };
+  }
+  // the endless boss pool (data-driven, src/data/encounters.js): every act's boss encounter (act order) plus
+  // G.Data.endlessBosses, minus any marked endless: false, first one of an id wins
+  function endlessPool() {
+    const all = [], add = (e) => { if (e && e.id && e.endless !== false && !all.some((x) => x.id === e.id)) all.push(e); };
+    for (let a = 1; a <= (G.Balance.acts || 3); a++) for (const e of ((G.Data.encounters[a] || {}).boss) || []) add(e);
+    for (const e of G.Data.endlessBosses || []) add(e);
+    return all;
+  }
+  // the bosses endless fight n may draw: the pool minus the one fought last (run.lastBoss), never back to back
+  function endlessBosses(run) {
+    const all = endlessPool();
+    const rest = all.filter((e) => e.id !== (run && run.lastBoss));
+    return rest.length ? rest : all;
+  }
+  // Pure but for the rng (exported for the simulator): the encounter of endless fight n.
+  function pickEndlessBoss(run, n, rng) {
+    const pool = endlessBosses(run);
+    if (!pool.length) throw new Error('no boss encounters');
+    const enc = clone(rng.pick(pool));
+    enc.scale = endlessScale(n, enc.id);
+    return enc;
+  }
+  // the endless fight a run is at: the one being fought / lost / ended in, else the last one won (0 = never went on)
+  function endlessFight(run) { return run && run.endless ? Math.max(run.endlessFight || 0, run.endlessDepth || 0) : 0; }
 
   // New run: 5 strike + 4 defend, then run.pending = {kind:'starter', payload:{choices:[3 school starters]}};
   // the UI calls chooseStarter(run, id). enterNode auto-picks one (seeded) if the choice was never made.
@@ -182,6 +230,7 @@
   function pickFight(run, type) {
     const enc = useRng(run, (rng) => pickEncounter(run, type, rng));
     if (type === 'fight') run.actFights = (run.actFights || 0) + 1;
+    if (type === 'boss') run.lastBoss = enc.id; // endless-1: the first endless boss is another one
     return enc;
   }
 
@@ -278,13 +327,17 @@
       if (type === 'boss' && B.bossRelic) {
         const picks = G.Rewards.bossRelics(run, rng, B.bossRelicChoices);
         if (picks.length) out.relicChoices = picks;
+        // endless-1: every boss relic taken (a long endless run): gold instead of an empty choice
+        else if (B.endless && B.endless.relicGold > 0) { out.relicGold = B.endless.relicGold; out.gold += out.relicGold; }
       }
       return out;
     });
     run.gold += res.gold;
     if (type === 'elite') run.firstEliteDone = true;
     if (res.relic) addRelic(run, res.relic);
+    // victory: the last act's boss or an endless boss: the act screen asks 继续 · 无尽 / 结束 (nextAct)
     if (type === 'boss') { res.boss = true; res.victory = run.act >= B.acts; }
+    if (run.pending.payload.endless) { run.endlessDepth = Math.max(run.endlessDepth || 0, run.pending.payload.endless); res.endless = run.endlessDepth; }
     run.pending = { kind: 'reward', payload: res };
     G.Save.save(run);
     return res;
@@ -474,13 +527,36 @@
 
   // After the boss (current node is the boss, its reward taken or skipped): next act (heal part of missing hp, new
   // map), or victory after the last act (save cleared). Otherwise {ok:false}.
-  function nextAct(run) {
+  // endless-1: after the last act's boss (or an endless boss) opts.endless goes on instead: run.cleared = true (the game
+  // counts as cleared from here: the UI settles G.Meta.finishRun at this moment), run.endless = true, part of the missing
+  // hp comes back (actHealPct) and endless fight n = run.endlessDepth + 1 is pending right away (a boss combat with
+  // payload.endless = n; run.endlessFight = n). The run stays on the boss node of the last act, so after the reward the
+  // act screen asks again. Without opts.endless the run ends as a victory (endless or not).
+  // Old saves have none of these fields: endless false, endlessDepth 0, cleared false.
+  function nextAct(run, opts) {
     const B = G.Balance;
     const cur = currentNode(run);
     const pk = pendingKind(run);
     if (run.over || !cur || cur.type !== 'boss' || (pk && pk !== 'reward')) return { ok: false };
+    if (run.act >= B.acts && opts && opts.endless) {
+      run.cleared = true;
+      run.endless = true;
+      run.endlessDepth = run.endlessDepth || 0;
+      const n = run.endlessDepth + 1;
+      run.endlessFight = n;
+      // a save from before endless-1 does not know which boss it just beat: the last act's (when it has only one)
+      const lastT = G.Data.encounters[B.acts];
+      if (!run.lastBoss && lastT && lastT.boss && lastT.boss.length === 1) run.lastBoss = lastT.boss[0].id;
+      run.hp = Math.min(run.maxHp, run.hp + Math.floor((run.maxHp - run.hp) * B.actHealPct));
+      const enc = useRng(run, (rng) => pickEndlessBoss(run, n, rng));
+      run.lastBoss = enc.id;
+      run.pending = { kind: 'combat', payload: { type: 'boss', encounter: enc, endless: n } };
+      G.Save.save(run);
+      return { ok: true, victory: false, endless: n };
+    }
     if (run.act >= B.acts) {
       run.over = 'won';
+      run.cleared = true;
       run.pending = null;
       G.Save.clear();
       return { ok: true, victory: true };
@@ -497,9 +573,19 @@
     return { ok: true, victory: false, act: run.act };
   }
 
+  // endless-1: end a cleared run here (pause 「结束本局」 in endless, mid-fight too): a victory, save cleared.
+  function endRun(run) {
+    if (!run || run.over || !run.cleared) return { ok: false };
+    run.over = 'won';
+    run.pending = null;
+    G.Save.clear();
+    return { ok: true, victory: true };
+  }
+
   G.Run = {
     newRun, chooseStarter, ensureStarter, availableNodes, enterNode, finishCombat, takeCard, takeRelic, leaveNode, rest, resolveEvent, nextAct,
     openChest, addRelic, useRng, currentNode, pickEvent, pickEncounter, eventOps, runOps,
+    endlessScale, endlessPool, endlessBosses, pickEndlessBoss, endlessFight, endRun,
     registerEventOp(op, fn) { eventOps[op] = fn; },
   };
 })();
