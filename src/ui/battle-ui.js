@@ -470,6 +470,20 @@
       const hint = hintRect(G.Canvas.ctx || document.createElement('canvas').getContext('2d'), v);
       return { card: { x: v.x - hw, y: v.y - hh, w: hw * 2, h: hh * 2 }, hint, endBtn: Lr.endBtn, target: v.def.target };
     },
+    // energy pips (energy-pips e2e): reserved strip, every pip box + state, the selected card's cost / shortfall.
+    // live = computed now from the state; drawn = what the last frame drew (null before the first battle frame)
+    energyPips: () => pipModel(L()),
+    energyPipsDrawn: () => S.pipDrawn || null,
+    energyPipRect: () => (L().pips ? Object.assign({}, L().pips) : null),
+    // toast boxes as drawn (energy-pips e2e: toasts stay above the pips)
+    toastRects() {
+      const g = G.Canvas.ctx || document.createElement('canvas').getContext('2d');
+      g.save(); const out = S.toasts.map((ts, i) => toastRect(g, L(), ts, i)); g.restore();
+      return out;
+    },
+    toast: (text, color) => toast(text, color),
+    // what a tap at logical (x, y) would hit first: { endTurn, card uid } (energy-pips e2e, acceptance S3-2)
+    tapTarget(x, y) { const t = tapTarget(x, y); return { endTurn: t.endTurn, uid: t.card ? t.card.uid : null }; },
   };
 
   function L() { return G.Canvas.L; }
@@ -574,15 +588,15 @@
     let txt = '再点一次 / 上滑 打出', hw = g.measureText(txt).width + 18;
     const top = v.y - ch * v.scale / 2;
     let r = { x: Math.max(4, Math.min(Lr.W - hw - 4, v.x - hw / 2)), y: top - 24, w: hw, h: 20, txt, inCard: false };
-    if ([Lr.endBtn, Lr.drawPile, Lr.discardPile].some(b => rectsHit(r, b, 2))) {
+    if ([Lr.endBtn, Lr.drawPile, Lr.discardPile, Lr.pips].some(b => b && rectsHit(r, b, 2))) {
       txt = '再点打出'; hw = g.measureText(txt).width + 18;
       r = { x: v.x - hw / 2, y: top + 41 * (cw / 74) * v.scale - 10, w: hw, h: 20, txt, inCard: true };
     }
     return r;
   }
 
-  // which card is under (x,y)? selected first, then topmost drawn (front row / rightmost)
-  function cardAt(x, y) {
+  // which card is drawn at (x,y), with a margin (mx, my)? selected first, then topmost drawn (front row / rightmost)
+  function cardHit(x, y, mx, my) {
     const Lr = L(), cw = Lr.hand.cardW, ch = Lr.hand.cardH;
     const order = S.hand.map((v, i) => i);
     const selI = S.hand.findIndex(v => v.uid === S.selected);
@@ -592,8 +606,21 @@
       if (v.delay > 0) continue;
       const dx = x - v.x, dy = y - v.y, c = Math.cos(-v.rot), s = Math.sin(-v.rot);
       const lx = (dx * c - dy * s) / v.scale, ly = (dx * s + dy * c) / v.scale;
-      if (Math.abs(lx) <= cw / 2 + 2 && Math.abs(ly) <= ch / 2 + 4) return v;
+      if (Math.abs(lx) <= cw / 2 + mx && Math.abs(ly) <= ch / 2 + my) return v;
     }
+    return null;
+  }
+  // what a tap at (x,y) hits first among the hand and the end-turn button: {card} or {endTurn} (or neither)
+  function tapTarget(x, y) {
+    const drawnCard = cardHit(x, y, 0, 0);
+    if (!drawnCard && G.Layout.inRect(L().endBtn, x, y, 4)) return { endTurn: true, card: null };
+    return { endTurn: false, card: drawnCard || cardAt(x, y) };
+  }
+  // which card is under (x,y)? the card hit with a small margin, else the nearest card inside the hand strip
+  function cardAt(x, y) {
+    const Lr = L(), cw = Lr.hand.cardW, ch = Lr.hand.cardH;
+    const hit = cardHit(x, y, 2, 4);
+    if (hit) return hit;
     // generous fallback inside the hand strip: nearest card (by its visible part)
     if (y > Lr.hand.y - 6 && S.hand.length) {
       let best = null, bd = 1e9;
@@ -821,6 +848,137 @@
     g.strokeStyle = color; g.lineWidth = 2; g.stroke();
     g.font = G.font(14, '900'); g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillStyle = '#ffffff'; g.fillText(S.pendingEnd ? '结束中…' : '结束回合', b.x + b.w / 2, b.y + b.h / 2 + 0.5);
+    g.restore();
+  }
+  // toast box, above the energy pips and the player row (playtest-2 N-e: toasts used to cover the piles / energy /
+  // end-turn button). Sets the toast font on g.
+  function toastRect(g, Lr, ts, i) {
+    g.font = G.font(13, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    const top = Lr.pips ? Math.min(Lr.pips.y, Lr.endBtn.y) : Lr.endBtn.y;
+    const y = top - 16 - i * 22 - ts.t * 8;
+    const w = g.measureText(ts.text).width + 24;
+    return { x: Lr.W / 2 - w / 2, y: y - 11, w, h: 22 };
+  }
+
+  // ---------- energy pips (手牌旁能量格, decisions 12-06) ----------
+  // One pip per point of energy, in the strip canvas.js reserves for them (L.pips: top of the player row, over the
+  // end-turn button, PIP_CLEAR below the board; no other display is drawn there, tests/e2e/energy-pips.e2e.js). The
+  // top-bar orb stays as it is.
+  //   base pips  = G.ENERGY_PER_TURN (energy refills to it each turn; there is no max-energy field)
+  //   lit        = the shown energy (the orb's number, FX model); spent pips stay as dim outlines
+  //   extra      = energy above the per-turn amount (energy cards / relics): additional, brighter pips (warm rim)
+  //   selected / dragged card: the pips it would spend pulse with a white ring; 减少闪光: no pulse, they are dimmed
+  //   instead and keep the white ring (acceptance S3-3: a ring alone looked like an extra pip). A cost above the
+  //   energy shows the missing pips as red outlines. 0-cost cards highlight nothing. (No X-cost cards exist in
+  //   src/data; a non-numeric cost would highlight every lit pip.)
+  // Pips sit on a dark tray hugging them. Many pips shrink, then wrap to more rows - always inside L.pips (everything
+  // is drawn clipped to it). Board layers never draw into the tray (clipOutPips): elite orbiters / ice that hang past
+  // the clearance band go behind it.
+  const PIP_MAX = 12.5, PIP_GAP = 0.35, PIP_ROW_GAP = 1.5, TRAY_PAD = 0.75;
+  function pipGeom(n, r) {
+    let best = { d: 0, rows: 1, per: Math.max(1, n) };
+    for (let rows = 1; rows <= Math.max(1, n); rows++) {
+      const per = Math.ceil(n / rows);
+      const d = Math.min(PIP_MAX, (r.h - PIP_ROW_GAP * (rows - 1)) / rows, r.w / (per * (1 + PIP_GAP) - PIP_GAP));
+      if (d > best.d + 1e-9) best = { d, rows, per };
+    }
+    return best;
+  }
+  function pipModel(Lr) {
+    const r0 = Lr.pips;
+    if (!r0 || !S.cs) return null;
+    const r = { x: r0.x + TRAY_PAD, y: r0.y + TRAY_PAD, w: r0.w - TRAY_PAD * 2, h: r0.h - TRAY_PAD * 2 }; // room for the tray rim
+    const base = Math.max(0, G.ENERGY_PER_TURN | 0);
+    const m = FX().model;
+    const e = Math.max(0, Math.floor(m.energy || 0)); // same number as the top-bar orb
+    const sv = S.selected != null ? viewOf(S.selected) : null;
+    const rawCost = sv ? sv.def.cost : null;
+    const cn = typeof rawCost === 'number' ? rawCost : /^\d+$/.test(String(rawCost)) ? +rawCost : NaN;
+    const xCost = !!sv && rawCost != null && !(cn >= 0);
+    const cost = sv && !xCost ? cn || 0 : 0;
+    const afford = sv ? canAfford(sv) : true;
+    const short = sv && !xCost && cost > e ? cost - e : 0;
+    const spend = xCost ? e : Math.min(cost, e);       // lit pips the card would use
+    const n = Math.max(base, e + short);
+    const geo = pipGeom(n, r);
+    const d = geo.d, gap = d * PIP_GAP;
+    const rowH = geo.rows * d + (geo.rows - 1) * PIP_ROW_GAP;
+    const y0 = r.y + (r.h - rowH) / 2;
+    const b = Lr.endBtn, pref = b.x + b.w / 2; // centred over the end-turn button when they fit, else spread left
+    const pips = [];
+    let tx0 = Infinity, tx1 = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const row = Math.floor(i / geo.per), k = i - row * geo.per;
+      const inRow = Math.min(geo.per, n - row * geo.per);
+      const rw = inRow * d + (inRow - 1) * gap;
+      const x0 = Math.max(r.x, Math.min(r.x + r.w - rw, pref - rw / 2));
+      const state = i < e ? (i >= base ? 'extra' : 'lit') : i < e + short ? 'short' : 'spent';
+      const px = x0 + k * (d + gap);
+      tx0 = Math.min(tx0, px); tx1 = Math.max(tx1, px + d);
+      pips.push({ x: px, y: y0 + row * (d + PIP_ROW_GAP), w: d, h: d, state, blink: spend > 0 && i < e && i >= e - spend });
+    }
+    // the tray: the pips plus a rim, inside the strip
+    const tray = n ? { x: Math.max(r0.x, tx0 - TRAY_PAD - 1.5), y: r0.y, w: 0, h: r0.h } : null;
+    if (tray) tray.w = Math.min(r0.x + r0.w, tx1 + TRAY_PAD + 1.5) - tray.x;
+    return { rect: { x: r0.x, y: r0.y, w: r0.w, h: r0.h }, tray, base, energy: e, cost: sv ? (xCost ? 'X' : cost) : null, afford, short, spend,
+      steady: !!(G.FX && G.FX.reduceFlash), size: d, rows: geo.rows, pips };
+  }
+  // board / world layers are drawn with the pip tray cut out of the clip (in screen-fixed logical units, so camera
+  // shake / zoom never moves the hole): nothing of the board can cover a pip
+  function clipOutPips(g, base, pm) {
+    if (!pm || !pm.tray) return;
+    const t = pm.tray, cur = g.getTransform();
+    g.setTransform(base);
+    g.beginPath(); g.rect(-1e4, -1e4, 2e4, 2e4); g.rect(t.x, t.y, t.w, t.h); g.clip('evenodd');
+    g.setTransform(cur);
+  }
+  function drawPips(g, Lr, t, pm) {
+    if (!pm || !pm.pips.length) return;
+    const hi = !!(G.Gfx && G.Gfx.high), steady = pm.steady;
+    const pulse = steady ? 1 : 0.5 + 0.5 * Math.sin(t * 9);
+    const r = pm.rect, tr = pm.tray;
+    g.save();
+    g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip(); // never leaves the reserved strip (glows included)
+    // tray
+    g.fillStyle = 'rgba(6,6,20,0.78)'; g.strokeStyle = 'rgba(255,225,74,0.2)'; g.lineWidth = 1;
+    g.beginPath(); g.roundRect ? g.roundRect(tr.x + 0.5, tr.y + 0.5, tr.w - 1, tr.h - 1, (tr.h - 1) / 2) : g.rect(tr.x + 0.5, tr.y + 0.5, tr.w - 1, tr.h - 1);
+    g.fill(); g.stroke();
+    for (const p of pm.pips) {
+      const cx = p.x + p.w / 2, cy = p.y + p.h / 2, rad = p.w / 2;
+      const lit = p.state === 'lit' || p.state === 'extra', ex = p.state === 'extra';
+      if (lit) {
+        // spend pips: pulse; 减少闪光: steadily dimmed
+        const a = p.blink ? (steady ? 0.4 : 0.45 + 0.55 * pulse) : 1;
+        if (hi) { // 高: a soft halo and a lit-from-above gem
+          g.globalCompositeOperation = 'lighter'; g.globalAlpha = a * (ex ? 0.75 : 0.45);
+          const gs = p.w * 1.9;
+          g.drawImage(G.Canvas.glow(ex ? '#fff0a0' : '#ffd84a'), cx - gs / 2, cy - gs / 2, gs, gs);
+          g.globalCompositeOperation = 'source-over';
+          const gr = g.createRadialGradient(cx - rad * 0.3, cy - rad * 0.35, 0, cx, cy, rad);
+          if (ex) { gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.55, '#fff3b0'); gr.addColorStop(1, '#ffd84a'); }
+          else { gr.addColorStop(0, '#fff7c8'); gr.addColorStop(0.5, '#ffe14a'); gr.addColorStop(1, '#c99a12'); }
+          g.fillStyle = gr;
+        } else g.fillStyle = ex ? '#fff3b0' : '#ffe14a';
+        g.globalAlpha = a;
+        g.beginPath(); g.arc(cx, cy, rad, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = ex ? '#ffe9a0' : '#fff3a0'; g.lineWidth = ex ? 1.4 : 0.8; g.stroke();
+        g.globalAlpha = 1;
+      } else if (p.state === 'short') {
+        g.globalAlpha = steady ? 1 : 0.55 + 0.45 * pulse;
+        g.fillStyle = 'rgba(255,59,92,0.22)'; g.strokeStyle = '#ff3b5c'; g.lineWidth = 1.4;
+        g.beginPath(); g.arc(cx, cy, rad - 0.7, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.globalAlpha = 1;
+      } else { // spent: dark with a dim outline
+        g.fillStyle = 'rgba(26,20,5,0.9)'; g.strokeStyle = 'rgba(255,225,74,0.34)'; g.lineWidth = 1;
+        g.beginPath(); g.arc(cx, cy, rad - 0.5, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+      if (p.blink) { // the pips this card would spend: pure white ring (pulsing, or steady with 减少闪光)
+        g.globalAlpha = steady ? 1 : 0.35 + 0.65 * pulse;
+        g.strokeStyle = '#ffffff'; g.lineWidth = 1.5;
+        g.beginPath(); g.arc(cx, cy, Math.max(1, rad - 0.75), 0, Math.PI * 2); g.stroke();
+        g.globalAlpha = 1;
+      }
+    }
     g.restore();
   }
   const KEYWORDS = [
@@ -1141,7 +1299,11 @@
       const Lr = L(), m = FX().model, t = FX().time;
       if (G.UI) { G.UI.btns.length = 0; G.UI.layer = 0; }
       const sh = FX().shakeOffset();
+      // energy pips of this frame: their tray is cut out of every board / world layer below
+      const pm = pipModel(Lr);
+      S.pipDrawn = pm;
       g.save();
+      clipOutPips(g, g.getTransform(), pm);
       g.translate(sh.x, sh.y);
       const z = FX().zoom;
       if (z !== 1) { const cx = Lr.board.x + Lr.board.w / 2, cy = Lr.board.y + Lr.board.h / 2; g.translate(cx, cy); g.scale(z, z); g.translate(-cx, -cy); }
@@ -1179,6 +1341,7 @@
       }
       drawPiles(g, Lr);
       drawEndBtn(g, Lr, t);
+      drawPips(g, Lr, S.time, pm);
       FX().drawOverlay(g);
       // hand: non-selected first, selected/dragged last
       const cw = Lr.hand.cardW, ch = Lr.hand.cardH;
@@ -1219,12 +1382,9 @@
       S.toasts.forEach((ts, i) => {
         const a = ts.t < 0.15 ? ts.t / 0.15 : ts.t > ts.life - 0.3 ? (ts.life - ts.t) / 0.3 : 1;
         g.globalAlpha = Math.max(0, a);
-        g.font = G.font(13, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
-        // above the player row (playtest-2 N-e: they used to cover the piles / energy / end-turn button)
-        const y = Lr.endBtn.y - 16 - i * 22 - ts.t * 8;
-        const w = g.measureText(ts.text).width + 24;
-        g.fillStyle = 'rgba(8,8,24,0.85)'; g.fillRect(Lr.W / 2 - w / 2, y - 11, w, 22);
-        g.fillStyle = ts.color; g.fillText(ts.text, Lr.W / 2, y);
+        const r = toastRect(g, Lr, ts, i);
+        g.fillStyle = 'rgba(8,8,24,0.85)'; g.fillRect(r.x, r.y, r.w, r.h);
+        g.fillStyle = ts.color; g.fillText(ts.text, Lr.W / 2, r.y + 11);
         g.globalAlpha = 1;
       });
       if (S.endReady && !S.overlay) {
@@ -1247,9 +1407,11 @@
     onDown(x, y) {
       if (G.UI && G.UI.overlay) return G.UI.overlayDown(x, y);
       if (S.overlay) return;
-      const v = cardAt(x, y);
+      // same order as onTap: a drawn card, the end-turn button (with its margin), the hand strip fallback
+      const td = tapTarget(x, y);
+      if (td.endTurn) { S.pressBtn = true; return; }
+      const v = td.card;
       if (v) { S.drag = { uid: v.uid, x0: x, y0: y, x, y, active: false }; return; }
-      if (G.Layout.inRect(L().endBtn, x, y, 4)) { S.pressBtn = true; return; }
       // aiming: with a card selected, pressing on the board previews the area; release plays, sliding off cancels
       const cell = G.Layout.cellAt(L(), x, y);
       if (S.selected != null && cell) { S.aim = { uid: S.selected }; S.hover = cell; }
@@ -1330,9 +1492,13 @@
         return;
       }
       if (S.cs.status !== 'playing') return;
-      if (G.Layout.inRect(Lr.endBtn, x, y, 4)) { endTurn(); return; }
-      // a card under the finger always wins over the piles (a raised card can overlap the pile row)
-      const v = cardAt(x, y);
+      // a card drawn under the finger wins over the end-turn button's 4 px tap margin (energy-pip acceptance S3-2: the
+      // margin reached the top of a two-row hand's back row - ending the turn can't be undone); then the button; then
+      // the hand strip's nearest-card fallback. A card under the finger always wins over the piles (a raised card can
+      // overlap the pile row).
+      const td = tapTarget(x, y);
+      if (td.endTurn) { endTurn(); return; }
+      const v = td.card;
       if (v) {
         if (handIndex(v.uid) < 0) { reject(v, '这张牌已不在手中'); S.dirty = true; if (S.selected === v.uid) select(null); return; }
         if (S.selected === v.uid) {

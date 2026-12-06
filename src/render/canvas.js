@@ -25,7 +25,11 @@
       const Hc = H - st - sb;
 
       const topBar = { x: 0, y: st, w: W, h: 56 };
-      const queueH = 22, playerH = 66;
+      // player row: PIP_CLEAR (energy-pip acceptance S1-1: big bottom-row enemies - juggernaut - hang ~13-17 below the
+      // board, so the pip strip starts that far down) + the pip strip + the 66 px row of piles / base / units / button
+      const PIP_CLEAR = 14, PIP_H = 14;
+      // = clearance, strip, 3 gap, 48 button, 3 above the hand; piles / base / units fill pcy +- 33 = its lower 66 px
+      const queueH = 22, playerH = PIP_CLEAR + PIP_H + 54;
       const cardW = Hc < 760 ? 64 : 74, cardH = Math.round(cardW * 1.4);
       const handH = cardH + 46;
       const avail = Hc - topBar.h - queueH - playerH - handH;
@@ -35,13 +39,22 @@
       const bw = cell * COLS, bh = cell * ROWS;
       const queue = { x: Math.round((W - bw) / 2), y: st + topBar.h + gap1, w: bw, h: queueH };
       const board = { x: Math.round((W - bw) / 2), y: queue.y + queueH, cell, w: bw, h: bh, cols: COLS, rows: ROWS };
-      const pcy = board.y + bh + gap2 + playerH / 2;
+      const pcy = board.y + bh + gap2 + playerH - 33;
       const player = { x: W / 2, y: pcy, r: 22 };
-      const endBtn = { x: W - 12 - 100, y: Math.round(pcy - 24), w: 100, h: 48 };
+      // 手牌旁能量格 (decisions 12-06): the end-turn button sits 6 px lower than the piles (its bottom stays 3 px above
+      // the hand strip, clear of a two-row hand's back row) and the strip above it, from right of the base's unit slots
+      // to the button's right edge, is reserved for the energy pips (battle-ui.js drawPips). Nothing else is drawn
+      // there: the upper unit slots end at x ~259 (slot 0 at 237 +- 15, plus spawn overshoot / pop), the unit slot beside
+      // the button (261 +- 15) stays below pcy - 20, the base's shield bubble ends at ~245, toasts sit above the strip,
+      // a raised card's top stays below the button's top; the strip starts PIP_CLEAR below the board, and the board
+      // layers (enemy art that hangs further: elite orbiters / ice) are clipped out of the pip tray
+      // (battle-ui.js clipOutPips; tests/e2e/energy-pips.e2e.js).
+      const endBtn = { x: W - 12 - 100, y: Math.round(pcy - 18), w: 100, h: 48 };
+      const pips = { x: 262, y: Math.round(pcy - 21 - PIP_H), w: endBtn.x + endBtn.w - 262, h: PIP_H };
       const drawPile = { x: 8, y: Math.round(pcy - 24), w: 48, h: 48 };
       const discardPile = { x: 60, y: Math.round(pcy - 24), w: 48, h: 48 };
       const hand = { x: 0, y: H - sb - handH, w: W, h: handH, cardW, cardH };
-      return { W, H, scale, frame, safe: { top: st, bottom: sb }, topBar, queue, board, player, endBtn, drawPile, discardPile, hand };
+      return { W, H, scale, frame, safe: { top: st, bottom: sb }, topBar, queue, board, player, endBtn, pips, drawPile, discardPile, hand };
     },
     toLogical(L, sx, sy) { return { x: (sx - L.frame.x) / L.scale, y: (sy - L.frame.y) / L.scale }; },
     cellCenter(L, col, row) {
