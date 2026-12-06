@@ -890,11 +890,18 @@
 
   // ---------- pause / settings panel (polish-1) ----------
   // Opened by the top-right button (G.Audio.drawButton / input.js) or Escape. Continue / sound on-off / volume /
-  // reduce flash / give up the run (two-step confirm; clears the save and returns to the menu).
+  // reduce flash / 与其他音乐同时播放 (G.Audio.setMix, audio-mix) / give up the run (two-step confirm; clears the save
+  // and returns to the menu).
   const RUN_SCREENS = { battle: 1, map: 1, reward: 1, shop: 1, rest: 1, event: 1, chest: 1, act: 1, starter: 1 };
   const SETTINGS_KEY = 'neon-settings-v1';
+  // logical rect of a centered, middle-baseline line drawn by UI.text (the panel is drawn unscaled once open)
+  function textRect(g, s, cx, cy, size) {
+    let w = s.length * size;
+    try { g.save(); g.font = G.font(size, '600'); w = g.measureText(s).width; g.restore(); } catch (e) { /* estimate */ }
+    return { x: cx - w / 2, y: cy - size * 0.7, w, h: size * 1.4 };
+  }
   const Pause = G.Pause = {
-    open: false, t: 0, confirm: false, btns: [],
+    open: false, t: 0, confirm: false, btns: [], hint: null, foot: null,
     toggle() { if (Pause.open) Pause.close(); else { Pause.open = true; Pause.t = 0; Pause.confirm = false; G.Audio.play('select'); } },
     close() { Pause.open = false; Pause.confirm = false; },
     // the act screen of the last act (final boss beaten, continue/end prompt pending) — a quit there is a victory
@@ -914,7 +921,7 @@
       const quit = Pause.canQuit();
       // endless-1: a cleared run (endless) ends as a victory: 「结束本局」 instead of 放弃本局
       const won = quit && (!!(G.Flow.run && G.Flow.run.cleared && !G.Flow.run.over) || Pause.finalPrompt());
-      const pw = L.W - 48, ph = quit ? 408 : 344, px = 24, py = Math.max(st + 64, (L.H - ph) / 2 - 10);
+      const pw = L.W - 48, ph = quit ? 482 : 418, px = 24, py = Math.max(st + 64, (L.H - ph) / 2 - 10);
       g.translate(L.W / 2, py + ph / 2); g.scale(0.9 + 0.1 * k, 0.9 + 0.1 * k); g.translate(-L.W / 2, -(py + ph / 2));
       UI.panel(g, px, py, pw, ph, '#44eeff');
       UI.neonText(g, quit ? '暂 停' : '设 置', L.W / 2, py + 32, 24, '#44eeff');
@@ -944,12 +951,21 @@
       UI.button(g, 'p:flash', px + 16, y, pw - 32 - lw - 8, 48, '减少闪光：' + (G.FX && G.FX.reduceFlash ? '开' : '关'), { color: '#9aa3c8', size: 13 });
       UI.langPill(g, 'p:lang', px + pw - 16 - lw, y, lw, 48);
       y += 60;
+      // audio-mix: let Spotify / Apple Music keep playing (iOS 'ambient' session); the hint line below says the catch
+      UI.button(g, 'p:mix', px + 16, y, pw - 32, 48, '与其他音乐同时播放：' + (A.mix ? '开' : '关'), { color: A.mix ? '#6dff9a' : '#9aa3c8', size: 14, data: { mix: !!A.mix } });
+      const hintY = y + 60, hintS = '开启后，静音键会让游戏音效静音';
+      UI.text(g, hintS, L.W / 2, hintY, 11, A.mix ? 'rgba(255,225,120,0.85)' : 'rgba(180,190,230,0.55)', 'center', '600');
+      Pause.hint = textRect(g, hintS, L.W / 2, hintY, 11);
+      y += 74;
       if (quit) {
         if (won) UI.button(g, 'p:quit', px + 16, y, pw - 32, 48, Pause.confirm ? '再点一次：确认结束本局' : '结束本局（算胜利）', { color: '#ffe14a', size: 15, primary: Pause.confirm });
         else UI.button(g, 'p:quit', px + 16, y, pw - 32, 48, Pause.confirm ? '再点一次：确认放弃本局' : '放弃本局', { color: '#ff3b5c', size: 15, primary: Pause.confirm });
         y += 56;
       }
-      UI.text(g, '若没有声音：关闭手机侧边的静音开关', L.W / 2, py + ph - 14, 11, 'rgba(180,190,230,0.6)', 'center', '600');
+      const footS = '若没有声音：关闭手机侧边的静音开关';
+      UI.text(g, footS, L.W / 2, py + ph - 14, 11, 'rgba(180,190,230,0.6)', 'center', '600');
+      Pause.foot = textRect(g, footS, L.W / 2, py + ph - 14, 11);
+      Pause.rect = { x: px, y: py, w: pw, h: ph };
       g.restore();
       UI.btns = saveBtns; UI.layer = saveLayer;
     },
@@ -966,6 +982,7 @@
       else if (b.id === 'p:mute') { A.toggleMute(); }
       else if (b.id === 'p:lang') { if (G.I18n) G.I18n.toggle(); A.play('click'); }
       else if (b.id === 'p:gfx') { if (G.Gfx) G.Gfx.toggle(); A.play('click'); }
+      else if (b.id === 'p:mix') { if (A.setMix) A.setMix(!A.mix); A.play('click'); }
       else if (b.id === 'p:vol-' || b.id === 'p:vol+') { A.setVolume((A.muted ? 0 : A.volume) + (b.id === 'p:vol+' ? 0.1 : -0.1)); if (A.volume <= 0) A.setMuted(true); A.play('click'); }
       else if (b.id === 'p:flash') {
         let st = {}; try { st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
@@ -1003,6 +1020,11 @@
     cssButtons() {
       const L = UI.L();
       return Pause.btns.map(b => ({ id: b.id, label: b.label, x: L.frame.x + b.x * L.scale, y: L.frame.y + b.y * L.scale, w: b.w * L.scale, h: b.h * L.scale, cx: L.frame.x + (b.x + b.w / 2) * L.scale, cy: L.frame.y + (b.y + b.h / 2) * L.scale }));
+    },
+    // e2e: CSS rects of the panel itself and its two text lines (the audio-mix hint, the silent-switch footer)
+    cssRects() {
+      const L = UI.L(), c = (r) => r && { x: L.frame.x + r.x * L.scale, y: L.frame.y + r.y * L.scale, w: r.w * L.scale, h: r.h * L.scale };
+      return { panel: c(Pause.rect), hint: c(Pause.hint), foot: c(Pause.foot) };
     },
   };
 })();

@@ -323,6 +323,8 @@
             if (st && (st.lang === 'hant' || st.lang === 'hans')) { G.I18n.set(st.lang, { noSave: true }); G.I18n.source = 'saved'; }
             else if (G.I18n.source === 'user' || G.I18n.source === 'saved') G.I18n.set(G.I18n.lang);
           }
+          // 与其他音乐同时播放 likewise (src/render/audio.js; missing = off)
+          if (G.Audio && G.Audio.setMix) G.Audio.setMix(!!(st && st.mixAudio === true), { noSave: true });
           // 画质 likewise (src/render/gfx.js)
           if (G.Gfx) {
             if (st && (st.gfx === 'high' || st.gfx === 'low')) { G.Gfx.set(st.gfx, { noSave: true }); G.Gfx.source = 'saved'; }

@@ -6,13 +6,31 @@
 //   - all promise rejections are caught (sandboxed iframes, autoplay policies).
 // Sounds requested during the unlocking gesture are still scheduled (the context clock starts once resumed).
 // Mute: G.Audio.toggleMute(); persisted in localStorage ('neon-muted'), guarded by try/catch.
+// Mix with other apps' audio (settings 「与其他音乐同时播放」): G.Audio.setMix(bool) / G.Audio.mix, saved as
+// localStorage 'neon-settings-v1'.mixAudio (missing = false). Off (default): the 'playback' session above, so game
+// sound plays with the ringer switch on silent, but iOS pauses the player's music. On: navigator.audioSession.type =
+// 'ambient' (mixes with Spotify / Apple Music, follows the silent switch) and the silent <audio> unlock element is never
+// played (an <audio> element would take a non-mixable session). No path (gesture unlock, visibility resume, stale
+// rebuild) sets 'playback' or plays that element while mix is on. Browsers without navigator.audioSession: no-op.
 (function () {
-  let ac = null, master = null, noiseBuf = null, htmlUnlocked = false, gestureAt = -1e9, stale = false;
+  let ac = null, master = null, noiseBuf = null, htmlUnlocked = false, gestureAt = -1e9, stale = false, silentEl = null;
   const last = {};               // per-sound throttle timestamps
   const MIN_GAP = { tier: 0.15, clear: 0.5, hit: 0.03, crit: 0.05, kill: 0.035, explode: 0.06, zap: 0.06, burn: 0.08, freeze: 0.1, shatter: 0.06, iceBurst: 0.25, flame: 0.1, thaw: 0.2, click: 0.03, enemyAtk: 0.06, playerHit: 0.08 };
   const KEY = 'neon-muted', VKEY = 'neon-volume';
   function loadVolume() { try { const v = parseFloat(localStorage.getItem(VKEY)); return v >= 0 && v <= 1 ? v : 0.9; } catch (e) { return 0.9; } }
   function loadMuted() { try { return typeof localStorage !== 'undefined' && localStorage.getItem(KEY) === '1'; } catch (e) { return false; } }
+  const SETTINGS_KEY = 'neon-settings-v1';
+  function loadMix() { try { const st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); return !!(st && st.mixAudio === true); } catch (e) { return false; } }
+  function saveMix(v) {
+    try {
+      let st = {}; try { st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
+      st.mixAudio = !!v; localStorage.setItem(SETTINGS_KEY, JSON.stringify(st));
+    } catch (e) { /* storage blocked: the switch still holds for this session */ }
+  }
+  // navigator.audioSession (Safari 17+); every access guarded: absent / throwing -> nothing happens
+  function setSession(type) {
+    try { const s = typeof navigator !== 'undefined' ? navigator.audioSession : null; if (s && s.type !== type) s.type = type; } catch (e) { /* ignore */ }
+  }
   function saveMuted(v) { try { if (typeof localStorage !== 'undefined') localStorage.setItem(KEY, v ? '1' : '0'); } catch (e) { /* storage blocked */ } }
   function silentWav() {
     // 0.05s of 8-bit mono silence as a data: URI (no network, no blob: needed)
@@ -25,7 +43,8 @@
     return 'data:audio/wav;base64,' + btoa(s);
   }
   const A = {
-    enabled: true, unlocked: false, volume: loadVolume(), muted: loadMuted(),
+    enabled: true, unlocked: false, volume: loadVolume(), muted: loadMuted(), mix: loadMix(),
+    get mixSupported() { try { return typeof navigator !== 'undefined' && !!navigator.audioSession; } catch (e) { return false; } },
     get state() { return ac ? ac.state : 'none'; },
     unlock() {
       gestureAt = performance.now();
@@ -36,15 +55,16 @@
         try { if (ac.close) ac.close(); } catch (e) { /* ignore */ }
         ac = null; master = null; htmlUnlocked = false;
       }
-      if (ac && ac.state === 'running' && htmlUnlocked) { A.unlocked = true; return; }
+      // mix on: the silent element is never played, so a running context is all there is to unlock
+      if (ac && ac.state === 'running' && (htmlUnlocked || A.mix)) { A.unlocked = true; return; }
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
-        try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch (e) { /* ignore */ }
-        if (!htmlUnlocked) {
+        setSession(A.mix ? 'ambient' : 'playback');
+        if (!htmlUnlocked && !A.mix) {
           htmlUnlocked = true;
           try {
-            const el = new Audio(); el.src = silentWav(); el.setAttribute('playsinline', ''); el.volume = 0.01;
+            const el = silentEl = new Audio(); el.src = silentWav(); el.setAttribute('playsinline', ''); el.volume = 0.01;
             const pr = el.play(); if (pr && pr.catch) pr.catch(() => { htmlUnlocked = false; });
           } catch (e) { htmlUnlocked = false; }
         }
@@ -68,6 +88,23 @@
         A.unlocked = ac.state === 'running';
       } catch (e) { /* audio is optional */ }
     },
+    // 与其他音乐同时播放. Takes effect at once: the session type changes now, and an existing context is rebuilt and
+    // resumed (inside the gesture when called from a tap; otherwise on the next one) so iOS picks up the new category.
+    // opts.noSave: do not write the setting (save import / boot).
+    setMix(v, opts) {
+      v = !!v;
+      const was = A.mix;
+      A.mix = v;
+      if (!(opts && opts.noSave)) saveMix(v);
+      setSession(v ? 'ambient' : 'playback');
+      if (v && silentEl) { try { silentEl.pause(); } catch (e) { /* ignore */ } }
+      if (v) silentEl = null;
+      // off again: the next unlock plays the silent element once more
+      htmlUnlocked = false;
+      if (was !== v && ac) { stale = true; if (!(opts && opts.noUnlock)) A.unlock(); }
+      return A.mix;
+    },
+    toggleMix() { return A.setMix(!A.mix); },
     setMuted(v) {
       A.muted = !!v; saveMuted(A.muted);
       if (master && ac) { try { master.gain.setTargetAtTime(A.muted ? 0 : A.volume, ac.currentTime, 0.02); } catch (e) { master.gain.value = A.muted ? 0 : A.volume; } }
@@ -207,12 +244,17 @@
     document.addEventListener('visibilitychange', () => {
       try {
         if (!ac) return;
-        if (document.hidden) { stale = true; htmlUnlocked = false; ac.suspend(); } else if (ac.state !== 'running') ac.resume().catch(() => { });
+        if (document.hidden) { stale = true; htmlUnlocked = false; ac.suspend(); } else {
+          if (A.mix) setSession('ambient');
+          if (ac.state !== 'running') ac.resume().catch(() => { });
+        }
       } catch (e) { /* ignore */ }
     });
     // iOS app switch / bfcache can skip visibilitychange: treat these as "came back" too
     window.addEventListener('pagehide', () => { stale = true; htmlUnlocked = false; });
     window.addEventListener('blur', () => { if (ac) stale = true; });
   }
+  // mix saved on: ask for the mixable session from the start (no gesture needed to set the type)
+  if (A.mix) setSession('ambient');
   G.Audio = A;
 })();
