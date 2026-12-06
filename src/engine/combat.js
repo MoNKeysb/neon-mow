@@ -359,21 +359,42 @@
   }
 
   // ---------- player ----------
-  function damagePlayer(cs, amount, src) {
+  // how (runlog, optional): what the hit was, for the death record: {kind:'attack'|'pattern'|'selfDestruct', step?, name?}
+  function damagePlayer(cs, amount, src, how) {
+    const hp0 = cs.hp, block0 = cs.block;
     const blocked = Math.min(cs.block, amount);
     cs.block -= blocked;
     const dmg = amount - blocked;
     cs.hp -= dmg;
     emit(cs, 'playerHit', { amount: dmg, blocked, hpAfter: Math.max(0, cs.hp), uid: src ? src.uid : null });
+    if (cs.hp <= 0) noteDeath(cs, Object.assign({ source: src ? ((how && how.kind) || 'attack') : 'unknown', amount, dmg, hp: hp0, block: block0 }, src ? { enemy: src } : null, how && how.step != null ? { step: how.step } : null, how && how.name ? { move: how.name } : null));
     checkLost(cs);
   }
 
+  // runlog: the hit that took the player to 0 hp, kept on cs.death (a plain record for the run's battle report; never
+  // read by the rules). Only the first lethal hit of a combat counts. Recording only: no rng, no events.
+  function noteDeath(cs, d) {
+    if (cs.death || cs.status !== 'playing' || !(cs.hp <= 0)) return;
+    const out = { source: d.source || 'unknown', dmg: Math.max(0, Math.round(d.dmg || 0)), amount: Math.max(0, Math.round(d.amount != null ? d.amount : d.dmg || 0)),
+      hp: Math.max(0, Math.round(d.hp || 0)), block: Math.max(0, Math.round(d.block || 0)), turn: cs.turn, phase: cs.phase };
+    const e = d.enemy;
+    if (e) {
+      out.def = e.def; out.name = e.name; out.tier = e.tier || 'normal'; out.row = e.row; out.col = e.col;
+      if (e.tier === 'boss') out.boss = true;
+    }
+    if (d.step != null) out.step = d.step;
+    if (d.move) out.move = d.move;
+    if (d.card) out.card = d.card;
+    if (d.relic) out.relic = d.relic;
+    cs.death = out;
+  }
+
   // An enemy attacks the player for `amount` (enemyAttack + playerHit). Used by the normal attack step and by traits.
-  function attackPlayer(cs, e, amount) {
+  function attackPlayer(cs, e, amount, how) {
     if (!cs.lastAttackers) cs.lastAttackers = [];
     if (cs.lastAttackers.indexOf(e.uid) < 0) cs.lastAttackers.push(e.uid); // balance-4: rime_armor reads it next turn
     emit(cs, 'enemyAttack', { uid: e.uid, amount });
-    damagePlayer(cs, amount, e);
+    damagePlayer(cs, amount, e, how);
   }
 
   function endRound(cs) {
@@ -385,6 +406,7 @@
 
   function checkLost(cs) {
     if (cs.hp <= 0 && cs.status === 'playing') {
+      noteDeath(cs, { source: 'unknown', hp: 0 }); // runlog: a loss with no recorded hit (should not happen)
       cs.status = 'lost';
       cs._killQueue.length = 0;
       endRound(cs);
@@ -666,7 +688,7 @@
       if (e.row !== G.ROWS - 1 && !e.ranged) continue;
       const amount = e.status.weak > 0 ? Math.floor(e.atk * 0.75) : e.atk;
       if (amount <= 0) continue;
-      attackPlayer(cs, e, amount);
+      attackPlayer(cs, e, amount, { kind: 'attack' });
       if (cs.status !== 'playing') return;
     }
 
@@ -834,7 +856,8 @@
       G.Save.clear();
       // acceptance-m4 S6: settle the run's meta progress now, not only when the results screen shows up 2 s later
       // (the app may be closed during the defeat animation). finishRun dedupes, so the results screen call is safe.
-      if (G.Meta && G.Meta.finishRun) { try { G.Meta.finishRun(j.run, 'lost'); } catch (e) { /* meta must never break combat */ } }
+      // runlog: cs goes along so the battle report has the killing hit and this last fight (finishCombat has not run yet)
+      if (G.Meta && G.Meta.finishRun) { try { G.Meta.finishRun(j.run, 'lost', cs); } catch (e) { /* meta must never break combat */ } }
     } else G.Save.save(j.run);
   }
   function replay(cs, log, check) {
@@ -1003,7 +1026,7 @@
     LIMITS, STATS, STATUS_KEYS, RULES_VERSION, clone,
     start, playCard, endTurn, validTargets, enemies, dealDamage,
     // helpers used by effects / hooks / traits / tests
-    emit, info, spawn, scaled, moveEnemy, applyStatus, thawGuarded, addStatus, removeEnemy, healEnemy, shieldEnemy, intent, clearField, resolveKills, drawCards, damagePlayer,
+    emit, info, spawn, scaled, moveEnemy, applyStatus, thawGuarded, addStatus, removeEnemy, healEnemy, shieldEnemy, intent, clearField, resolveKills, drawCards, damagePlayer, noteDeath,
     attackPlayer, checkLost, checkWaveOrWin, makeCard, nextUid, debugWin, fireUnit, buffUnits, killEnemy, deploy, startWave,
     registerAim(name, fn) { aims[name] = fn; },
     hasAim(name) { return !!aims[name]; },

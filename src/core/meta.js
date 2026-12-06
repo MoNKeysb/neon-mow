@@ -13,7 +13,10 @@
 //                             load / import, an abandoned run, veteran migration - waiting for the menu reveal),
 //          shown:{key:true}   (reveal keys already played: a union, so a reveal plays once across devices),
 //          endlessBest: n     (endless-1: most endless bosses one run beat, 0 = never; bestAct stays capped at the last
-//                             act), endlessBy:{school: n} (the same per school, run.starterSchool)}
+//                             act), endlessBy:{school: n} (the same per school, run.starterSchool),
+//          log:[entry]        (runlog: battle reports of the last 10 finished / abandoned runs, newest last, one per run
+//                             key; they ride along in the 「导出存档」 code for the dev team, tools/read-export.js. Format
+//                             at logEntry below. Merge: union by key, the newest 10 by `at`)}
 // Local key 'neon-meta-v1' (localStorage when it works, else an in-memory map, like G.Save).
 // Cloud mirror (optional): attachRemote({get, set}). Merging is a UNION, never "newest wins": every id map is a union,
 // counters take the max. Writes go out one at a time (latest value wins) and every write first reads the cloud copy
@@ -94,7 +97,9 @@
   const VETERAN_RULES = ['school_gravity', 'school_laser', 'epic1', 'epic2', 'epic3', 'mix']; // the owner had already cleared twice before meta progress existed
   const VETERAN_REASON = '老玩家直接开放';
   const DONE_CAP = 64;
-  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser'];
+  // runlog: the battle reports of the last LOG_CAP runs (st.log, newest last), see "battle report" below
+  const LOG_CAP = 10, LOG_DECK = 60, LOG_RELICS = 30, LOG_FIGHTS = 5, LOG_STR = 24;
+  const SCHOOLS =['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser'];
 
   const LOCKED_START = [].concat.apply([], UNLOCK_RULES.map((r) => r.cards));
   const LOCKED_RELICS = [].concat.apply([], UNLOCK_RULES.map((r) => r.relics));
@@ -105,7 +110,100 @@
 
   const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
   function blank() {
-    return { v: 1, unlocked: {}, relics: {}, seen: {}, viewed: {}, cleared: {}, runs: 0, quits: 0, wins: 0, bestAct: 0, newUnlocks: [], done: [], last: null, vet: false, reveal: null, shown: {}, endlessBest: 0, endlessBy: {} };
+    return { v: 1, unlocked: {}, relics: {}, seen: {}, viewed: {}, cleared: {}, runs: 0, quits: 0, wins: 0, bestAct: 0, newUnlocks: [], done: [], last: null, vet: false, reveal: null, shown: {}, endlessBest: 0, endlessBy: {}, log: [] };
+  }
+  // ---- battle report (runlog) ----
+  // Compact on purpose (it rides in the export code, 10 of them): defaults are left out.
+  // entry = {key (run.uid, else the seed: the dedupe key), seed, at (Date.now() when logged, meta layer), rv (combat
+  //   RULES_VERSION), school, result:'won'|'lost'|'quit', cleared? (game cleared), act, floor, endless? (endless bosses
+  //   beaten), turns (all fights), hp, maxHp, gold,
+  //   deck:['strike*5', 'arc+', 'arc+*2'] (card id, '+' = upgraded, '*n' = n copies; deck order, first copy's place),
+  //   relics:[id],
+  //   death? (lost only): {enc, act, type, ef? (endless fight n), source:'attack'|'pattern'|'selfDestruct'|'self'|'unknown',
+  //     def, name, boss?, tier? (elite), row (the enemy), step, move (pattern step index / name), card | relic (self cost),
+  //     dmg (hp lost to the hit), amount (before block, when more), hp, block (just before it), turn},
+  //   fights?: [[enc, type, act, ef, won 1|0, turns, hpBefore, hpAfter]] (the last 5, oldest first)}
+  // Sanitized like the rest: unknown fields dropped, strings trimmed, lists capped; an entry without a key is dropped.
+  function str(x, n) { return typeof x === 'string' ? x.slice(0, n || LOG_STR) : typeof x === 'number' && Number.isFinite(x) ? String(x).slice(0, n || LOG_STR) : ''; }
+  function time(x) { x = Math.floor(Number(x)); return Number.isFinite(x) && x > 0 ? Math.min(x, 1e14) : 0; } // ms since 1970
+  const DECK_RE = /^[A-Za-z0-9_-]{1,64}\+?(\*[1-9][0-9]?)?$/;
+  // [{id, upgraded}] -> ['strike*5', 'arc+'] (grouped by id + upgrade, first-seen order)
+  function deckTokens(deck) {
+    const n = new Map();
+    for (const c of deck || []) { if (!c || typeof c.id !== 'string') continue; const t = c.id + (c.upgraded ? '+' : ''); n.set(t, (n.get(t) || 0) + 1); }
+    return Array.from(n, ([t, k]) => (k > 1 ? t + '*' + Math.min(k, 99) : t));
+  }
+  // a fight: run.fights object ({enc, type, act, ef, won, turns, hp0, hp1}) or a stored tuple -> the tuple
+  function cleanFight(f) {
+    if (Array.isArray(f)) f = { enc: f[0], type: f[1], act: f[2], ef: f[3], won: f[4] === 1 || f[4] === true, turns: f[5], hp0: f[6], hp1: f[7] };
+    if (!f || typeof f !== 'object') return null;
+    return [str(f.enc, 40), str(f.type, 8), nat(f.act), nat(f.ef), f.won === true ? 1 : 0, nat(f.turns), nat(f.hp0), nat(f.hp1)];
+  }
+  function cleanDeath(d) {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+    const out = { enc: str(d.enc, 40), act: nat(d.act), type: str(d.type, 8) };
+    if (nat(d.ef)) out.ef = nat(d.ef);
+    out.source = str(d.source, 16) || 'unknown';
+    if (typeof d.def === 'string' && ID_RE.test(d.def)) out.def = d.def;
+    if (d.name != null) out.name = str(d.name);
+    if (d.boss === true) out.boss = true;
+    else if (d.tier != null && d.tier !== 'normal' && d.tier !== 'boss') out.tier = str(d.tier, 8);
+    if (d.row != null) out.row = nat(d.row);
+    if (d.step != null) out.step = nat(d.step);
+    if (d.move != null) out.move = str(d.move);
+    if (typeof d.card === 'string' && ID_RE.test(d.card)) out.card = d.card;
+    if (typeof d.relic === 'string' && ID_RE.test(d.relic)) out.relic = d.relic;
+    out.dmg = nat(d.dmg);
+    if (nat(d.amount) > out.dmg) out.amount = nat(d.amount);
+    for (const k of ['hp', 'block', 'turn']) out[k] = nat(d[k]);
+    return out;
+  }
+  function cleanEntry(e) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+    const key = str(e.key, 48);
+    if (!key || ['won', 'lost', 'quit'].indexOf(e.result) < 0) return null;
+    const out = { key, seed: str(e.seed, 32), at: time(e.at), rv: str(e.rv, 16), school: SCHOOLS.indexOf(e.school) >= 0 ? e.school : null, result: e.result };
+    if (e.cleared === true) out.cleared = true;
+    out.act = nat(e.act); out.floor = nat(e.floor);
+    if (nat(e.endless)) out.endless = nat(e.endless);
+    out.turns = nat(e.turns); out.hp = nat(e.hp); out.maxHp = nat(e.maxHp); out.gold = nat(e.gold);
+    out.deck = Array.isArray(e.deck) ? e.deck.filter((x) => typeof x === 'string' && DECK_RE.test(x)).slice(0, LOG_DECK) : [];
+    out.relics = idList(e.relics).slice(0, LOG_RELICS);
+    const death = e.result === 'lost' ? cleanDeath(e.death) : null;
+    if (death) out.death = death;
+    const fights = Array.isArray(e.fights) ? e.fights.map(cleanFight).filter(Boolean).slice(-LOG_FIGHTS) : [];
+    if (fights.length) out.fights = fights;
+    return out;
+  }
+  // a list of entries -> clean, one per key (the first one wins), the newest LOG_CAP by `at` (stable: ties keep order)
+  function logList(x) {
+    const seen = {}, out = [];
+    if (Array.isArray(x)) for (const e of x) { const c = cleanEntry(e); if (c && !seen[c.key]) { seen[c.key] = true; out.push(c); } }
+    return out.map((e, i) => [e, i]).sort((p, q) => p[0].at - q[0].at || p[1] - q[1]).map((p) => p[0]).slice(-LOG_CAP);
+  }
+  // the battle report of a run that ends now (pure but for `at`). cs (optional): the combat that was just lost, when
+  // G.Run.finishCombat has not written it into the run yet (combat.js persist settles a loss at once).
+  function logEntry(run, result, cs) {
+    const live = !!(cs && cs.status === 'lost' && !run.over && G.Run && G.Run.fightInfo);
+    const fights = (Array.isArray(run.fights) ? run.fights.slice() : []);
+    if (live) fights.push(G.Run.fightInfo(run, cs));
+    const death = result !== 'lost' ? null : live ? G.Run.deathInfo(run, cs) : run.death || null;
+    return cleanEntry({
+      key: runKey(run), seed: run.seed, at: Date.now(), rv: G.Combat && G.Combat.RULES_VERSION, school: runSchool(run), result, cleared: !!run.cleared,
+      act: run.act || 1, floor: run.floor || 0, endless: run.endless ? run.endlessDepth || 0 : 0,
+      turns: (run.turns || 0) + (live ? cs.turn || 0 : 0), hp: result === 'lost' ? 0 : run.hp, maxHp: run.maxHp, gold: run.gold,
+      deck: deckTokens(run.deck), relics: run.relics || [], death, fights,
+    });
+  }
+  // record a run's battle report once (by run key) -> true when it was added (the caller commits)
+  function logRun(st, run, result, cs) {
+    if (!run || run.seed == null) return false;
+    const key = runKey(run);
+    if (st.log.some((e) => e.key === key)) return false;
+    const e = logEntry(run, result, cs);
+    if (!e) return false;
+    st.log = st.log.concat([e]).slice(-LOG_CAP);
+    return true;
   }
   function nat(x) { x = Math.floor(Number(x)); return Number.isFinite(x) && x > 0 ? Math.min(x, 1e9) : 0; }
   // endless-1: {school: endless bosses beaten} for the known schools only
@@ -160,6 +258,7 @@
     d.shown = idSet(o.shown);
     d.reveal = sanitizeReveal(o.reveal);
     if (d.reveal && d.shown[d.reveal.key]) d.reveal = null;
+    d.log = logList(o.log);
     return d;
   }
   function parseRaw(raw) {
@@ -180,6 +279,7 @@
     m.vet = a.vet || b.vet;
     m.shown = Object.assign({}, a.shown, b.shown);
     m.reveal = joinReveal(a.reveal && !m.shown[a.reveal.key] ? a.reveal : null, b.reveal && !m.shown[b.reveal.key] ? b.reveal : null);
+    m.log = logList(a.log.concat(b.log)); // runlog: union by key, the newest LOG_CAP
     return m;
   }
   function sameData(a, b) { return JSON.stringify(sanitize(a)) === JSON.stringify(sanitize(b)); }
@@ -373,7 +473,9 @@
     get data() { return S(); },
     // true when this device had no meta save at all when it was first read (first load of the meta version)
     get freshLoad() { S(); return freshLoad; },
-    sanitize, merge, parseRaw, holds,
+    sanitize, merge, parseRaw, holds, LOG_CAP,
+    // runlog: the battle reports (a copy, newest last)
+    log() { return JSON.parse(JSON.stringify(S().log)); },
     isUnlocked(id) { return !CARD_RULE[id] || !!S().unlocked[id]; },
     isRelicUnlocked(id) { return !RELIC_RULE[id] || !!S().relics[id]; },
     isSeen(id) { return !!S().seen[id]; },
@@ -463,12 +565,20 @@
     // does, GUARANTEE unlocks one card early. Once per run.seed; a repeat call changes nothing and returns the same
     // result again when it is the last settled run (so the end screen can re-enter).
     // -> {cards:[id], relics:[id], groups:[{reason, name, cards, relics}]}
-    finishRun(run, result) {
+    // runlog: cs (optional, combat.js persist) is the combat just lost. The battle report is written once per run when
+    // the run really ends (run.over, or a loss settled from the combat): not at 「继续 · 无尽」, which settles a run that
+    // goes on; its report comes when the endless run ends (a death, 结束本局), even though finishRun dedupes by then.
+    finishRun(run, result, cs) {
       const none = { cards: [], relics: [], schools: [], groups: [] };
       if (!run || run.seed == null) return none;
       // dedupe key: run.uid (set at new game, acceptance-m4 S4: seeds alone can repeat); old saves fall back to the seed
       const st = S(), key = runKey(run);
-      if (st.done.indexOf(key) >= 0) return st.last && st.last.seed === key ? JSON.parse(JSON.stringify({ cards: st.last.cards, relics: st.last.relics, schools: st.last.schools || [], groups: st.last.groups })) : none;
+      const ended = run.over === 'won' || run.over === 'lost' ? run.over : result === 'lost' ? 'lost' : null;
+      const logged = ended ? logRun(st, run, ended, cs) : false;
+      if (st.done.indexOf(key) >= 0) {
+        if (logged) commit();
+        return st.last && st.last.seed === key ? JSON.parse(JSON.stringify({ cards: st.last.cards, relics: st.last.relics, schools: st.last.schools || [], groups: st.last.groups })) : none;
+      }
       const won = result === 'won' || run.over === 'won';
       countRun(st, run, won);
       const out = grantDue(st);
@@ -538,7 +648,9 @@
       const none = { cards: [], relics: [], schools: [], groups: [] };
       if (!run || run.seed == null || run.over) return none;
       const st = S(), key = runKey(run);
-      if (st.done.indexOf(key) >= 0) return none;
+      // runlog: an abandoned run (an endless run too, already settled at 「继续 · 无尽」) is reported as 'quit'
+      const logged = logRun(st, run, 'quit');
+      if (st.done.indexOf(key) >= 0) { if (logged) commit(); return none; }
       st.quits += 1;
       st.bestAct = Math.max(st.bestAct, Math.min(lastAct(), Math.floor(run.act || 1)));
       const out = grantDue(st);
@@ -556,6 +668,8 @@
       const depth = run && run.endless ? nat(run.endlessDepth) : 0;
       const school = run ? runSchool(run) : null;
       const out = { depth, school, best: st.endlessBest, schoolBest: (school && st.endlessBy[school]) || 0, newBest: false, newSchoolBest: false };
+      // runlog: an ended endless run (end screen: a death or 结束本局) gets its battle report here too (once per run)
+      if (run && (run.over === 'won' || run.over === 'lost') && logRun(st, run, run.over)) commit();
       if (!depth) return out;
       if (depth > st.endlessBest) { st.endlessBest = depth; out.newBest = true; }
       if (school && depth > (st.endlessBy[school] || 0)) { st.endlessBy[school] = depth; out.newSchoolBest = true; }

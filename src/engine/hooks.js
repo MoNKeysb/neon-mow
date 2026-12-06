@@ -197,7 +197,7 @@
     onAttack(cs, e) {
       if (e.row !== ROWS_LAST()) return false;
       const amount = G.Combat.scaled(cs, edef(e).selfDestruct || 0, 'atk');
-      if (amount > 0) G.Combat.attackPlayer(cs, e, amount);
+      if (amount > 0) G.Combat.attackPlayer(cs, e, amount, { kind: 'selfDestruct' });
       G.Combat.emit(cs, 'explode', { col: e.col, row: e.row, cells: [], uid: e.uid, selfDestruct: true });
       G.Combat.removeEnemy(cs, e);
       return true;
@@ -323,7 +323,7 @@
       if (st.shieldAll) for (const t of G.Combat.enemies(cs)) if (t !== e) shieldAtLeast(cs, t, pv(st.shieldAll));
       if (st.attack) {
         const amount = e.status.weak > 0 ? Math.floor(pv(st.attack) * 0.75) : pv(st.attack);
-        if (amount > 0) G.Combat.attackPlayer(cs, e, amount);
+        if (amount > 0) G.Combat.attackPlayer(cs, e, amount, { kind: 'pattern', step: cur.index, name: st.name }); // runlog: the move
       }
       return true;
     },

@@ -763,8 +763,14 @@
     let amount = num(cs, eff, 'amount', ctx);
     if (eff.nonLethal) amount = Math.min(amount, Math.max(0, cs.hp - 1));
     if (!(amount > 0)) return;
+    const hp0 = cs.hp;
     cs.hp -= amount;
     G.Combat.emit(cs, 'playerHit', { amount, blocked: 0, hpAfter: Math.max(0, cs.hp), self: true });
+    // runlog: a self-inflicted cost (献祭之火, 超载): the card (or relic) that took the last hp, for the battle report
+    if (cs.hp <= 0 && G.Combat.noteDeath) {
+      G.Combat.noteDeath(cs, { source: 'self', amount, dmg: amount, hp: hp0, block: cs.block,
+        card: ctx && ctx.card && ctx.card.id, relic: ctx && ctx.ownerKind === 'relic' ? ctx.owner : null });
+    }
     G.Combat.checkLost(cs);
   };
 

@@ -258,7 +258,7 @@
       try { code = G.Save.Backup.exportCode(); } catch (e) { code = ''; }
       const d = Backup.open({
         title: '导出存档', color: '#7dff8a', readonly: true, value: code,
-        text: '这段文字码包含：当前这一局、图鉴和解锁进度、设置。\n在另一处（例如主画面 App）点「导入存档」粘贴即可。',
+        text: '这段文字码包含：当前这一局、图鉴和解锁进度、设置。\n在另一处（例如主画面 App）点「导入存档」粘贴即可。\n存档码含最近 10 局战报。', // runlog: G.Meta log, for the dev team
         buttons: [{ id: 'close', label: '关闭', color: '#9aa3c8' }, { id: 'copy', label: '复制', color: '#7dff8a', primary: true }],
         onButton(id) {
           if (id === 'close') return Backup.close();

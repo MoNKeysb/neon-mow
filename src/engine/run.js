@@ -301,6 +301,22 @@
     return res;
   }
 
+  // ---- runlog (battle report): pure readers of (run with its pending combat, cs); they change nothing ----
+  const FIGHTS_KEPT = 5;
+  // the fight being finished: {enc, act, type, ef (endless fight n, 0 = none), won, turns, hp0 (hp at the start), hp1}
+  function fightInfo(run, cs) {
+    const p = (run.pending && run.pending.kind === 'combat' && run.pending.payload) || {};
+    return { enc: (p.encounter && p.encounter.id) || (cs && cs.encounter) || '', act: run.act || 1, type: p.type || 'fight',
+      ef: p.endless || 0, won: !!(cs && cs.status === 'won'), turns: (cs && cs.turn) || 0,
+      hp0: run.hp || 0, hp1: Math.max(0, Math.min(run.maxHp || 0, (cs && cs.hp) || 0)) };
+  }
+  // the hit that ended the run: cs.death (combat.js noteDeath) plus where it happened; null when the combat was not lost
+  function deathInfo(run, cs) {
+    if (!cs || cs.status !== 'lost') return null;
+    const f = fightInfo(run, cs);
+    return Object.assign({ enc: f.enc, act: f.act, type: f.type, ef: f.ef }, cs.death ? clone(cs.death) : { source: 'unknown', turn: cs.turn || 0 });
+  }
+
   // After a combat (needs pending combat and a finished cs): writes hp/relicState back.
   // Won -> {ok, gold, cardChoices, upgraded:[bool], relic?, boss?, victory?}; gold and relic are granted now, the card
   // via takeCard. Lost -> run.over = 'lost', save cleared. Invalid call -> {ok:false, gold:0, cardChoices:[]}.
@@ -308,9 +324,15 @@
     if (pendingKind(run) !== 'combat' || !cs || (cs.status !== 'won' && cs.status !== 'lost')) {
       return { ok: false, gold: 0, cardChoices: [] };
     }
+    // runlog: the battle report's fight list (last FIGHTS_KEPT) and turn count; a loss keeps the killing hit (run.death).
+    // Records only: nothing in the rules reads them (old saves without them are fine: [] / 0 / none).
+    const fight = fightInfo(run, cs);
+    run.fights = (Array.isArray(run.fights) ? run.fights : []).concat([fight]).slice(-FIGHTS_KEPT);
+    run.turns = (run.turns || 0) + (cs.turn || 0);
     run.hp = Math.max(0, Math.min(run.maxHp, cs.hp));
     run.relicState = clone(cs.relicState || {});
     if (cs.status !== 'won') {
+      run.death = deathInfo(run, cs);
       run.hp = 0;
       run.over = 'lost';
       run.pending = null;
@@ -587,7 +609,7 @@
   G.Run = {
     newRun, chooseStarter, ensureStarter, availableNodes, enterNode, finishCombat, takeCard, takeRelic, leaveNode, rest, resolveEvent, nextAct,
     openChest, addRelic, useRng, currentNode, pickEvent, pickEncounter, eventOps, runOps,
-    endlessScale, endlessPool, endlessBosses, pickEndlessBoss, endlessFight, endRun,
+    endlessScale, endlessPool, endlessBosses, pickEndlessBoss, endlessFight, endRun, fightInfo, deathInfo, FIGHTS_KEPT,
     registerEventOp(op, fn) { eventOps[op] = fn; },
   };
 })();
