@@ -85,6 +85,38 @@
     return G.Board.enemies(cs.board).filter((e) => G.Gravity.crowdAt(cs, e) >= n).map((e) => ({ col: e.col, row: e.row }));
   });
 
+  // ns1a 电网连线: every row / column holding >= 2 shocked enemies gives one segment from the first to the last of them
+  // (both ends included, empty cells and unshocked enemies in between count). Cells = union, bottom row first, then left to
+  // right. Deterministic, read-only; shared by the area, the `area.lines` event and the aiming preview.
+  function shockLines(cs) {
+    const sh = G.Board.enemies(cs.board).filter((e) => e.status && e.status.shock > 0);
+    const lines = [];
+    for (let r = 0; r < G.ROWS; r++) {
+      const cs_ = sh.filter((e) => e.row === r).map((e) => e.col);
+      if (cs_.length >= 2) lines.push({ c0: Math.min(...cs_), r0: r, c1: Math.max(...cs_), r1: r });
+    }
+    for (let c = 0; c < G.COLS; c++) {
+      const rs = sh.filter((e) => e.col === c).map((e) => e.row);
+      if (rs.length >= 2) lines.push({ c0: c, r0: Math.min(...rs), c1: c, r1: Math.max(...rs) });
+    }
+    const on = {};
+    for (const l of lines) {
+      for (let r = l.r0; r <= l.r1; r++) for (let c = l.c0; c <= l.c1; c++) on[r * 10 + c] = true;
+    }
+    const cellsOut = [];
+    for (let r = G.ROWS - 1; r >= 0; r--) for (let c = 0; c < G.COLS; c++) if (on[r * 10 + c]) cellsOut.push({ col: c, row: r });
+    return { lines, cells: cellsOut };
+  }
+  register('shockLines', (cs) => shockLines(cs).cells);
+  // rowLane (ns1a 演化弹头 IV): the target's row plus its column, the target cell once (11 cells).
+  register('rowLane', (cs, a, t) => {
+    const out = [];
+    if (!hasTarget(t)) return out;
+    for (let c = 0; c < G.COLS; c++) out.push({ col: c, row: t.row });
+    for (let r = 0; r < G.ROWS; r++) if (r !== t.row) out.push({ col: t.col, row: r });
+    return out;
+  });
+
   function cells(cs, area, target, ctx) {
     const type = areaType(area);
     const fn = areas[type];
@@ -120,5 +152,5 @@
     }
   }
 
-  G.Targeting = { cells, validTargets, areaType, register, has: (t) => !!areas[t], types: () => Object.keys(areas) };
+  G.Targeting = { cells, validTargets, areaType, register, shockLines, has: (t) => !!areas[t], types: () => Object.keys(areas) };
 })();

@@ -86,6 +86,8 @@
     beam_diag: (c, r) => c - 2 === 1 - r,
     beam_anti: (c, r) => c - 2 === r - 1,
     beam_star: (c, r) => (c === 2 || r === 1) && !(c === 2 && r === 1),
+    shockLines: (c, r) => r === 1 || c === 1 || c === 3,                     // ns1a 电网连线: a 井 of lines
+    rowLane: (c, r) => c === 2 || r === 1,                                    // ns1a 演化弹头 IV: row + column
   };
   const KNOWN_STATUS = { burn: 1, freeze: 1, shock: 1, weak: 1 };
   function statusGlyph(def) { const ef = effectsOf(def).find(e => e.op === 'status' && KNOWN_STATUS[e.status]); return ef ? ef.status : null; }
@@ -157,7 +159,7 @@
   // Wording follows the card text in cards.js (polish-2 / playtest-2 G-N4): chain = "命中 N 个" (N = jumps + 1),
   // "全场" (not 全体), "后推" (not 击退); a value that grows during the turn reads "3起" (never "3+", which looks
   // like an upgrade).
-  const AREA_WORD = { single: '', row: '整行', lane: '整列', all: '全场', cross: '十字', splash: '溅射', pierce: '穿透', random: '随机', marked: '', within: '周围', packed: '成团' };
+  const AREA_WORD = { single: '', row: '整行', lane: '整列', all: '全场', cross: '十字', splash: '溅射', pierce: '穿透', random: '随机', marked: '', within: '周围', packed: '成团', shockLines: '电网', rowLane: '行列' };
   const STATUS_WORD = { burn: '燃烧', freeze: '冻结', shock: '感电', weak: '虚弱' };
   // power cards: short trigger summaries. {0},{1}.. are filled with the numbers found in the card text, in order,
   // so balance changes to the numbers stay correct without touching this table.
@@ -169,6 +171,7 @@
     catalyst: '多状态敌 受伤+{1}%', ember_recycle: '燃死→单位攻+{0}', echo: '下张攻击 再结算', cold_fracture: '闪电打冻结 伤害×2',
     high_gravity: '互撞伤害+{0}', event_horizon: '回合末 塌缩{0}起',  // hotfix-m5a: like 奇点 / 黑洞 "塌缩5起"
     photon_reactor: '回合始 充能+{0}', laser_matrix: '回合末 光束{0}', charge: '下张光束 每击+{0}', // m5b laser
+    holo_mirror: '下一张 镜像', overflow: '击杀溢出→后方', plasma_ignition: '燃电敌死→闪电', // ns1a
   };
   // m5c (bugsweep-1 §4.2): narrower wording for hand cards whose key line would otherwise be cut with "…" (64 px cards on
   // a 375-wide phone). Used only when the normal key line does not fit. Takes the normal key parts and returns
@@ -320,13 +323,14 @@
   function cardName(def) {
     const n = String(def.name || def.id || '');
     // engine resolve() already appends '+' for upgraded cards; add one only when it is missing (never "++")
-    return def.upgraded && !/\+$/.test(n) ? n + '+' : n;
+    return def.upgraded && !/\+[ⅠⅡⅢⅣⅤⅥⅦⅧ]?$/.test(n) ? n + '+' : n; // ns1a: "演化弹头+Ⅲ" already has it
   }
   // hl (optional): {parts:[bool], cost:bool} from keyDiff() - changed key parts / cost drawn in gold
   function cardFace(def, w, h, hl) {
     const px = G.Canvas.px();
     const hk = hl ? '|h' + (hl.cost ? 'c' : '') + (hl.parts || []).map(b => (b ? 1 : 0)).join('') : '';
-    const key = def.id + '|' + (def.upgraded ? 1 : 0) + '|' + w + '|' + px.toFixed(3) + hk;
+    // ns1a: an evolving card's face changes with its level (name suffix, text, range icon)
+    const key = def.id + '|' + (def.upgraded ? 1 : 0) + '|' + w + '|' + px.toFixed(3) + hk + (def.level ? '|L' + def.level : '');
     if (faceCache[key]) return faceCache[key];
     const pad = 8;
     const cv = G.Canvas.makeCanvas((w + pad * 2) * px, (h + pad * 2) * px);
@@ -380,7 +384,14 @@
     while (g.measureText(name).width > nameW && fs > 9) { fs -= 0.5; g.font = G.font(fs, '900'); }
     g.textAlign = 'left';
     g.fillStyle = def.upgraded ? '#8dffb0' : '#ffffff';
-    if (g.measureText(name).width > nameW) { while (name.length > 1 && g.measureText(name + '…').width > nameW) name = name.slice(0, -1); name += '…'; }
+    // ns1a 演化弹头: the level numeral at the end of the name is the level - a cut name keeps it ("演化…Ⅲ")
+    const lv = def.level && G.Cards.ROMAN ? G.Cards.ROMAN[def.level - 1] : '';
+    const suf = lv && name.endsWith(lv) ? lv : '';
+    if (g.measureText(name).width > nameW) {
+      let base = suf ? name.slice(0, -suf.length) : name;
+      while (base.length > 1 && g.measureText(base + '…' + suf).width > nameW) base = base.slice(0, -1);
+      name = base + '…' + suf;
+    }
     g.fillText(name, 24 * k, 13.5 * k);
     // area pictogram
     drawAreaIcon(g, def, w / 2, 41 * k, 32 * k, color);
@@ -442,6 +453,24 @@
     g.globalAlpha = alpha;
     g.drawImage(f.cv, -w / 2 - f.pad, -h / 2 - f.pad, w + f.pad * 2, h + f.pad * 2);
     if (dim) { g.fillStyle = 'rgba(5,5,15,0.55)'; g.beginPath(); g.roundRect ? g.roundRect(-w / 2, -h / 2, w, h, 7) : g.rect(-w / 2, -h / 2, w, h); g.fill(); }
+    g.restore();
+  }
+
+  // ns1a 演化弹头: a gold frame + sheen over a card whose level just went up (0.6 s)
+  function drawEvoFlash(g, v, w, h) {
+    const k = Math.max(0, Math.min(1, v.evoT / 0.6));
+    g.save(); g.translate(v.x, v.y); if (v.rot) g.rotate(v.rot); if (v.scale !== 1) g.scale(v.scale, v.scale);
+    g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = k * (G.FX && G.FX.reduceFlash ? 0.4 : 0.8);
+    g.strokeStyle = '#ffd84a'; g.lineWidth = 3;
+    g.beginPath(); g.roundRect ? g.roundRect(-w / 2, -h / 2, w, h, 8) : g.rect(-w / 2, -h / 2, w, h); g.stroke();
+    g.globalAlpha = k * 0.25; g.fillStyle = '#fff1a8'; g.fillRect(-w / 2 + 3, -h / 2 + 3, w - 6, h - 6);
+    g.restore();
+  }
+  // ns1a HUD probe: a hand card's rotated / scaled box (owner = card uid)
+  function probeCard(g, P, v, w, h) {
+    g.save(); g.translate(v.x, v.y); if (v.rot) g.rotate(v.rot); if (v.scale !== 1) g.scale(v.scale, v.scale);
+    P.rec(g, 'card:' + v.uid, 'chrome', v.uid, -w / 2, -h / 2, w, h, { poly: true });
     g.restore();
   }
 
@@ -519,7 +548,11 @@
       if (!v) {
         const d = Lr.drawPile;
         v = { uid: card.uid, card, def: defOf(card), x: d.x + d.w / 2, y: d.y + d.h / 2, rot: -0.6, scale: 0.3, alpha: 0, delay: initial ? i * 0.07 : i * 0.04 };
-      } else { v.card = card; v.def = defOf(card); }
+      } else {
+        const lv = v.def && v.def.level;
+        v.card = card; v.def = defOf(card);
+        if (lv && v.def.level > lv) v.evoT = 0.6; // ns1a 演化弹头: the face just levelled up - flash it
+      }
       next.push(v);
     });
     S.hand = next;
@@ -582,16 +615,35 @@
   const rectsHit = (a, b, pad) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
   // "再点一次 / 上滑 打出" hint for a selected no-target card: above the card; if that would cover the end-turn
   // button or a pile, it sits on the card itself (over the range pictogram) as a shorter "再点打出"
+  // ns1a: the plate above the selected card also carries the aiming notes (no lines to link; mirror on the middle column)
+  function hintText(v) {
+    if (v.def.target === 'none') {
+      const gp = gridPreview();
+      return gp && !gp.lines.length ? ['没有连线 · 再点 / 上滑 打出', '没有连线 · 再点打出', true] : ['再点一次 / 上滑 打出', '再点打出', false];
+    }
+    const mp = mirrorPreview();
+    if (mp && mp.middle) return ['中间列不投影', '中间列不投影', true];
+    if (mp) return ['镜像 → 第 ' + (mp.to.col + 1) + ' 列', '镜像', false];
+    return null;
+  }
   function hintRect(g, v) {
     const Lr = L(), cw = Lr.hand.cardW, ch = Lr.hand.cardH;
     g.font = G.font(11, '800');
-    let txt = '再点一次 / 上滑 打出', hw = g.measureText(txt).width + 18;
+    const ht = hintText(v) || ['再点一次 / 上滑 打出', '再点打出', false];
+    let txt = ht[0], hw = g.measureText(txt).width + 18;
     const top = v.y - ch * v.scale / 2;
     let r = { x: Math.max(4, Math.min(Lr.W - hw - 4, v.x - hw / 2)), y: top - 24, w: hw, h: 20, txt, inCard: false };
-    if ([Lr.endBtn, Lr.drawPile, Lr.discardPile, Lr.pips].some(b => b && rectsHit(r, b, 2))) {
-      txt = '再点打出'; hw = g.measureText(txt).width + 18;
-      r = { x: v.x - hw / 2, y: top + 41 * (cw / 74) * v.scale - 10, w: hw, h: 20, txt, inCard: true };
+    // ns1a (hud-overlap R5): the fortress counts too (a plate above the middle card used to sit on it)
+    const pl = Lr.player, base = { x: pl.x - pl.r - 4, y: pl.y - pl.r - 4, w: pl.r * 2 + 8, h: pl.r * 2 + 8 };
+    // acceptance-ns1a S2-1: and the occupied unit slots (bottom-row units sit right above the middle-left cards). Their
+    // box covers the worst drawn frame: art 1.2x, the attack pop 1.45x, the ±1.5 px bob, the 3 px hit recoil, 2 px spare
+    const us = FX() && FX().model && FX().model.units || [], uh = 25 * 1.2 * 1.45 / 2 + 1.5 + 3 + 2;
+    const slots = us.map(u => { const p = G.BattleRender.unitSlot(Lr, u.slot || 0); return { x: p.x - uh, y: p.y - uh, w: uh * 2, h: uh * 2 }; });
+    if ([Lr.endBtn, Lr.drawPile, Lr.discardPile, Lr.pips, base].concat(slots).some(b => b && rectsHit(r, b, 2))) {
+      txt = ht[1]; hw = g.measureText(txt).width + 18;
+      r = { x: Math.max(4, Math.min(Lr.W - hw - 4, v.x - hw / 2)), y: top + 41 * (cw / 74) * v.scale - 10, w: hw, h: 20, txt, inCard: true };
     }
+    r.warn = ht[2];
     return r;
   }
 
@@ -764,6 +816,76 @@
     return [S.hover];
   }
 
+  // ---------- ns1a aiming previews (docs/design/ns1a.md §2.4 / §3.4 / §4.5): static geometry only, no numbers ----------
+  // 电网连线: the lines as soon as the card is selected (no target to aim). -> {lines, cells} | null
+  function gridPreview() {
+    if (S.selected == null || S.src.mode !== 'real' || !G.Targeting || !G.Targeting.shockLines) return null;
+    const v = viewOf(S.selected);
+    if (!v || !(v.def.effects || []).some(ef => ef.op === 'damage' && areaType(ef) === 'shockLines')) return null;
+    try { return G.Targeting.shockLines(S.cs); } catch (e) { return null; }
+  }
+  // 全息投影 on and an eligible card aimed: the mirror cell (4 - col, same row) and the cells the copy would touch
+  // -> {middle: true} on the middle column | {to, cells} | null
+  function mirrorPreview() {
+    const cs = S.cs;
+    if (S.selected == null || !S.hover || S.src.mode !== 'real' || !cs || !(cs.powers && cs.powers.holo_mirror > 0)) return null;
+    if (!S.targetSet.has(key(S.hover))) return null;
+    const v = viewOf(S.selected);
+    if (!v || v.def.type === 'power' || (v.def.target !== 'cell' && v.def.target !== 'lane')) return null;
+    const mc = G.COLS - 1 - S.hover.col;
+    if (mc === S.hover.col) return { middle: true };
+    const to = { col: mc, row: S.hover.row }, seen = new Set(), cells = [];
+    const add = (c) => { const k = key(c); if (!seen.has(k)) { seen.add(k); cells.push(c); } };
+    try {
+      for (const ef of v.def.effects || []) {
+        if (ef.op === 'beam' && G.Laser && G.Laser.preview) { for (const pl of G.Laser.preview(cs, [ef], to)) for (const h of pl.hits) add(h); continue; }
+        const t = areaType(ef);
+        if (t === 'random' || t === 'marked') continue;
+        if (ef.area && S.src.cells) for (const c of S.src.cells(ef.area, to) || []) add(c);
+      }
+    } catch (e) { /* preview only */ }
+    add(to);
+    return { to, cells };
+  }
+  // 溢流 on and a point-cell card with single-target damage aimed: the column behind the target (rows above it)
+  function overflowPreview() {
+    const cs = S.cs;
+    if (S.selected == null || !S.hover || S.src.mode !== 'real' || !cs || !(cs.powers && cs.powers.overflow > 0)) return null;
+    if (!S.targetSet.has(key(S.hover)) || S.hover.row <= 0) return null;
+    const v = viewOf(S.selected);
+    if (!v || v.def.target !== 'cell' || !(v.def.effects || []).some(ef => ef.op === 'damage' && (areaType(ef) || 'single') === 'single')) return null;
+    const out = [];
+    for (let r = S.hover.row - 1; r >= 0; r--) out.push({ col: S.hover.col, row: r });
+    return out;
+  }
+  function drawGridPreview(g, Lr, gp, t) {
+    const b = Lr.board, cell = b.cell, col = Col.school.lightning || '#c58bff';
+    const px = (c, r) => [b.x + (c + 0.5) * cell, b.y + (r + 0.5) * cell];
+    g.save();
+    g.globalCompositeOperation = 'lighter'; g.lineCap = 'round';
+    for (const l of gp.lines) {
+      const [x0, y0] = px(l.c0, l.r0), [x1, y1] = px(l.c1, l.r1);
+      g.globalAlpha = 0.55; g.strokeStyle = col; g.lineWidth = 5;
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      g.globalAlpha = 0.9; g.strokeStyle = '#ffffff'; g.lineWidth = 1.3; g.setLineDash([4, 6]); g.lineDashOffset = -t * 30;
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); g.setLineDash([]);
+    }
+    g.restore();
+  }
+  function drawOverflowPreview(g, Lr, cells, t) {
+    const b = Lr.board, cell = b.cell, k = cell * 0.12;
+    g.save();
+    g.globalCompositeOperation = 'lighter'; g.lineCap = 'round'; g.lineJoin = 'round';
+    cells.forEach((c, i) => {
+      const x = b.x + (c.col + 0.5) * cell, y = b.y + (c.row + 1) * cell; // on the edge between the cell and the one below
+      const steady = G.FX && G.FX.reduceFlash;
+      g.globalAlpha = steady ? 0.8 : 0.45 + 0.4 * Math.max(0, Math.sin(t * 6 - i * 0.8));
+      g.strokeStyle = '#ffb066'; g.lineWidth = 2.5;
+      g.beginPath(); g.moveTo(x - k, y + k * 0.6); g.lineTo(x, y - k * 0.4); g.lineTo(x + k, y + k * 0.6); g.stroke();
+    });
+    g.restore();
+  }
+
   // m5b laser aiming: the exact light paths (refractions included) of the selected card at the hovered cell, from the
   // engine's own planner on the live state (G.Laser.preview; read only). Real battles only. -> {segs, refracts, hits}
   function beamPreview() {
@@ -824,6 +946,7 @@
       g.font = G.font(12, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillStyle = '#ffffff'; g.fillText(n, r.x + 21, r.y + 17);
       g.font = G.font(10, '700'); g.fillStyle = Col.rgba(color, 0.85); g.fillText(label, r.x + 21, r.y + 42);
+      if (G.HudProbe && G.HudProbe.on) G.HudProbe.rec(g, label === '抽牌' ? 'pile:draw' : 'pile:discard', 'chrome', null, r.x + 8, r.y - 2, 28, 50);
       g.restore();
     });
   }
@@ -849,6 +972,7 @@
     g.font = G.font(14, '900'); g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillStyle = '#ffffff'; g.fillText(S.pendingEnd ? '结束中…' : '结束回合', b.x + b.w / 2, b.y + b.h / 2 + 0.5);
     g.restore();
+    if (G.HudProbe && G.HudProbe.on) G.HudProbe.rec(g, 'endBtn', 'chrome', null, b.x, b.y, b.w, b.h);
   }
   // toast box, above the energy pips and the player row (playtest-2 N-e: toasts used to cover the piles / energy /
   // end-turn button). Sets the toast font on g.
@@ -943,6 +1067,7 @@
     g.fillStyle = 'rgba(6,6,20,0.78)'; g.strokeStyle = 'rgba(255,225,74,0.2)'; g.lineWidth = 1;
     g.beginPath(); g.roundRect ? g.roundRect(tr.x + 0.5, tr.y + 0.5, tr.w - 1, tr.h - 1, (tr.h - 1) / 2) : g.rect(tr.x + 0.5, tr.y + 0.5, tr.w - 1, tr.h - 1);
     g.fill(); g.stroke();
+    if (G.HudProbe && G.HudProbe.on) G.HudProbe.rec(g, 'pips', 'chrome', null, tr.x, tr.y, tr.w, tr.h); // the tray (it clips the board layers out)
     for (const p of pm.pips) {
       const cx = p.x + p.w / 2, cy = p.y + p.h / 2, rad = p.w / 2;
       const lit = p.state === 'lit' || p.state === 'extra', ex = p.state === 'extra';
@@ -1001,6 +1126,11 @@
     ['撞向', '周围的敌人朝目标拉 1 格，被挡住就互撞，两个都受伤。'],
     ['奇点', '引力井：吸附周围并互撞，回合末塌缩，九宫格受伤；吸得越多越痛，有上限。'],
     ['黑洞', '持续 2 回合的引力井：每回合末吸附，最后塌缩；吸得越多越痛，至多 60。'],
+    // ns1a
+    ['连线', '同一行或同一列有 2 个以上感电敌人时，首尾之间连一条线，线上每个敌人受一次伤害。'],
+    ['镜像', '第 1 和第 5 列、第 2 和第 4 列互为镜像，同一行；中间列没有镜像。'],
+    ['溢出', '击杀后多出的伤害；传过去时不再加感电和增伤，护甲、护盾照扣，可以一路往后传。'],
+    ['演化', '本场每打出一张演化弹头，所有演化弹头范围升 1 级：单体→十字→九宫格→行与列→全场。'],
   ];
   const TRAIT_TEXT = {
     explodeOnDeath: '死亡时爆炸，伤害周围 8 格的敌人', split: '死亡时分裂成小怪', shield: '进场带护盾，先扣护盾',
@@ -1149,8 +1279,17 @@
       g.font = G.font(14, '700');
       let upd = [];
       try { upd = d.upgraded && G.UI && G.UI.upgradeDiff ? G.UI.upgradeDiff({ id: d.id, upgraded: true }) : []; } catch (e) { upd = []; }
-      const lines = wrapText(g, d.text || '', pw - 24, 5).concat(upd.map(x => '▲ 已升级：' + x));
-      const kws = KEYWORDS.filter(k => (d.text || '').indexOf(k[0]) >= 0 || (k[0] === '消耗' && d.exhaust) || (k[0] === '保留' && d.retain)).slice(0, 4);
+      // ns1a: `note` = rules that do not fit the 28-character face (caps, edge cases), shown only here
+      // acceptance-ns1a S3: only an item's first line gets the 「· 」 bullet; its wrapped lines are indented under the text
+      const noteLines = [], noteCont = new Set(), bulletW = g.measureText('· ').width;
+      for (const item of d.note ? String(d.note).split('\n') : []) {
+        if (noteLines.length >= 4) break;
+        wrapText(g, item, pw - 24 - bulletW, 4 - noteLines.length).forEach((x, i) => { if (i) noteCont.add(noteLines.length); noteLines.push(i ? x : '· ' + x); });
+      }
+      const textLines = wrapText(g, d.text || '', pw - 24, 5), noteAt = textLines.length;
+      const lines = textLines.concat(noteLines, upd.map(x => '▲ 已升级：' + x));
+      const kwText = (d.text || '') + (d.note || '');
+      const kws = KEYWORDS.filter(k => kwText.indexOf(k[0]) >= 0 || (k[0] === '消耗' && d.exhaust) || (k[0] === '保留' && d.retain)).slice(0, 4);
       const tgt = { cell: '目标：选择一个敌人', lane: '目标：选择一整列', row: '目标：选择一整行', none: '无需目标：再点一次或上滑打出' }[d.target] || '';
       const ph = 20 + lines.length * 21 + (tgt ? 24 : 0) + kws.length * 34 + 10;
       let y = cy + h / 2 + 14;
@@ -1158,7 +1297,11 @@
       y += 14;
       g.textAlign = 'left'; g.textBaseline = 'top';
       g.fillStyle = '#ffffff';
-      lines.forEach((ln) => { g.fillStyle = ln.indexOf('▲') === 0 ? '#ffe14a' : '#ffffff'; g.fillText(ln, px + 12, y); y += 21; });
+      lines.forEach((ln, i) => {
+        const cont = noteCont.has(i - noteAt);
+        g.fillStyle = ln.indexOf('▲') === 0 ? '#ffe14a' : cont || ln.indexOf('· ') === 0 ? 'rgba(200,214,255,0.92)' : '#ffffff';
+        g.fillText(ln, px + 12 + (cont ? bulletW : 0), y); y += 21;
+      });
       if (tgt) { g.font = G.font(12, '700'); g.fillStyle = Col.rgba(color, 0.95); g.fillText(tgt, px + 12, y + 2); y += 24; }
       for (const [kw, tx] of kws) {
         g.font = G.font(12, '900'); g.fillStyle = '#ffe14a'; g.fillText(kw, px + 12, y + 4);
@@ -1273,6 +1416,7 @@
         v.x += (t.x - v.x) * k; v.y += (t.y - v.y) * k; v.rot += (t.rot - v.rot) * k; v.scale += (t.scale - v.scale) * k;
         v.alpha = Math.min(1, v.alpha + dt * 5);
         if (v.shakeT > 0) v.shakeT -= dt;
+        if (v.evoT > 0) v.evoT -= dt;
       });
       const Lr = L(), dp = Lr.discardPile;
       for (let i = S.leaving.length - 1; i >= 0; i--) {
@@ -1298,6 +1442,8 @@
     draw(g) {
       const Lr = L(), m = FX().model, t = FX().time;
       if (G.UI) { G.UI.btns.length = 0; G.UI.layer = 0; }
+      const HPr = G.HudProbe && G.HudProbe.on ? G.HudProbe : null; // ns1a HUD rect probe (tests only)
+      if (HPr) HPr.begin();
       const sh = FX().shakeOffset();
       // energy pips of this frame: their tray is cut out of every board / world layer below
       const pm = pipModel(Lr);
@@ -1308,11 +1454,14 @@
       const z = FX().zoom;
       if (z !== 1) { const cx = Lr.board.x + Lr.board.w / 2, cy = Lr.board.y + Lr.board.h / 2; g.translate(cx, cy); g.scale(z, z); g.translate(-cx, -cy); }
       R().drawBoard(g, Lr);
+      if (HPr) HPr.rec(g, 'board', 'chrome', null, Lr.board.x, Lr.board.y, Lr.board.w, Lr.board.h);
       FX().drawDecals(g);
       R().drawWells(g, Lr, m, t); // m5a gravity wells sit on the board, under the enemies
       // targeting highlights
       if (!S.hover && S.mouseHover && !S.drag) S.hover = S.mouseHover, S.hoverIsMouse = true;
-      let pv = null, bp = null;
+      let pv = null, bp = null, gp = null, mp = null, op = null;
+      if (S.selected != null) { gp = gridPreview(); mp = mirrorPreview(); op = overflowPreview(); }
+      if (gp && gp.cells.length) R().drawCellHighlights(g, Lr, gp.cells, Col.school.lightning || '#c58bff', 0.75 + 0.25 * Math.sin(t * 6), t);
       if (S.selected != null && S.targets.length) {
         const v = viewOf(S.selected);
         const color = v ? (Col.school[v.def.school] || '#44eeff') : '#44eeff';
@@ -1328,6 +1477,10 @@
       // will hit (the tinted fill stays under the enemies) and the laser light path
       if (pv && R().drawCellFrames) R().drawCellFrames(g, Lr, pv, '#ffffff', 1.1);
       if (bp) drawBeamPreview(g, Lr, bp, t);
+      // ns1a: 电网 lines, 全息 mirror copy (cyan frames), 溢流 direction (chevrons up the column)
+      if (gp) drawGridPreview(g, Lr, gp, t);
+      if (mp && mp.cells && R().drawCellFrames) R().drawCellFrames(g, Lr, mp.cells, '#5ff8ff', 0.7 + 0.3 * Math.sin(t * 5));
+      if (op) drawOverflowPreview(g, Lr, op, t);
       R().drawPlayer(g, Lr, m, t);
       FX().drawWorld(g);
       g.restore();
@@ -1352,6 +1505,8 @@
         if (v.delay > 0) continue;
         const sx = v.shakeT > 0 ? Math.sin(v.shakeT * 60) * 4 : 0;
         drawCard(g, v.def, v.x + sx, v.y, cw, ch, v.rot, v.scale, v.alpha, !canAfford(v));
+        if (v.evoT > 0) drawEvoFlash(g, v, cw, ch);
+        if (HPr) probeCard(g, HPr, v, cw, ch);
       }
       if (top) {
         const color = Col.school[top.def.school] || '#44eeff';
@@ -1360,13 +1515,16 @@
         g.restore();
         const sx = top.shakeT > 0 ? Math.sin(top.shakeT * 60) * 4 : 0;
         drawCard(g, top.def, top.x + sx, top.y, cw, ch, top.rot, top.scale, top.alpha, !canAfford(top));
-        if (top.def.target === 'none' && !(S.drag && S.drag.active)) {
+        if (HPr) probeCard(g, HPr, top, cw, ch);
+        if ((top.def.target === 'none' || hintText(top)) && !(S.drag && S.drag.active)) {
           const hr = hintRect(g, top);
+          const hc = hr.warn ? '#ffe14a' : color; // ns1a: "没有连线" / "中间列不投影" stand out
           g.font = G.font(11, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
-          g.fillStyle = hr.inCard ? 'rgba(8,8,26,0.94)' : 'rgba(8,8,26,0.9)'; g.strokeStyle = Col.rgba(color, hr.inCard ? 1 : 0.8); g.lineWidth = hr.inCard ? 1.5 : 1;
+          g.fillStyle = hr.inCard ? 'rgba(8,8,26,0.94)' : 'rgba(8,8,26,0.9)'; g.strokeStyle = Col.rgba(hc, hr.inCard || hr.warn ? 1 : 0.8); g.lineWidth = hr.inCard || hr.warn ? 1.5 : 1;
           g.beginPath(); g.roundRect ? g.roundRect(hr.x, hr.y, hr.w, hr.h, 10) : g.rect(hr.x, hr.y, hr.w, hr.h); g.fill(); g.stroke();
-          g.fillStyle = 'rgba(255,255,255,' + (0.75 + 0.25 * Math.sin(t * 5)) + ')';
+          g.fillStyle = hr.warn ? '#ffe98a' : 'rgba(255,255,255,' + (0.75 + 0.25 * Math.sin(t * 5)) + ')';
           g.fillText(hr.txt, hr.x + hr.w / 2, hr.y + hr.h / 2 + 0.5);
+          if (HPr) HPr.rec(g, 'hint', 'chrome', top.uid, hr.x, hr.y, hr.w, hr.h);
         }
       }
       // flying (played) cards
@@ -1403,6 +1561,7 @@
       drawAimPeek(g, Lr);
       drawOverlay(g, Lr);
       if (G.UI && G.UI.overlay) G.UI.drawOverlay(g, Lr);
+      if (HPr) HPr.end();
     },
     onDown(x, y) {
       if (G.UI && G.UI.overlay) return G.UI.overlayDown(x, y);

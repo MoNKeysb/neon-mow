@@ -17,7 +17,12 @@
   function resetBudget(cs) { cs._budget = { events: 0, hits: 0, kills: 0, exhausted: false }; }
   function exhausted(cs) { return cs._budget.exhausted; }
   function nextUid(cs) { cs._uid += 1; return cs._uid; }
-  function makeCard(cs, id, upgraded) { return { uid: nextUid(cs), id, upgraded: !!upgraded }; }
+  function makeCard(cs, id, upgraded) {
+    const c = { uid: nextUid(cs), id, upgraded: !!upgraded };
+    const d = G.Data.cards[id];
+    if (d && d.evolve) c.evo = (cs.evo && cs.evo[id]) || 1; // ns1a 演化弹头: the battle's shared level for this id
+    return c;
+  }
   function enemies(cs) { return G.Board.enemies(cs.board); }
   function fireHook(cs, name, ...args) {
     G.Hooks.fire(cs, name, ...args);
@@ -42,6 +47,8 @@
     if (ctx.shatter) out.shatter = true; // balance-2: the hit comes from the base shatter rule
     if (ctx.collide) out.collide = true; // m5a: the hit comes from a gravity collision (pull)
     if (ctx.beam) out.beam = true;       // m5b: the hit comes from a laser beam
+    if (ctx.single) out.single = true;   // ns1a: single-target damage of a point-cell card the player played (溢流)
+    if (ctx.overflow) out.overflow = ctx.overflow; // ns1a: the hit is an overflow carry (n = carries so far in this line)
     return out;
   }
 
@@ -148,8 +155,12 @@
     const inf = info(ctx);
     let dmg = Math.floor(amount);
     let crit = !!(ctx && ctx.crit);
-    if (dmg > 0 && e.status.shock > 0) { dmg += e.status.shock; crit = true; }
-    dmg = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyDamage', dmg, e, inf)));
+    // ns1a 溢流: an overflow carry is the remainder of another hit - it never grows (no shock bonus, no modifyDamage)
+    if (!inf.overflow) {
+      if (dmg > 0 && e.status.shock > 0) { dmg += e.status.shock; crit = true; }
+      dmg = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyDamage', dmg, e, inf)));
+    }
+    if (ctx && ctx.cap != null) dmg = Math.min(dmg, Math.max(0, Math.floor(ctx.cap))); // ns1a: chain{cap} (等离子点火)
     dmg = Math.max(0, Math.floor(G.Traits.reduce(cs, e, 'modifyIncoming', dmg, inf)));
     let absorbed = 0;
     if (e.shield > 0) {
@@ -163,7 +174,7 @@
       uid: e.uid, col: e.col, row: e.row, amount: dmg, hpAfter: Math.max(0, e.hp), crit,
       source: inf.source, shielded: absorbed, shield: e.shield,
     });
-    if (e.hp <= 0) { killEnemy(cs, e, inf); return dmg; }
+    if (e.hp <= 0) { inf.overkill = -e.hp; killEnemy(cs, e, inf); return dmg; } // ns1a: overkill = damage past 0 hp
     if (dmg > 0) {
       G.Traits.call(cs, e, 'onHit', dmg, inf);
       if (e.alive) G.Hooks.fire(cs, 'onDamage', e, dmg, inf);
@@ -731,6 +742,7 @@
       powers: {}, units: [],
       relics: (run.relics || []).slice(),
       relicState: JSON.parse(JSON.stringify(run.relicState || {})),
+      evo: {}, // ns1a 演化弹头: card id -> shared level this battle (rebuilt by the journal replay, never saved)
       turn: 0, combo: 0, turnCardsPlayed: 0, lock: null, unitTempAtk: 0, lastAttackers: [], carry: { energy: 0, draw: 0 }, wells: [], prisms: [],
       phase: 'player',
       status: 'playing',
@@ -794,7 +806,7 @@
   // ---------- journal: mid-combat reload (playtest-1 S3) ----------
   // Bump RULES_VERSION whenever a change can make the same (run, encounter, log) play out differently (cards, enemies,
   // relics, combat rules): saved journals from other versions are dropped and the fight restarts (acceptance-m4 M1).
-  const RULES_VERSION = 'end1'; // end1: endless boss chain (G.Run.nextAct endless, endlessScale, random boss from the data pool); m5c: harvest stacks, lightning (high_voltage cost, storm_capacitor)
+  const RULES_VERSION = 'ns1a-e1'; // ns1a-e1: merge of ns1a (5 novel cards, docs/design/ns1a.md) and end1 (endless boss chain: G.Run.nextAct endless, endlessScale, random boss from the data pool); m5c: harvest stacks, lightning (high_voltage cost, storm_capacitor)
   // A combat started from the run's own pending combat (G.Combat.start(run, run.pending.payload.encounter)) appends every
   // accepted action to run.pending.payload.log and saves the run right away:
   //   ['p', handIndex] / ['p', handIndex, col, row]   playCard        ['e'] endTurn        ['w'] debugWin
@@ -880,6 +892,7 @@
     if (card.type === 'attack') { cs.stats.attackCardsPlayed++; cs.stats.attackCards++; }
     card.uid = inst.uid;
     G.Effects.run(cs, card.effects, { target: tgt, card, source: 'card' });
+    if (card.evolve) evolveCards(cs, inst, card);
     if (toExhaust) cs.exhaust.push(inst);
     else cs.discard.push(inst);
     if (cs.status !== 'lost') fireHook(cs, 'onCardPlayed', card, tgt);
@@ -890,6 +903,19 @@
     checkWaveOrWin(cs);
     journal(cs, tgt ? ['p', handIndex, tgt.col, tgt.row] : ['p', handIndex]);
     return { ok: true };
+  }
+
+  // ns1a 演化弹头: playing an evolve card raises the battle's shared level of that id (max = its level count); every
+  // instance of the id (hand, draw, discard, exhaust, the played one) takes the new level. Replays never get here.
+  function evolveCards(cs, inst, card) {
+    const id = inst.id;
+    const lvl = Math.min(card.maxLevel || card.evolve.length, (cs.evo[id] || inst.evo || 1) + 1);
+    cs.evo[id] = lvl;
+    const uids = [];
+    for (const pile of [cs.hand, cs.draw, cs.discard, cs.exhaust, [inst]]) {
+      for (const c of pile) if (c.id === id && c.evo !== lvl) { c.evo = lvl; uids.push(c.uid); }
+    }
+    emit(cs, 'evolve', { id, level: lvl, uids });
   }
 
   function endTurn(cs) {

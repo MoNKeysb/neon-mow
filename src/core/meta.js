@@ -44,13 +44,14 @@
     { id: 'school_laser', name: '新流派：雷射', school: 'laser', cond: { runs: 2 },
       reason: () => '完成 2 局', hint: '完成 2 局解锁', short: ['完成 2 局', '解锁'],
       cards: ['laser_bolt', 'sweep_beam', 'x_beam', 'prism_mark', 'focus_beam', 'charge_up', 'mirror_guard',
-        'photon_reactor', 'prism_array', 'crossfire', 'spectrum_burst', 'diffraction', 'gravity_lens'],
+        'photon_reactor', 'prism_array', 'crossfire', 'spectrum_burst', 'diffraction', 'gravity_lens',
+        'holo_mirror'], // ns1a: 全息投影 is a laser card (players who already have the school get it via catchUp)
       relics: ['focusing_lens', 'charge_crystal', 'mirror_shard', 'afterimage', 'prism_heart'] },
     // playtest-3 S2: the epic cards come in three smaller steps instead of all 10 after the first act-1 boss
     { id: 'epic1', name: '史诗牌·引擎', cond: { any: [{ bossAct1: true }, { runs: 2 }] },
       reason: (st) => (st.bestAct >= 2 || st.wins > 0 ? '击败第 1 幕首领' : '累计打完 2 局'),
       hint: '击败第 1 幕首领或累计打完 2 局解锁', short: ['击败第1幕首领', '或打完2局'],
-      cards: ['storm_core', 'inferno', 'shatter', 'overclock', 'event_horizon', 'laser_matrix'], relics: [] },  // m5a: + event_horizon, m5b: + laser_matrix
+      cards: ['storm_core', 'inferno', 'shatter', 'overclock', 'event_horizon', 'laser_matrix', 'overflow'], relics: [] },  // m5a: + event_horizon, m5b: + laser_matrix, ns1a: + overflow (溢流; grid_link / plasma_ignition / evo_warhead are open from the start, holo_mirror comes with the laser school)
     { id: 'epic2', name: '史诗牌·大招', cond: { any: [{ bossAct2: true }, { runs: 4 }] },
       reason: (st) => (st.bestAct >= 3 || st.wins > 0 ? '击败第 2 幕首领' : '累计打完 4 局'),
       hint: '击败第 2 幕首领或累计打完 4 局解锁', short: ['击败第2幕首领', '或打完4局'],
@@ -136,7 +137,7 @@
     const groups = Array.isArray(l.groups) ? l.groups.filter((g) => g && typeof g === 'object').slice(0, 12).map((g) => ({
       reason: typeof g.reason === 'string' ? g.reason.slice(0, 40) : '', name: typeof g.name === 'string' ? g.name.slice(0, 20) : '',
       school: SCHOOLS.indexOf(g.school) >= 0 ? g.school : undefined,
-      cards: idList(g.cards), relics: idList(g.relics) })) : [];
+      cards: idList(g.cards), relics: idList(g.relics), news: g.news === true ? true : undefined })) : [];
     return { seed: String(l.seed), cards: idList(l.cards || l.ids), relics: idList(l.relics), schools: idList(l.schools).filter((x) => SCHOOLS.indexOf(x) >= 0), groups };
   }
   function sanitizeReveal(r) {
@@ -209,6 +210,16 @@
     if (!out.groups.length) return;
     const r = makeReveal(out.cards, out.relics, out.schools, JSON.parse(JSON.stringify(out.groups)));
     st.reveal = joinReveal(st.reveal && !st.shown[st.reveal.key] ? st.reveal : null, r);
+  }
+
+  // ns1a (advisor Q9): a returning player sees the release's open-from-start cards once in the menu reveal ("本版新牌").
+  // Show only, nothing is unlocked; new players meet them in rewards anyway. Marked in st.shown so it never repeats.
+  const NEWS = { key: 'news_ns1a', name: '本版新牌', reason: '新版本', cards: ['grid_link', 'plasma_ignition', 'evo_warhead', 'holo_mirror'] };
+  function newsGroup(st) {
+    if (st.shown[NEWS.key] || !(st.runs > 0 || st.vet || st.quits > 0)) return null;
+    const c = cards();
+    const ids = NEWS.cards.filter((id) => c[id] && (!CARD_RULE[id] || st.unlocked[id]));
+    return ids.length ? { reason: NEWS.reason, name: NEWS.name, cards: ids, relics: [], news: true } : null;
   }
 
   // ---- conditions ----
@@ -502,10 +513,20 @@
     // condition already held (runs >= 1, an act-1 boss beaten, a veteran) would wait a whole run for content they
     // already earned. Called after the meta loads, after the cloud copy merges in, and after a backup import.
     // The result is queued for the menu reveal (pendingReveal) and synced. -> {cards, relics, schools, groups}
-    catchUp() {
+    // opts.hold: a cloud copy may still merge in (boot inside claude.ai) - a player with no progress here is not yet
+    // known to be new, so the 本版新牌 mark below waits for the catch-up after the merge.
+    catchUp(opts) {
       const st = S();
       const out = grantDue(st);
-      if (out.groups.length) { addReveal(st, out); commit(); }
+      if (out.groups.length) addReveal(st, out);
+      // ns1a (Q9): the release's new open cards join the menu reveal once; not part of the result (nothing unlocked).
+      // A player with no progress yet meets them in play: marked as shown without a reveal (else they would get
+      // "本版新牌" after their first run).
+      const news = newsGroup(st);
+      let quiet = false;
+      if (news) { st.shown[NEWS.key] = true; addReveal(st, { cards: news.cards, relics: [], schools: [], groups: [news] }); }
+      else if (!st.shown[NEWS.key] && !(opts && opts.hold)) { st.shown[NEWS.key] = true; quiet = true; }
+      if (out.groups.length || news || quiet) commit();
       return out;
     },
     // hotfix-m5a (acceptance-m5a suggestion 5) / acceptance-m5a-2 S2-1: an abandoned run ("放弃本局", or a new game over

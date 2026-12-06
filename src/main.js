@@ -144,7 +144,9 @@
   // finished runs or a veteran, event_horizon / black_hole in epic batches already earned) unlock now, not after the
   // next run. The menu plays the reveal (G.Meta.pendingReveal). Again after the cloud copy merges in (initCloudSave)
   // and after a backup import (G.Save.Backup.apply).
-  if (G.Meta && !DEMO) { try { G.Meta.catchUp(); } catch (e) { console.warn('meta catch-up failed:', e && e.message); } }
+  // ns1a: inside claude.ai the cloud copy merges in later; the 本版新牌 decision for a player with no local progress waits for it
+  const cloudLater = typeof window !== 'undefined' && !!window.claude && typeof window.claude.use === 'function';
+  if (G.Meta && !DEMO) { try { G.Meta.catchUp({ hold: cloudLater }); } catch (e) { console.warn('meta catch-up failed:', e && e.message); } }
 
   function startDemo() {
     G.Screens.go('battle', { source: G.Demo.createSource({ autoplay: true, seed: 7 }) });
@@ -262,6 +264,8 @@
       go: (name, ctx) => G.Screens.go(name, ctx),
       newRun: (seed) => Flow.newGame(seed),
       buttons: () => (G.UI ? G.UI.cssButtons() : []),
+      // ns1a HUD probe: switch it on, then read the rects of the last drawn battle frame (tests/e2e/hud-overlap)
+      hud(on) { if (!G.HudProbe) return null; if (on != null) G.HudProbe.on = !!on; return G.HudProbe.last.slice(); },
       fps: 0,
       // endless-1 e2e: jump the current run to act `act` (default: the last act), standing next to the boss, and enter
       // the boss fight. Debug only (#debug).

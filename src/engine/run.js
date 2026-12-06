@@ -39,6 +39,8 @@
     secondSchoolMin: 2,
     freshness: { mult: 0.5, min: 0.125 }, // a card already offered this run: weight x mult per time seen, never below min
     shatter: { pct: 0.2, min: 2 }, // base rule: a frozen enemy that dies deals round(maxHp x pct) to the 8 cells around it
+    overflow: { maxCarries: 6 },   // ns1a 溢流: carries per line (6 = a whole column; nerf step 1 = 2, docs/design/ns1a.md §9.3)
+    plasmaCap: 20,                 // ns1a 等离子点火: each lightning hit deals at most this (advisor Q11)
     thawGuard: true,           // balance-3: a freeze that runs out leaves the enemy immune to freeze through its next enemy turn
     frostChill: true,          // balance-4: a freeze that can't land (thaw guard / freeze resist) gives weak instead...
     frostChillCap: 1,          // ...topping weak up to at most this many stacks

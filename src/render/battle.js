@@ -9,6 +9,10 @@
   // 画质 (src/render/gfx.js): G.EnemyArt in 高, null in 低 - every visual-1 art path asks this, so 低 draws the m5c look
   const ART = () => (G.Gfx ? G.Gfx.art() : G.EnemyArt);
   const HI = () => !G.Gfx || G.Gfx.high;
+  // ns1a HUD probe (src/render/hud-probe.js): labels an enemy's readable parts (group 'label', owner = uid)
+  const HP = () => G.HudProbe;
+  function lab(g, id, uid, x, y, w, h) { if (HP() && HP().on) HP().rec(g, id + ':' + uid, 'label', uid, x, y, w, h); }
+  function labText(g, id, uid, txt, x, y) { if (HP() && HP().on) HP().text(g, id + ':' + uid, 'label', uid, txt, x, y); }
 
   G.Canvas.onResize(() => { for (const k in spriteCache) delete spriteCache[k]; gridCache = null; ringCache = null; boardFx = null; });
 
@@ -238,6 +242,7 @@
     glyph(g, 'shield', x + 7, y, 8, '#9fd4ff');
     g.fillStyle = '#e6f4ff'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(txt, x + 12, y + 0.5);
     g.restore();
+    return { x, y: y - h / 2, w, h };
   }
 
   function easeOutBack(t) { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); }
@@ -391,6 +396,7 @@
       cx += widths[i];
     });
     g.restore();
+    return { x: bx, y: by, w, h };
   }
 
   // build the sprites an enemy will need (base, hit/death silhouette) when it spawns, not on its first hit
@@ -570,8 +576,11 @@
       // them), 2 = hp bars / numbers, shield chips, status icons, trait badges, crowns, intents - on top of every sprite.
       // R.traceOrder = true records [pass, uid] in R.drawOrder (e2e: tests/e2e/visual-order.e2e.js).
       const ord = depthOrder(L, list), trace = R.traceOrder ? (R.drawOrder = []) : null;
-      for (let ph = 0; ph < 3; ph++)
-      for (let i = 0; i < ord.length; i++) {
+      // R.labelsSinglePass (debug only, the hud-overlap self-check): the old one-pass order (sprite, then its labels,
+      // enemy by enemy) - a neighbour's sprite then covers labels; the e2e must catch it
+      const NE = ord.length, one = !!R.labelsSinglePass;
+      for (let s = 0; s < 3 * NE; s++) {
+        const ph = one ? s % 3 : Math.floor(s / NE), i = one ? Math.floor(s / 3) : s % NE;
         const e = ord[i];
         const def = e.defObj;
         const p = enemyPos(L, e);
@@ -648,6 +657,9 @@
         g.globalAlpha = alpha;
         if (ph === 0 && !art) continue;
         if (trace && ph < 2) trace.push([ph, e.uid]);
+        // ns1a HUD probe: the sprite's real drawn extent (every image drawn for it in pass 1, ice shell included)
+        const probeSpr = ph === 1 && HP() && HP().on && e.dying <= 0 && e.spawnT >= 1;
+        if (probeSpr) HP().accBegin(g);
         if (art && ph < 2) {
           // visual-1: layered art. Hit = squash-and-stretch + rattling parts + white-hot silhouette; death = the parts
           // break apart. 2.5D: hovering over a contact shadow + glow pool, nearer rows a touch larger / brighter.
@@ -753,6 +765,7 @@
             g.globalCompositeOperation = 'source-over';
           }
         }
+        if (probeSpr) HP().accEnd(g, 'sprite:' + e.uid, e.uid);
         if (ph === 1 && e.status.shock > 0 && e.dying <= 0 && ((time * 20 + e.seed * 7) | 0) % 3 === 0) {
           g.globalAlpha = 0.9; g.globalCompositeOperation = 'lighter';
           g.strokeStyle = '#d6a6ff'; g.lineWidth = 1.3;
@@ -779,13 +792,17 @@
           g.strokeStyle = 'rgba(90,184,255,0.85)'; g.lineWidth = 2;
           g.beginPath(); g.arc(x, y, cell * 0.44 * Math.min(1.3, sz), 0, Math.PI * 2); g.stroke();
           g.restore();
-          shieldChip(g, x - cell * 0.5 + 2, p.y - cell * 0.05, e.shield);
+          const sc = shieldChip(g, x - cell * 0.5 + 2, p.y - cell * 0.05, e.shield);
+          lab(g, 'shield', e.uid, sc.x, sc.y, sc.w, sc.h);
         }
         // hp: always visible (playtest: 7 hp and 5 hp enemies must look different). Normal enemies: thin bar + the
         // number at its right end; elites / boss: wider bar with the number above it.
         const normal = tier === 'normal';
         const bw = normal ? cell * 0.42 : cell * 0.62 * Math.min(1.3, sz);
-        const bx = normal ? x - bw / 2 - cell * 0.09 : x - bw / 2, by = p.y + cell * 0.36 * Math.min(1.25, sz);
+        // ns1a (hud-overlap R4): never below the bottom row's resting bar - the row-6 attack lunge used to carry the bar and
+        // number into the pip tray, which clips them out; and (small boards) an elite's wide bar stays clear of the status
+        // row of the enemy below (that row starts at 0.62 cell - 6 under this centre)
+        const bx = normal ? x - bw / 2 - cell * 0.09 : x - bw / 2, by = Math.min(p.y + cell * 0.36 * Math.min(1.25, sz), L.board.y + L.board.h - cell * 0.14, p.y + cell * 0.62 - 11);
         if (e.maxHp > 0) {
           const k = Math.max(0, Math.min(1, e.hp / e.maxHp));
           g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(bx - 1, by - 1, bw + 2, 5);
@@ -793,8 +810,9 @@
           g.fillStyle = k > 0.5 ? '#5dff9a' : k > 0.25 ? '#ffd44a' : '#ff4a6a';
           g.fillRect(bx, by, bw * k, 3);
           const hpTxt = Math.max(0, Math.ceil(e.hp));
-          if (!normal) outlined(g, hpTxt, x, by - 6, 11, '#ffffff', 'center');
-          else outlined(g, hpTxt, bx + bw + 2.5, by + 1.5, 10, k < 1 ? '#ffffff' : '#d8ffe4', 'left');
+          if (!normal) { outlined(g, hpTxt, x, by - 6, 11, '#ffffff', 'center'); labText(g, 'hpNum', e.uid, hpTxt, x, by - 6); }
+          else { outlined(g, hpTxt, bx + bw + 2.5, by + 1.5, 10, k < 1 ? '#ffffff' : '#d8ffe4', 'left'); labText(g, 'hpNum', e.uid, hpTxt, bx + bw + 2.5, by + 1.5); }
+          lab(g, 'hpBar', e.uid, bx - 1, by - 1, bw + 2, 5);
         }
         // boss / elite name plate
         if (tier === 'boss' && def.name) {
@@ -803,6 +821,7 @@
           g.fillStyle = 'rgba(10,4,20,0.85)'; g.fillRect(x - tw / 2, ny - 7, tw, 14);
           g.strokeStyle = color; g.lineWidth = 1; g.strokeRect(x - tw / 2 + 0.5, ny - 6.5, tw - 1, 13);
           g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(def.name, x, ny + 0.5);
+          lab(g, 'name', e.uid, x - tw / 2, ny - 7, tw, 14);
         }
         // on-grid hints (qa Q7 / enemies.md "提示")
         const trs = e.traits && e.traits.length ? e.traits : (def.traits || []);
@@ -813,11 +832,12 @@
           g.beginPath(); g.roundRect ? g.roundRect(L.board.x + e.col * cell + 2, L.board.y + e.row * cell + 2, cell - 4, cell - 4, 6) : g.rect(L.board.x + e.col * cell + 2, L.board.y + e.row * cell + 2, cell - 4, cell - 4); g.stroke();
           g.restore();
           outlined(g, e.row >= lastRow ? '自爆!' : '下回合自爆', x, p.y - r0 - 4, 10, blink > 0.5 ? '#ff5a78' : '#ffd0d8', 'center');
+          labText(g, 'selfDestruct', e.uid, e.row >= lastRow ? '自爆!' : '下回合自爆', x, p.y - r0 - 4);
         }
         if (!frozen && trs.indexOf('spawner') >= 0) {
           const max = def.spawnMax != null ? def.spawnMax : Infinity, left = max - (e.spawned || 0);
           const n = Math.min(def.spawnCount != null ? def.spawnCount : 1, left);
-          if (n > 0) outlined(g, '+' + n, x + r0 * 0.9, p.y - r0 * 0.75, 11, '#b6ff6a', 'center');
+          if (n > 0) { outlined(g, '+' + n, x + r0 * 0.9, p.y - r0 * 0.75, 11, '#b6ff6a', 'center'); labText(g, 'spawn', e.uid, '+' + n, x + r0 * 0.9, p.y - r0 * 0.75); }
         }
         if (def.ranged || e.ranged) {
           const cx0 = x - r0 * 0.95, cy0 = p.y + r0 * 0.55, cr = 4.5;
@@ -828,14 +848,15 @@
           g.stroke(); g.restore();
         }
         // tier marks: elite = gold crown, boss = big pink crown
-        if (tier === 'elite') crown(g, x, p.y - r0 - 8, 12, '#ffcc33');
-        else if (tier === 'boss') crown(g, x, p.y - r0 - 8, 18, '#ff5ad8');
+        if (tier === 'elite') { crown(g, x, p.y - r0 - 8, 12, '#ffcc33'); lab(g, 'crown', e.uid, x - 6.75, p.y - r0 - 8 - 12 * 0.32 - 0.75, 13.5, 12 * 0.62 + 1.5); }
+        else if (tier === 'boss') { crown(g, x, p.y - r0 - 8, 18, '#ff5ad8'); lab(g, 'crown', e.uid, x - 9.75, p.y - r0 - 8 - 18 * 0.32 - 0.75, 19.5, 18 * 0.62 + 1.5); }
         // boss intent (pattern step announced at the start of the player turn)
         const it = model.intents && model.intents[e.uid];
         if (it) {
           let iy = p.y - r0 - (tier === 'boss' ? 18 : 10);
           if (iy - 30 < L.board.y - 4) iy = by + (tier === 'boss' ? 50 : 34);
-          intentPlate(g, L, x, iy, it, color, time);
+          const ib = intentPlate(g, L, x, iy, it, color, time);
+          lab(g, 'intent', e.uid, ib.x, ib.y, ib.w, ib.h);
         }
         // lock-on reticle
         if (model.lockUid === e.uid) {
@@ -850,10 +871,12 @@
         const iy = p.y - cell * 0.38;
         for (const st of STATUS_KEYS.concat(Object.keys(e.status).filter(k => !STATUS_COLOR[k]))) {
           const v = e.status[st];
-          if (!(v > 0) || ix > x + cell * 0.3) continue;
+          // ns1a (hud-overlap R3): the last icon also has to end before the neighbour's first one (small boards)
+          if (!(v > 0) || ix > x + cell * 0.3 || ix + 18 > x + cell * 0.62) continue;
           if (STATUS_COLOR[st]) glyph(g, st, ix + 5, iy, 10, STATUS_COLOR[st]);
           else glyph(g, 'gold', ix + 5, iy, 9, '#d8deff'); // status the renderer doesn't know yet: neutral diamond + count
           outlined(g, v, ix + 10.5, iy + 1, 10, '#ffffff', 'left');
+          if (HP() && HP().on) { const tw = g.measureText(String(v)).width; lab(g, 'status-' + st, e.uid, ix, iy - 6, 10.5 + tw + 1.5, 12); }
           ix += 18;
         }
         // intent: contact-row / ranged attacker shows its attack
@@ -861,6 +884,7 @@
           const atk = e.atk != null ? e.atk : def.atk;
           if (atk) {
             outlined(g, atk, x + cell * 0.46, iy + 1, 11, '#ff6a80', 'right');
+            if (HP() && HP().on) { const tw = g.measureText(String(atk)).width; const aw = Math.max(18.5, tw); lab(g, 'atk', e.uid, x + cell * 0.46 - aw, iy - 6.5, aw, 13); }
             glyph(g, 'sword', x + cell * 0.46 - 14, iy, 9, '#ff3b5c');
           }
         }
@@ -971,8 +995,11 @@
         // acceptance suggestion 1: a badge on the fortress's lower edge (above the fortress it sat on the bottom-row
         // enemy's hp number; below it, small phones have the hand right there). Kept in 画质 低 too (readability fix).
         g.font = G.font(10, '900');
-        shieldChip(g, p.x - (g.measureText(String(model.block)).width + 17) / 2, p.y + p.r * 0.9, model.block);
+        const bc = shieldChip(g, p.x - (g.measureText(String(model.block)).width + 17) / 2, p.y + p.r * 0.9, model.block);
+        if (HP() && HP().on) HP().rec(g, 'base:block', 'chrome', 'base', bc.x, bc.y, bc.w, bc.h);
       }
+      // ns1a HUD probe: the fortress body (its shield bubble is additive light, like the enemies' auras)
+      if (HP() && HP().on) { const br = p.r + 4; HP().rec(g, 'base', 'chrome', 'base', p.x - br, p.y - br, br * 2, br * 2); }
       // units (up to 6): fixed slots flanking the player, fly out from the core when summoned
       if (model.units && model.units.length) {
         for (const u of model.units) {
@@ -997,6 +1024,11 @@
           else g.drawImage(enemySprite((ud && ud.shape) || 'triangle', color, 25, 'base', 3), ux - size / 2, uy - size / 2, size, size);
           const atk = (u.atk || 0) + (u.tempAtk || 0);
           if (k >= 1 && atk) outlined(g, atk, ux + 10, uy + 9, u.pop > 0 ? 11 : 9, u.tempAtk || u.pop > 0 ? '#ffe14a' : '#d8ffe0', 'center');
+          if (HP() && HP().on && k >= 1) { // ns1a HUD probe: the unit's art (高 draws it at 1.2x) and its attack number
+            const us = ART() && ART().hasUnit(u.unit) ? size * 1.2 : size, own = 'unit' + (u.slot || 0);
+            HP().rec(g, 'unit:' + (u.slot || 0), 'chrome', own, ux - us / 2, uy - us / 2, us, us);
+            if (atk) HP().text(g, 'unit:' + (u.slot || 0) + ':atk', 'chrome', own, atk, ux + 10, uy + 9);
+          }
         }
       }
     },
@@ -1006,6 +1038,8 @@
       bg.addColorStop(0, 'rgba(10,6,30,0.95)'); bg.addColorStop(1, 'rgba(10,6,30,0.55)');
       g.fillStyle = bg; g.fillRect(0, 0, t.w, t.y + t.h);
       g.fillStyle = 'rgba(68,238,255,0.5)'; g.fillRect(0, t.y + t.h - 1, t.w, 1);
+      const probe = HP() && HP().on;
+      if (probe) HP().rec(g, 'topbar', 'chrome', null, 0, t.y, t.w, t.h);
       g.save(); g.translate(0, t.y);
       // HP
       const hx = 12, hy = 14, hw = 128, hh = 14;
@@ -1019,12 +1053,15 @@
       g.strokeStyle = 'rgba(255,90,140,0.8)'; g.lineWidth = 1; g.strokeRect(hx + 18.5, hy + 0.5, hw - 1, hh - 1);
       g.font = G.font(11, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillStyle = '#fff'; g.fillText(Math.max(0, model.hp | 0) + ' / ' + (model.maxHp | 0), hx + 18 + hw / 2, hy + hh / 2 + 0.5);
+      if (probe) HP().rec(g, 'top:hp', 'top', null, hx, hy, hw + 18, hh);
       // block + turn line
       g.textAlign = 'left'; g.font = G.font(11, '700');
       let lx = hx + 18;
       if (model.block > 0) { glyph(g, 'shield', lx + 5, hy + 27, 11, '#5ab8ff'); g.fillStyle = '#9fd4ff'; g.fillText(model.block, lx + 13, hy + 27.5); lx += 38; }
+      if (probe && model.block > 0) HP().rec(g, 'top:block', 'top', null, hx + 18, hy + 21, 36, 13);
       g.fillStyle = 'rgba(200,210,255,0.65)';
       g.fillText('回合 ' + (model.turn || 1), lx, hy + 27.5);
+      if (probe) HP().text(g, 'top:turn', 'top', null, '回合 ' + (model.turn || 1), lx, hy + 27.5);
       // powers: small icons with stack counts after the turn label (tap -> list)
       const pids = Object.keys(model.powers || {}).filter(id => model.powers[id]);
       R.powerRect = null;
@@ -1037,9 +1074,14 @@
           const id = pids[i], ft = model.powerFlash && model.powerFlash[id] != null ? Math.max(0, 1 - (time - model.powerFlash[id]) / 0.6) : 0;
           G.UI.powerIcon(g, id, px0 + 8, hy + 27, 16, { flash: ft });
           outlined(g, model.powers[id], px0 + 15, hy + 32, 9, '#ffe0f8', 'center');
+          if (probe) { const cw = g.measureText(String(model.powers[id])).width; HP().rec(g, 'top:power:' + i, 'top', null, px0, hy + 19, Math.max(16, 15 + cw / 2), 18.5); }
           px0 += 22;
         }
-        if (pids.length > n) { g.font = G.font(10, '900'); g.fillStyle = '#ff8af0'; g.textAlign = 'left'; g.fillText('+' + (pids.length - n), px0, hy + 27.5); px0 += 18; }
+        if (pids.length > n) {
+          g.font = G.font(10, '900'); g.fillStyle = '#ff8af0'; g.textAlign = 'left'; g.fillText('+' + (pids.length - n), px0, hy + 27.5);
+          if (probe) HP().text(g, 'top:power:more', 'top', null, '+' + (pids.length - n), px0, hy + 27.5);
+          px0 += 18;
+        }
         R.powerRect = { x: x0 - 4, y: t.y + hy + 4, w: Math.max(48, px0 - x0 + 8), h: 48 };
       }
       // energy orb (center)
@@ -1057,16 +1099,19 @@
       g.fillText(model.energy, ex, ey + 1);
       g.font = G.font(10, '700'); g.fillStyle = 'rgba(255,230,120,0.8)';
       g.fillText('能量', ex, ey + er + 5);
+      if (probe) HP().rec(g, 'top:energy', 'top', null, ex - er - 1.25, ey - er - 1.25, er * 2 + 2.5, er * 2 + 1.25 + 11);
       // right: wave + gold (the corner speaker button sits at the far right, see G.Audio.drawButton)
       const rx = t.w - 60;
       g.textAlign = 'right';
       g.font = G.font(12, '800'); g.fillStyle = '#ff7ad0';
       g.fillText('波次 ' + (model.wave || 1) + '/' + (model.waveTotal || 1), rx, 20);
+      if (probe) HP().text(g, 'top:wave', 'top', null, '波次 ' + (model.wave || 1) + '/' + (model.waveTotal || 1), rx, 20);
       g.font = G.font(12, '800'); g.fillStyle = '#ffe14a';
       const gs = String(model.gold | 0);
       g.fillText(gs, rx, 40);
       const gw = g.measureText(gs).width;
       glyph(g, 'gold', rx - 8 - gw, 40, 11, '#ffe14a');
+      if (probe) HP().rec(g, 'top:gold', 'top', null, rx - 14 - gw, 33, gw + 14, 14);
       // endless-1: 「无尽 · 第 N 战」 on the gold line, between the energy orb and the gold (shorter / left out when the
       // gold number leaves no room). R.endlessRect: its box in logical units (tests/e2e/endless.e2e.js overlap check)
       R.endlessRect = null;
@@ -1088,6 +1133,7 @@
     },
     drawQueue(g, L, model, time) {
       const q = L.queue;
+      if (HP() && HP().on) HP().rec(g, 'queue', 'chrome', null, q.x, q.y, q.w, q.h);
       const n = model.queueCount | 0;
       // relic bar: small icons at the left end of the strip (tap -> list), flash when they trigger
       const rel = model.relics || [];

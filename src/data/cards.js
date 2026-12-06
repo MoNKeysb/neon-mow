@@ -157,6 +157,25 @@
   add({ id: 'ice_prism', name: '冰晶折射', cost: 1, type: 'attack', school: 'laser', rarity: 'uncommon', target: 'lane', text: '光束 6 伤并冻结 1 层；冻结的敌人会折射光束。', effects: [{ op: 'beam', dirs: ['col'], amount: 6, refractFrozen: true, status: 'freeze', stacks: 1 }], upgrade: { text: '光束 8 伤并冻结 1 层；冻结的敌人会折射光束。', patch: { '0.amount': 8 } } });
   add({ id: 'laser_turret', name: '激光炮台', cost: 2, type: 'skill', school: 'laser', rarity: 'uncommon', target: 'none', text: '召唤激光炮台：每回合向敌人最多的列发射光束。', effects: [{ op: 'summon', unit: 'laser_turret', n: 1 }], upgrade: { cost: 1 } });
 
+  // ---- ns1a 新奇牌 (docs/design/ns1a.md, cards.md §12) ----
+  add({ id: 'grid_link', name: '电网连线', cost: 2, type: 'attack', school: 'lightning', rarity: 'uncommon', target: 'none', text: '同行或同列的感电敌人两两连线，线上敌人各受 5 伤害。', note: '同一行或同一列有 2 个以上感电敌人时，首尾之间连一条线，中间的格子都算；每个敌人只受一次伤害。没有线时什么都不发生。', effects: [{ op: 'damage', area: { type: 'shockLines' }, amount: 5 }], upgrade: { text: '同行或同列的感电敌人两两连线，线上敌人各受 7 伤害。', patch: { '0.amount': 7 } } });
+  add({ id: 'plasma_ignition', name: '等离子点火', cost: 1, type: 'power', school: 'lightning', rarity: 'uncommon', target: 'none', text: '燃烧又感电的敌人死亡：闪电命中 3 个，伤害=燃烧层数。', note: '闪电每击至多 20 伤害；每回合最多触发 8 次。', effects: [{ op: 'addPower', power: 'plasma_ignition', stacks: 1 }], upgrade: { text: '燃烧又感电的敌人死亡：闪电命中 4 个，伤害=燃烧层数。', patch: { '0.stacks': 2 } } });
+  add({ id: 'holo_mirror', name: '全息投影', cost: 1, type: 'skill', school: 'laser', rarity: 'uncommon', target: 'none', text: '下张单格/单列牌在镜像处再结算一次（中间列不算）。', note: '镜像 = 左右对称的列、同一行。打在中间列时不消耗，留给下一张；能力牌不算。叠几层就管几张。', effects: [{ op: 'addPower', power: 'holo_mirror', stacks: 1 }], upgrade: { retain: true, text: '保留。下张单格/单列牌在镜像处再结算一次（中间列不算）。' } });
+  add({ id: 'overflow', name: '溢流', cost: 2, type: 'power', school: 'neutral', rarity: 'rare', target: 'none', minAct: 2, text: '单体牌击杀时，溢出的伤害传给同列后方最近的敌人。', note: '只算你打出的点选单个敌人的伤害；传过去时不再加感电和增伤，护甲、护盾照扣；能一路往后传。', effects: [{ op: 'addPower', power: 'overflow', stacks: 1 }], upgrade: { cost: 1 } });
+  // 演化弹头: `evolve` = the 5 levels (G.Cards.resolve picks one by the instance's `evo`); top-level text / effects = level 1
+  function evoLevels(n, last) {
+    const tail = '打出后本场所有演化弹头范围升级。';
+    return [
+      { text: '造成 ' + n + ' 伤害。' + tail, effects: [{ op: 'damage', area: 'single', amount: n }] },
+      { text: '十字 ' + n + ' 伤害。' + tail, effects: [{ op: 'damage', area: 'cross', amount: n }] },
+      { text: '九宫格 ' + n + ' 伤害。' + tail, effects: [{ op: 'damage', area: 'splash', amount: n }] },
+      { text: '所在行与列 ' + n + ' 伤害。' + tail, effects: [{ op: 'damage', area: { type: 'rowLane' }, amount: n }] },
+      { text: '全场 ' + last + ' 伤害。演化弹头已满级。', target: 'none', effects: [{ op: 'damage', area: 'all', amount: last }] },
+    ];
+  }
+  const EVO = evoLevels(6, 5), EVO_UP = evoLevels(8, 6);
+  add({ id: 'evo_warhead', name: '演化弹头', cost: 1, type: 'attack', school: 'neutral', rarity: 'uncommon', target: 'cell', text: EVO[0].text, note: '等级本场共享：单体 → 十字 → 九宫格 → 行与列 → 全场。', effects: EVO[0].effects, evolve: EVO, upgrade: { text: EVO_UP[0].text, effects: EVO_UP[0].effects, evolve: EVO_UP } });
+
   // ---- units (cards.md §5.1). fire / lockFire: effect lists; amount 'atk' = the unit's atk + cs.unitTempAtk ----
   U.scrap_bot = { id: 'scrap_bot', name: '拼装机器人', text: '打离你最近的敌人。', atk: 3, aim: 'front', fire: [{ op: 'damage', area: 'single', amount: 'atk' }], shape: 'square', color: '#b8c4d6' };
   U.spark_drone = { id: 'spark_drone', name: '火花无人机', text: '打离你最近的敌人。', atk: 2, aim: 'front', fire: [{ op: 'damage', area: 'single', amount: 'atk' }], shape: 'triangle', color: '#ffd84d' };

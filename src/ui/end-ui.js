@@ -83,6 +83,7 @@
     if (gr.cards.length > 3) parts.push(gr.cards.length + ' 张' + (gr.name || '新卡'));
     else if (gr.cards.length) parts.push(gr.cards.map(cardName).join('、'));
     if (gr.relics.length) parts.push('遗物 ' + gr.relics.map((id) => relicDef(id).name || id).join('、'));
+    if (gr.news) return gr.reason + ' → ' + parts.join('、') + '（已开放）'; // ns1a: 本版新牌 (show only, G.Meta NEWS)
     return gr.reason + ' → ' + (gr.reason === '每局保底' ? '提前解锁 ' : '解锁 ') + parts.join('、');
   }
   const MAX_LINES = 10; // reason rows at most (the 10th says "…另有 N 项" when there are more groups)

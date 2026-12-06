@@ -187,6 +187,7 @@
     return f.op === 'status' || d.id === 'flame_turret';
   }
   const STATUS_FX = { freeze: '#7fe8ff', burn: '#ff8a2a', shock: '#c58bff' };
+  const PLASMA = '#ff6ad0', HOLO = '#5ff8ff', OVERFLOW = '#ffb066'; // ns1a
   function cardSchool(card) { try { const d = card && FX.cardDef(card); return (d && d.school) || ''; } catch (e) { return ''; } }
   // visual-1: each school leaves its own signature in every kill (cheap: a few particles / one effect; thinned when mowing)
   function schoolKill(p, color, cell, many, kdx, kdy) {
@@ -272,6 +273,7 @@
     turnStart: 0.25, enemyTurn: 0.35, won: 0.3, lost: 0.3, relicTrigger: 0.05, draw: 0, discard: 0, energy: 0, combatStart: 0,
     gravity: 0.08, collide: 0.02, wellSpawn: 0.25, wellTick: 0.12, wellCollapse: 0.3, // m5a gravity
     prism: 0.04, prismFade: 0.02, // m5b laser (beam timing comes from annotate)
+    mirror: 0.16, overflow: 0.12, evolve: 0.08, // ns1a 全息投影 / 溢流 / 演化弹头
   };
   const AREA_LEAD = { all: 0.14, lane: 0.05, pierce: 0.05, row: 0.05 };
   function annotate(batch) {
@@ -610,6 +612,20 @@
         G.Audio.play('beam'); shake(6, 0.18, fromLeft ? 1 : -1, 0); hitstop(0.03);
         return;
       }
+      if (k === 'shockLines') {
+        // ns1a 电网连线: a crackling bolt along every line (endpoints = the outer shocked enemies), the line cells flash
+        const vio = STATUS_FX.shock;
+        for (const ln of ev.lines || []) {
+          const a = cc(ln.c0, ln.r0), z = cc(ln.c1, ln.r1), n = Math.max(1, Math.abs(ln.c1 - ln.c0) + Math.abs(ln.r1 - ln.r0));
+          const pts = [];
+          for (let i = 0; i <= n; i++) pts.push({ x: a.x + (z.x - a.x) * i / n, y: a.y + (z.y - a.y) * i / n });
+          lightning(pts, vio, 0.03);
+          if (HI()) { ring(a.x, a.y, 4, b.cell * 0.45, 0.25, vio, 3); ring(z.x, z.y, 4, b.cell * 0.45, 0.25, vio, 3); }
+        }
+        cellFlash(cells, vio, 0.3);
+        if ((ev.lines || []).length) { G.Audio.play('zap'); shake(4, 0.14); hitstop(0.02); }
+        return;
+      }
       cellFlash(cells, color, 0.35);
       if (k === 'splash' || k === 'cross') {
         const tp = action.target ? cc(action.target.col, action.target.row) : cc(cells[0].col, cells[0].row);
@@ -620,6 +636,20 @@
       const pts = (ev.path || []).map(c => cc(c.col, c.row));
       if (!pts.length) return;
       const Lr = L();
+      if (ev.kind === 'plasma') {
+        // ns1a 等离子点火: the arc leaves the dead enemy's cell (not the player), orange-violet, with a small burst there
+        const o = ev.from ? cc(ev.from.col, ev.from.row) : pts[0];
+        pts.unshift(o);
+        const bolt = lightning(pts, PLASMA, 0.06);
+        bolt.st = 'burn';
+        ring(o.x, o.y, 4, Lr.board.cell * 0.7, 0.3, PLASMA, 4);
+        if (HI()) {
+          P.burst(o.x, o.y, { n: 8, color: '#ffb066', kind: 'spark', speed: [90, 240], life: [0.15, 0.35] });
+          P.burst(o.x, o.y, { n: 1, color: '#c58bff', kind: 'glow', speed: [0, 0], life: [0.25, 0.3], size: [Lr.board.cell * 0.8, Lr.board.cell] });
+        }
+        G.Audio.play('zap');
+        return;
+      }
       pts.unshift({ x: Lr.player.x, y: Lr.player.y - Lr.player.r });
       // fx-3: status chains take the status colour (霜弧 cyan, 等离子弧 orange); the hits / kills of this card follow it
       const sc = ev.__st && STATUS_FX[ev.__st];
@@ -1138,6 +1168,38 @@
     },
     // balance-4 冻不住就冻僵: the freeze couldn't land (thaw guard / freeze resist) -> weak instead. Same grey-violet as
     // the weak status icon, a few slow frost motes, no ring / no freeze sound: quieter than a real freeze.
+    // ns1a 全息投影: a light plane stands on the middle column; a ghost of the card's hit point flies across it to the
+    // mirror cell, where the copy resolves (its own area / hit events follow). 低: plane + ring only; 减少闪光: dimmer
+    mirror(ev) {
+      const Lr = L(), b = Lr.board, cell = b.cell;
+      const a = cc(ev.from.col, ev.from.row), z = cc(ev.to.col, ev.to.row), mx = b.x + b.w / 2;
+      const y0 = ev.kind === 'lane' ? b.y : Math.max(b.y, a.y - cell * 1.1), y1 = ev.kind === 'lane' ? b.y + b.h : Math.min(b.y + b.h, a.y + cell * 1.1);
+      fx({ k: 'holo', x: mx, y0, y1, w: cell * 0.5, color: HOLO, life: 0.55 });
+      if (HI()) {
+        fx({ k: 'trail', x0: a.x, y0: a.y, x1: z.x, y1: z.y, color: HOLO, life: 0.3 });
+        P.burst(mx, (y0 + y1) / 2, { n: 10, color: '#c8fdff', kind: 'spark', speed: [40, 160], life: [0.2, 0.45], spread: 6.3 });
+      }
+      ring(z.x, z.y, 4, cell * 0.75, 0.32, HOLO, 4);
+      addText(z.x, z.y - cell * 0.62, '镜像', { size: 12, color: '#bffcff', life: 0.8 });
+      G.Audio.play('beam');
+    },
+    // ns1a 溢流: the leftover damage shoots up the column as an amber bolt carrying its number
+    overflow(ev) {
+      const cell = L().board.cell, a = cc(ev.from.col, ev.from.row);
+      if (!ev.to) { ring(a.x, a.y, 4, cell * 0.4, 0.2, OVERFLOW, 2); return; }
+      const z = cc(ev.to.col, ev.to.row);
+      const pr = projectile(a.x, a.y, z.x, z.y, OVERFLOW, 0.14); pr.heavy = true;
+      addText((a.x + z.x) / 2 + cell * 0.32, (a.y + z.y) / 2, '溢 ' + ev.amount, { size: 13, color: '#ffd2a0', life: 0.7, glow: HI() ? OVERFLOW : null });
+      if (HI()) P.burst(a.x, a.y - cell * 0.3, { n: 6, color: OVERFLOW, kind: 'spark', speed: [80, 200], life: [0.12, 0.3], angle: -Math.PI / 2, spread: 0.8 });
+    },
+    // ns1a 演化弹头: the battle level went up (the hand faces redraw from cs; battle-ui flashes the cards)
+    evolve(ev) {
+      const Lr = L(), R = G.Cards && G.Cards.ROMAN;
+      FX.model.evolveT = time; FX.model.evolveId = ev.id;
+      // one line above the power banner ("全息投影 ×0" etc. sit at player.y - 44 and may come in the same play)
+      addText(Lr.player.x, Lr.player.y - 70, '演化 ' + (R ? R[ev.level - 1] : ev.level) + (ev.level >= 5 ? ' 满级' : ''), { size: 14, color: '#fff1a8', life: 1.1, glow: HI() ? '#ffd84a' : null });
+      ring(Lr.player.x, Lr.player.y, Lr.player.r, Lr.player.r + 40, 0.4, '#ffd84a', 3);
+    },
     chill(ev) {
       const e = FX.model.enemies.get(ev.uid);
       if (!e) return;
@@ -1663,6 +1725,20 @@
             g.globalAlpha = (1 - out) * (FX.reduceFlash ? 0.5 : 0.8);
             g.drawImage(G.Canvas.glow('#f2e0ff'), f.x - s * 0.5, f.y - s * 0.5, s, s);
             g.drawImage(G.Canvas.glow(f.color), f.x - s, f.y - s, s * 2, s * 2);
+          }
+        } else if (f.k === 'holo') {
+          // ns1a mirror plane: a vertical sheet of light on the middle column with scan lines; 减少闪光 halves it
+          const a = (k < 0.2 ? k / 0.2 : 1 - (k - 0.2) / 0.8) * (FX.reduceFlash ? 0.45 : 0.9);
+          g.globalAlpha = a * 0.35; g.fillStyle = f.color;
+          g.fillRect(f.x - f.w / 2, f.y0, f.w, f.y1 - f.y0);
+          g.globalAlpha = a; g.strokeStyle = f.color; g.lineWidth = 2;
+          g.beginPath(); g.moveTo(f.x, f.y0); g.lineTo(f.x, f.y1); g.stroke();
+          if (HI()) {
+            g.globalAlpha = a * 0.6; g.strokeStyle = '#e8feff'; g.lineWidth = 1;
+            const off = (f.t * 120) % 10;
+            g.beginPath();
+            for (let y = f.y0 + off; y < f.y1; y += 10) { g.moveTo(f.x - f.w / 2, y); g.lineTo(f.x + f.w / 2, y); }
+            g.stroke();
           }
         } else if (f.k === 'bloom') {
           g.globalAlpha = 0.5 * (1 - k);

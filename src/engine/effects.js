@@ -102,7 +102,9 @@
   function emitArea(cs, eff, ctx, cells) {
     const type = G.Targeting.areaType(eff.area);
     if (type === 'single' || eff.fx === 'none' || ctx.quietArea || !cells.length || exhausted(cs)) return;
-    G.Combat.emit(cs, 'area', { cells, kind: eff.fx || type });
+    const data = { cells, kind: eff.fx || type };
+    if (type === 'shockLines') data.lines = G.Targeting.shockLines(cs).lines; // ns1a: drawn before any damage lands
+    G.Combat.emit(cs, 'area', data);
   }
 
   function hitCtx(ctx) { return { source: ctx.source, card: ctx.card, owner: ctx.owner, unit: ctx.unit }; }
@@ -110,12 +112,16 @@
   ops.damage = function (cs, eff, ctx) {
     const amount = num(cs, eff, 'amount', ctx);
     const times = num(cs, eff, 'times', ctx, 1);
+    // ns1a 溢流: a single-target damage effect of a point-cell card the player played (not a replay) marks its hits
+    const single = G.Targeting.areaType(eff.area) === 'single' && ctx.source === 'card' && !!ctx.card && ctx.card.target === 'cell';
     for (let i = 0; i < times && !exhausted(cs); i++) {
       const cells = G.Targeting.cells(cs, eff.area, ctx.target, ctx);
       emitArea(cs, eff, ctx, cells);
       for (const e of enemiesAt(cs, cells)) {
         if (exhausted(cs)) break;
-        G.Combat.dealDamage(cs, e, amount, hitCtx(ctx));
+        const hc = hitCtx(ctx);
+        if (single) hc.single = true;
+        G.Combat.dealDamage(cs, e, amount, hc);
       }
     }
   };
@@ -155,13 +161,34 @@
       if (!best) break;
       seq.push(best); seen.add(best.uid); cur = best;
     }
-    G.Combat.emit(cs, 'chain', { path: seq.map((e) => ({ col: e.col, row: e.row })) });
+    const chainEv = { path: seq.map((e) => ({ col: e.col, row: e.row })) };
+    if (eff.fx) { chainEv.kind = eff.fx; if (ctx.target) chainEv.from = { col: ctx.target.col, row: ctx.target.row }; } // ns1a: 'plasma' (等离子点火) - palette + origin
+    G.Combat.emit(cs, 'chain', chainEv);
     // balance-2: chain{status, stacks} applies that status to each enemy right before its hit; hits carry info.chain
     const hc = Object.assign(hitCtx(ctx), { chain: true });
+    // ns1a: chain{cap}: each hit deals at most `cap` (after shock and modifyDamage, before armor / shield)
+    if (eff.cap != null) hc.cap = num(cs, eff, 'cap', ctx);
     for (let i = 0; i < seq.length && !exhausted(cs); i++) {
       if (eff.status && seq[i].alive) G.Combat.applyStatus(cs, seq[i], eff.status, stacks, hc);
       G.Combat.dealDamage(cs, seq[i], amount + i * grow, hc);
     }
+  };
+
+  // ns1a 溢流: overflow{amount} at a death cell - the nearest live enemy above it in the same column (smaller row) takes
+  // `amount` as a raw carry (no shock bonus, no modifyDamage; armor and shield still apply). eff.depth = how many
+  // carries already happened in this line (the power passes info.overflow), capped by G.Balance.overflow.maxCarries.
+  ops.overflow = function (cs, eff, ctx) {
+    const amount = Math.floor(num(cs, eff, 'amount', ctx));
+    const at = ctx.target;
+    if (!at || !(amount > 0) || exhausted(cs)) return;
+    const n = (eff.depth || 0) + 1;
+    const mc = G.Balance && G.Balance.overflow && G.Balance.overflow.maxCarries;
+    const max = typeof mc === 'number' ? mc : Infinity; // acceptance-ns1a S3: 0 means no carries (not unlimited)
+    if (n > max) return;
+    let t = null;
+    for (let r = at.row - 1; r >= 0 && !t; r--) t = G.Board.get(cs.board, at.col, r);
+    G.Combat.emit(cs, 'overflow', { from: { col: at.col, row: at.row }, to: t ? { col: t.col, row: t.row } : null, uid: t ? t.uid : null, amount });
+    if (t) G.Combat.dealDamage(cs, t, amount, Object.assign(hitCtx(ctx), { overflow: n }));
   };
 
   ops.status = function (cs, eff, ctx) {
@@ -263,6 +290,7 @@
   ops.lockOn = function (cs, eff, ctx) {
     const e = ctx.target && G.Board.get(cs.board, ctx.target.col, ctx.target.row);
     if (!e) return;
+    if (ctx.mirror && cs.lock) return; // ns1a 全息投影: a mirrored lock-on never moves an existing lock
     cs.lock = { uid: e.uid };
     G.Combat.emit(cs, 'lockOn', { uid: e.uid, col: e.col, row: e.row });
   };
@@ -776,7 +804,9 @@
 
   // resolve({id, upgraded}) -> card data merged with its `upgrade` block. Never mutates G.Data.
   // upgrade = { cost?, text?, name?, exhaust?, ..., effects? (full replacement), patch?: {'0.amount': 9, '1.jumps': 3} }
+  const ROMAN = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ', 'Ⅷ'];
   G.Cards = {
+    ROMAN,
     resolve(card) {
       const base = G.Data.cards[card.id];
       if (!base) throw new Error('unknown card: ' + card.id);
@@ -793,6 +823,21 @@
       // Name: the engine owns the "+" - an upgraded card is "<base name>+" with exactly one "+" (an upgrade.name is used as
       // its base); unupgraded cards keep their data name. The renderer shows `name` as is (playtest-1 G1 "打击++").
       if (card.upgraded && base.upgrade) out.name = String(base.upgrade.name || base.name).replace(/\+*$/, '') + '+';
+      // ns1a 演化弹头: `evolve` = [{effects, text, target?}] per level; an in-combat instance carries `evo` (the level).
+      // Out of combat ({id, upgraded} only) it is level 1 with no suffix (top-level text / effects are level 1).
+      if (out.evolve) {
+        out.maxLevel = out.evolve.length;
+        out.level = 1;
+        if (card.evo != null) {
+          const lvl = Math.max(1, Math.min(out.evolve.length, Math.floor(card.evo) || 1));
+          const L = out.evolve[lvl - 1];
+          out.level = lvl;
+          out.effects = L.effects;
+          out.text = L.text;
+          if (L.target) out.target = L.target;
+          out.name = out.name + ROMAN[lvl - 1];
+        }
+      }
       out.upgraded = !!card.upgraded;
       return out;
     },

@@ -439,6 +439,49 @@
     hooks: { onTurnEnd(ctx) { ctx.run([{ op: 'beam', dirs: ['col'], amount: 12 * ctx.stacks }]); } },
   });
 
+  // ================= ns1a 新奇牌 powers (docs/design/ns1a.md) =================
+  power({
+    id: 'holo_mirror', name: '全息投影', text: '下张单格/单列牌在镜像处再结算一次（中间列不算）。',
+    hooks: {
+      // one stack per eligible card (like echo); the middle column and ineligible cards keep the stack. The mirrored pass
+      // is not a card play (no onCardPlayed / cardsPlayed); ctx.mirror stops it from moving an existing lock.
+      onCardPlayed(ctx, card, target) {
+        if (card.type === 'power' || !target || (card.target !== 'cell' && card.target !== 'lane')) return;
+        const mc = G.COLS - 1 - target.col;
+        if (mc === target.col) return;
+        const cs = ctx.cs, to = { col: mc, row: target.row };
+        cs.powers.holo_mirror = (cs.powers.holo_mirror || 0) - 1;
+        if (cs.powers.holo_mirror <= 0) delete cs.powers.holo_mirror;
+        ctx.emit('power', { power: 'holo_mirror', stacks: cs.powers.holo_mirror || 0 });
+        ctx.emit('mirror', { from: { col: target.col, row: target.row }, to, card: { id: card.id, upgraded: !!card.upgraded }, kind: card.target });
+        G.Effects.run(cs, card.effects, { target: to, card: null, source: 'trigger', owner: 'holo_mirror', ownerKind: 'power', mirror: true });
+      },
+    },
+  });
+  power({
+    id: 'overflow', name: '溢流', text: '单体牌击杀时，溢出的伤害传给同列后方最近的敌人。',
+    // only kills by a played point-cell card's single-target damage (info.single) or by a carry (info.overflow = depth);
+    // extra stacks do nothing
+    hooks: {
+      onKill(ctx, e, info) {
+        if (!info || !(info.overkill > 0) || !(info.single || info.overflow)) return;
+        ctx.run([{ op: 'overflow', amount: info.overkill, depth: info.overflow || 0 }], POS(e));
+      },
+    },
+  });
+  power({
+    id: 'plasma_ignition', name: '等离子点火', text: '燃烧又感电的敌人死亡：闪电命中 3 个，伤害=燃烧层数。',
+    // hits = 2 + stacks; damage = burn at the moment of death, each hit capped (G.Balance.plasmaCap); 8 triggers a turn
+    hooks: {
+      onKill(ctx, e) {
+        const b = e.status.burn;
+        if (!(b > 0) || !(e.status.shock > 0) || !ctx.perTurn(8)) return;
+        const cap = (G.Balance && G.Balance.plasmaCap) || 20;
+        ctx.run([{ op: 'chain', jumps: 1 + ctx.stacks, amount: b, cap, fx: 'plasma' }], POS(e));
+      },
+    },
+  });
+
   relic({
     id: 'focusing_lens', name: '聚光透镜', rarity: 'common', school: 'laser', text: '被多道光束同时穿过的敌人，每多 1 道 +3 伤害。',
     hooks: { modifyBeam(ctx, info, amount) { return amount + 3 * Math.max(0, (info.crossings || 1) - 1); } },
