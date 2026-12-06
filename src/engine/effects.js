@@ -177,12 +177,18 @@
   // ns1a 溢流: overflow{amount} at a death cell - the nearest live enemy above it in the same column (smaller row) takes
   // `amount` as a raw carry (no shock bonus, no modifyDamage; armor and shield still apply). eff.depth = how many
   // carries already happened in this line (the power passes info.overflow), capped by G.Balance.overflow.maxCarries.
+  // ovf1 (docs/design/overflow-stack.md): eff.stacks = the power's stacks; every hop carries
+  // floor(amount x overflowMul(stacks)), at most G.Balance.overflow.hopCap. The next hop starts from that hop's own
+  // overkill (after armor / shield), so the multiplier applies again on every hop.
   ops.overflow = function (cs, eff, ctx) {
-    const amount = Math.floor(num(cs, eff, 'amount', ctx));
+    const B = (G.Balance && G.Balance.overflow) || {};
+    const mul = overflowMul(num(cs, eff, 'stacks', ctx, 1));
+    let amount = Math.floor(num(cs, eff, 'amount', ctx) * mul + 1e-9);
+    if (typeof B.hopCap === 'number') amount = Math.min(amount, B.hopCap);
     const at = ctx.target;
     if (!at || !(amount > 0) || exhausted(cs)) return;
     const n = (eff.depth || 0) + 1;
-    const mc = G.Balance && G.Balance.overflow && G.Balance.overflow.maxCarries;
+    const mc = B.maxCarries;
     const max = typeof mc === 'number' ? mc : Infinity; // acceptance-ns1a S3: 0 means no carries (not unlimited)
     if (n > max) return;
     let t = null;
@@ -190,6 +196,14 @@
     G.Combat.emit(cs, 'overflow', { from: { col: at.col, row: at.row }, to: t ? { col: t.col, row: t.row } : null, uid: t ? t.uid : null, amount });
     if (t) G.Combat.dealDamage(cs, t, amount, Object.assign(hitCtx(ctx), { overflow: n }));
   };
+  // ovf1: carry multiplier for n stacks of 溢流 = 1 + stackBonus x (n - 1), at most maxMul (1 / 1.5 / 2 / 2.5 / 2.5 ...)
+  function overflowMul(stacks) {
+    const B = (G.Balance && G.Balance.overflow) || {};
+    const n = Math.max(1, Math.floor(stacks) || 1);
+    const bonus = typeof B.stackBonus === 'number' ? B.stackBonus : 0;
+    const m = 1 + bonus * (n - 1);
+    return typeof B.maxMul === 'number' ? Math.min(B.maxMul, m) : m;
+  }
 
   ops.status = function (cs, eff, ctx) {
     const stacks = num(cs, eff, 'stacks', ctx, 1);
@@ -781,6 +795,7 @@
     run,
     value,
     num,
+    overflowMul,
     registerValue(name, fn) { sources[name] = fn; },
     hasValue(name) { return !!sources[name.split(':')[0]]; },
     // Numeric parameter names per op (used by data validation).

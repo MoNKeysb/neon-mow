@@ -1229,6 +1229,40 @@
       const e = m.enemies.get(ev.uid);
       if (e) { const p = enemyXY(e); ring(p.x, p.y, 6, L().board.cell * 0.9, 0.3, (e.defObj && e.defObj.color) || '#ff3b5c', 2); }
     },
+    // bosses-1 phases: lit pip, traits (march -> gauge, 1.6 cap), the next art form; a real switch gets the wave-banner
+    // style banner "第二阶段 · <name>", the crown cracking (burst + ring) and a shake (no flash with 减少闪光)
+    phase(ev) {
+      const e = FX.model.enemies.get(ev.uid);
+      if (!e) return;
+      e.phase = ev.phase; e.phaseTotal = ev.total || 3;
+      if (ev.traits) e.traits = ev.traits.slice();
+      if (ev.initial) return;
+      const p = enemyXY(e), cell = L().board.cell, fc = (e.defObj && e.defObj.color) || '#ffd23f';
+      const N = ['', '一', '二', '三', '四', '五'];
+      banner('第' + (N[ev.phase] || ev.phase) + '阶段 · ' + (ev.name || ''), e.defObj.name || '', fc, 1.5, true, true, 0.1, p.y < L().board.y + L().board.h * 0.5 ? 0.66 : 0.24);
+      ring(p.x, p.y, 8, cell * 2.6, 0.5, fc, 8, 0.05);
+      P.burst(p.x, p.y - cell * 0.5, { n: HI() ? 28 : 12, color: fc, kind: 'shard', speed: [120, 380], life: [0.35, 0.8], drag: 2 });
+      e.flash = 1.5;
+      if (HI()) { hitstop(0.06); zoomPunch(0.02); if (!FX.reduceFlash) { tintA = Math.max(tintA, 0.35); tintColor = fc; } }
+      shake(7, 0.3);
+      G.Audio.play('wave');
+      wait += 0.35;
+    },
+    // bosses-1 march: the round's window starts again (gauge back to 0) / the boss was pushed back a row
+    staggerMark(ev) {
+      const e = FX.model.enemies.get(ev.uid);
+      if (e) { e.hpMark = ev.mark; e.need = ev.need; }
+    },
+    stagger(ev) {
+      const e = FX.model.enemies.get(ev.uid);
+      if (!e) return;
+      const p = enemyXY(e), cell = L().board.cell;
+      e.knock = 1; e.kdx = 0; e.kdy = -1;
+      addText(p.x, p.y - cell * 0.8, '击退!', { size: 18, color: '#ffd23f', life: 0.9, arc: false, vy: -30, glow: '#ffb43a' });
+      ring(p.x, p.y, 6, cell * 1.4, 0.3, '#ffd23f', 4);
+      shake(5, 0.2, 0, -1);
+      G.Audio.play('hit');
+    },
     fission(ev) {
       const e = FX.model.enemies.get(ev.uid);
       if (!e) return;
@@ -1421,6 +1455,8 @@
           if (v.col !== c || v.row !== r) { v.mv = instant ? null : { from: { col: v.col, row: v.row }, t: 0, dur: 0.2 }; v.col = c; v.row = r; }
           v.hp = e.hp; v.maxHp = e.maxHp || v.maxHp; if (e.atk != null) v.atk = e.atk; v.shield = e.shield || 0;
           if (e.traits) v.traits = e.traits;
+          if (e.phase) v.phase = e.phase; // bosses-1
+          if (e.hpMark != null) { v.hpMark = e.hpMark; if (G.Bosses) v.need = G.Bosses.staggerNeed(e); }
           v.spawned = e.spawned || 0; if (e.speed != null) v.speed = e.speed;
           if (e.status) { for (const k in v.status) v.status[k] = e.status[k] || 0; for (const k in e.status) if (typeof e.status[k] === 'number') v.status[k] = e.status[k]; }
           v.thawGuard = e.thawGuard != null; // balance-3 解冻免疫

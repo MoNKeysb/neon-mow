@@ -280,10 +280,13 @@
     return p;
   }
 
-  // pattern index: def.pattern, else order of appearance among enemy defs sharing the same shape
+  // pattern index: def.lowPattern (bosses-1: the old bosses pin 0, advisor must-fix 5), a numeric def.pattern (boss
+  // defs use `pattern` for their action list - never read that as an index), else order of appearance among enemy defs
+  // sharing the same shape
   let patIdx = null, patN = -1;
   function patternOf(def) {
-    if (def.pattern != null) return def.pattern | 0;
+    if (def.lowPattern != null) return def.lowPattern | 0;
+    if (def.pattern != null && !Array.isArray(def.pattern)) return def.pattern | 0;
     const all = Object.assign({}, (G.Demo && G.Demo.enemies) || {}, (G.Data && G.Data.enemies) || {});
     const ids = Object.keys(all);
     if (!patIdx || patN !== ids.length) {
@@ -364,6 +367,52 @@
     g.stroke(); g.fill();
     g.restore();
   }
+  // bosses-1: the phase pips of a phase boss (the current one lit), inside its name plate right of the name (boss1-n
+  // hud-overlap: below the plate they reached the labels of the enemy in the next row)
+  const PIP_SP = 9, PIP_R = 3;
+  function bossPhasePips(g, x, y, phase, total, color) {
+    g.save();
+    for (let i = 0; i < total; i++) {
+      const px = x + (i - (total - 1) / 2) * PIP_SP;
+      g.beginPath(); g.arc(px, y, PIP_R, 0, Math.PI * 2);
+      g.fillStyle = i + 1 === phase ? color : i + 1 < phase ? 'rgba(120,110,140,0.9)' : 'rgba(10,4,20,0.9)';
+      g.fill(); g.strokeStyle = i + 1 === phase ? '#ffffff' : color; g.lineWidth = 1; g.stroke();
+    }
+    g.restore();
+  }
+  // bosses-1 march: the stagger gauge (an arc on the boss's left: damage taken this round / the push-back line, with
+  // "lost/need"; gold + 击退! once reached) and the next move (a chevron on its right: down = advance, up = pushed back)
+  function staggerGauge(g, e, x, y, r0, time, cell) {
+    const need = e.need || 0;
+    if (!(need > 0)) return;
+    const lost = Math.max(0, (e.hpMark != null ? e.hpMark : e.hp) - e.hp), k = Math.min(1, lost / need), done = lost >= need;
+    const rr = r0 * 1.02, a0 = Math.PI * 0.62, a1 = Math.PI * 1.38;
+    g.save();
+    g.lineCap = 'round';
+    g.strokeStyle = 'rgba(10,4,20,0.85)'; g.lineWidth = 6;
+    g.beginPath(); g.arc(x, y, rr, a0, a1); g.stroke();
+    g.strokeStyle = done ? '#ffd23f' : '#ffb43a'; g.lineWidth = 3.5;
+    if (k > 0) { g.beginPath(); g.arc(x, y, rr, a1 - (a1 - a0) * k, a1); g.stroke(); }
+    // read-out inside the sprite's left edge, next to the arc (boss1-n hud-overlap: outside the sprite it sat on the hp
+    // bar / number of the enemy in the next column)
+    const tx = x - rr + 5, ty = y + 2;
+    outlined(g, done ? '击退!' : lost + '/' + need, tx, ty, 10, done ? '#ffd23f' : '#ffe0b0', 'left');
+    labText(g, 'stagger', e.uid, done ? '击退!' : lost + '/' + need, tx, ty);
+    // next move chevron
+    // inside the right edge (same reason), and left of the status row of the enemy in the next column (x + 0.62 cell)
+    const cx = x + Math.min(rr - 7, cell * 0.62 - 9), up = done, bob = Math.sin(time * 5) * 2;
+    y -= r0 * 0.5; // upper right: clear of the armour badge
+    if (e.row >= 5 && !up) { g.restore(); return; }
+    g.strokeStyle = up ? '#ffd23f' : '#ff5a78'; g.lineWidth = 2.4;
+    lab(g, 'march', e.uid, cx - 6.5, y + bob + (up ? -10.5 : -4.5), 13, 15);
+    g.beginPath();
+    for (const o of [0, 6]) {
+      const yy = y + (up ? -o : o) + bob;
+      g.moveTo(cx - 5, yy + (up ? 3 : -3)); g.lineTo(cx, yy + (up ? -2 : 2)); g.lineTo(cx + 5, yy + (up ? 3 : -3));
+    }
+    g.stroke();
+    g.restore();
+  }
   // boss intent plate (pattern step): [name] [sword N] [summon xN] [shield N]
   function intentPlate(g, L, x, y, it, color, time) {
     const a = it.action || {};
@@ -399,13 +448,41 @@
     return { x: bx, y: by, w, h };
   }
 
+  // bosses-1: the art def of a phase form (D['<id>#<phase>']), else the def itself; cached per def + phase
+  const phaseDefs = {};
+  function phaseDef(def, phase) {
+    if (!(phase > 1) || !ART()) return def;
+    const k = def.id + '#' + phase;
+    if (!(k in phaseDefs)) phaseDefs[k] = ART().has({ id: k }) ? Object.assign({}, def, { id: k }) : null;
+    return phaseDefs[k] || def;
+  }
+  // bosses-1 (advisor must-fix 6): boss intent numbers come from the live combat state (pure G.Bosses.resolveStep), so
+  // a value that depends on the board is right without the engine re-sending the intent. Only while no animation is
+  // pending (the engine is ahead of the picture then) and only for the step the plate shows.
+  function liveIntent(uid, it) {
+    const S = G.BattleUI && G.BattleUI.state, cs = S && S.cs;
+    if (!cs || !cs.board || !G.Bosses || (G.FX && G.FX.busy)) return it;
+    let ce = null;
+    for (const row of cs.board.grid) for (const x of row) if (x && x.uid === uid) ce = x;
+    if (!ce || !ce.alive) return it;
+    const cur = G.Bosses.currentStep(cs, ce);
+    if (!cur || cur.index !== it.step) return it;
+    const a = cur.action, b = it.action || {};
+    if (a.attack === b.attack && a.shieldSelf === b.shieldSelf && a.shieldAll === b.shieldAll) return it;
+    return { step: it.step, name: it.name, at: it.at, action: a };
+  }
   // build the sprites an enemy will need (base, hit/death silhouette) when it spawns, not on its first hit
   function prewarm(def) {
     const L = C().L; if (!L || !def) return;
     const tier = def.tier || 'normal', ts = tier === 'boss' ? 1.35 : tier === 'elite' ? 1.12 : 1;
-    const logical = Math.round(L.board.cell * 1.3 * Math.min(1.6, (def.size || 1) * ts));
+    const logical = Math.round(L.board.cell * 1.3 * Math.min(def.drawCap || 1.6, (def.size || 1) * ts));
     const shape = def.shape || 'diamond';
-    if (ART() && ART().has(def)) { ART().prewarm(def, logical); return; }
+    if (ART() && ART().has(def)) {
+      ART().prewarm(def, logical);
+      // bosses-1: phase forms (霓虹君王 #2 / #3); the marching form is drawn at the usual 1.6 cap
+      for (const n of [2, 3]) { const pd = phaseDef(def, n); if (pd !== def) ART().prewarm(pd, n === 2 ? Math.round(L.board.cell * 1.3 * Math.min(1.6, (def.size || 1) * ts)) : logical); }
+      return;
+    }
     enemySprite(shape, def.color || '#ff33aa', logical, 'base', patternOf(def));
     enemySprite(shape, '#fff', logical, 'white');
   }
@@ -582,11 +659,13 @@
       for (let s = 0; s < 3 * NE; s++) {
         const ph = one ? s % 3 : Math.floor(s / NE), i = one ? Math.floor(s / 3) : s % NE;
         const e = ord[i];
-        const def = e.defObj;
+        const def = e.phase > 1 ? phaseDef(e.defObj, e.phase) : e.defObj;
         const p = enemyPos(L, e);
         const tier = def.tier || 'normal';
         const tierScale = tier === 'boss' ? 1.35 : tier === 'elite' ? 1.12 : 1;
-        const sz = Math.min(1.6, (def.size || 1) * tierScale);
+        // bosses-1: def.drawCap lifts the 1.6 cap (霓虹君王 1.8) while it stands still; never while it marches (must-fix 3)
+        const marching = (e.traits || []).indexOf('march') >= 0;
+        const sz = Math.min(def.drawCap && !marching ? def.drawCap : 1.6, (def.size || 1) * tierScale);
         let scale = 1, alpha = 1, yOff = 0;
         if (e.spawnT < 1) { const k = Math.min(1, e.spawnT); scale = Math.max(0.01, easeOutBack(k)); yOff = -(1 - k) * cell * 0.7; alpha = Math.min(1, k * 2); }
         if (e.dying > 0) { scale = e.silent ? Math.max(0.2, 1 - e.dying * 2) : 1 + e.dying * 2.5; alpha = Math.max(0, 1 - e.dying * 5.5); }
@@ -600,7 +679,10 @@
         // visual-1 2.5D hover (art enemies): lifted off the grid, bobbing; the contact shadow tightens as it rises
         const bobN = frozen || e.dying > 0 ? 0 : Math.sin(time * 2.6 + e.seed);
         const lift = cell * (frozen ? 0.04 : 0.1) + bobN * cell * 0.04;
-        const x = p.x, y = art ? p.y - lift : p.y + bob + yOff;
+        // bosses-1: a drawCap above 1.6 grows the sprite downward (its top stays where a 1.6 boss's top is), so a row-1
+        // boss never paints over the queue strip
+        const grow = sz > 1.6 ? (sz - 1.6) * cell * 1.3 * 0.5 + cell * 0.06 : 0; // + 0.06: the phase-3 flames reach higher
+        const x = p.x, y = (art ? p.y - lift : p.y + bob + yOff) + grow;
         const shape = def.shape || 'diamond', color = def.color || '#ff33aa';
         const pat = patternOf(def);
         const r0 = cell * 0.44 * sz;
@@ -746,6 +828,11 @@
           const rotA = shape === 'hex' || shape === 'star' ? time * 0.6 + e.seed : 0;
           if (rotA) { g.save(); g.translate(x, y); g.rotate(frozen ? e.seed : rotA); g.drawImage(spr, -dw / 2, -dw / 2, dw, dw); g.restore(); }
           else g.drawImage(spr, x - dw / 2, y - dw / 2, dw, dw);
+          // bosses-1 画质 低: a phase boss's outline thickens with the phase (1 / 2 / 3 px), the old look otherwise
+          if (e.phase > 1 && e.dying <= 0) {
+            g.save(); g.translate(x, y); g.strokeStyle = color; g.lineWidth = e.phase; g.globalAlpha = alpha * 0.9;
+            shapePath(g, shape, dw * 0.3); g.stroke(); g.restore();
+          }
           if (frozen && e.dying <= 0 && e.spawnT >= 1) drawIce(g, e, x, y, dw, logical, shape, rotA ? e.seed : 0, time);
           else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw, logical, shape, rotA ? e.seed : 0);
           // attack wind-up: red overdrive
@@ -801,8 +888,12 @@
         const bw = normal ? cell * 0.42 : cell * 0.62 * Math.min(1.3, sz);
         // ns1a (hud-overlap R4): never below the bottom row's resting bar - the row-6 attack lunge used to carry the bar and
         // number into the pip tray, which clips them out; and (small boards) an elite's wide bar stays clear of the status
-        // row of the enemy below (that row starts at 0.62 cell - 6 under this centre)
-        const bx = normal ? x - bw / 2 - cell * 0.09 : x - bw / 2, by = Math.min(p.y + cell * 0.36 * Math.min(1.25, sz), L.board.y + L.board.h - cell * 0.14, p.y + cell * 0.62 - 11);
+        // row of the enemy below (that row starts at 0.62 cell - 6 under this centre). bosses-1: + grow (a drawCap above
+        // 1.6 grows the sprite downward, the bar follows it). boss1-n (hud-overlap R3): a big normal enemy's number (right of
+        // the bar, 8 px below it) also ends above that status row (- 16, was - 11: a marching 霓虹君王 in row 3 under a
+        // carapace); a boss / elite in rows 4-5 lifts its bar clear of the "自爆!" / "下回合自爆" warning, which sits above
+        // the sprite of a self-destructer in the next row (攻城巨像 marching over a volatile)
+        const bx = normal ? x - bw / 2 - cell * 0.09 : x - bw / 2, by = Math.min(p.y + grow + cell * 0.36 * Math.min(1.25, sz), L.board.y + L.board.h - cell * 0.14, p.y + grow + cell * 0.62 - (normal ? 16 : 11), !normal && e.row >= lastRow - 2 ? p.y + grow + cell * 0.56 - 15 : Infinity);
         if (e.maxHp > 0) {
           const k = Math.max(0, Math.min(1, e.hp / e.maxHp));
           g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(bx - 1, by - 1, bw + 2, 5);
@@ -817,12 +908,15 @@
         // boss / elite name plate
         if (tier === 'boss' && def.name) {
           g.font = G.font(10, '800');
-          const tw = g.measureText(def.name).width + 12, ny = by + 11;
+          const pt = e.phase ? e.phaseTotal || 3 : 0, pipsW = pt ? (pt - 1) * PIP_SP + 2 * PIP_R : 0;
+          const nw = g.measureText(def.name).width + 12, tw = nw + (pipsW ? pipsW + 5 : 0), ny = by + 11;
           g.fillStyle = 'rgba(10,4,20,0.85)'; g.fillRect(x - tw / 2, ny - 7, tw, 14);
           g.strokeStyle = color; g.lineWidth = 1; g.strokeRect(x - tw / 2 + 0.5, ny - 6.5, tw - 1, 13);
-          g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(def.name, x, ny + 0.5);
+          g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(def.name, x - tw / 2 + nw / 2, ny + 0.5);
           lab(g, 'name', e.uid, x - tw / 2, ny - 7, tw, 14);
+          if (pipsW) bossPhasePips(g, x + tw / 2 - 5 - pipsW / 2, ny + 0.5, e.phase, pt, color);
         }
+        if (tier === 'boss' && marching && !frozen) staggerGauge(g, e, x, p.y, r0, time, cell);
         // on-grid hints (qa Q7 / enemies.md "提示")
         const trs = e.traits && e.traits.length ? e.traits : (def.traits || []);
         if (!frozen && trs.indexOf('selfDestruct') >= 0 && e.row >= lastRow - 1) {
@@ -849,12 +943,13 @@
         }
         // tier marks: elite = gold crown, boss = big pink crown
         if (tier === 'elite') { crown(g, x, p.y - r0 - 8, 12, '#ffcc33'); lab(g, 'crown', e.uid, x - 6.75, p.y - r0 - 8 - 12 * 0.32 - 0.75, 13.5, 12 * 0.62 + 1.5); }
-        else if (tier === 'boss') { crown(g, x, p.y - r0 - 8, 18, '#ff5ad8'); lab(g, 'crown', e.uid, x - 9.75, p.y - r0 - 8 - 18 * 0.32 - 0.75, 19.5, 18 * 0.62 + 1.5); }
+        else if (tier === 'boss') { crown(g, x, p.y + grow - r0 - 8, 18, '#ff5ad8'); lab(g, 'crown', e.uid, x - 9.75, p.y + grow - r0 - 8 - 18 * 0.32 - 0.75, 19.5, 18 * 0.62 + 1.5); }
         // boss intent (pattern step announced at the start of the player turn)
-        const it = model.intents && model.intents[e.uid];
+        let it = model.intents && model.intents[e.uid];
+        if (it && tier === 'boss') it = liveIntent(e.uid, it);
         if (it) {
-          let iy = p.y - r0 - (tier === 'boss' ? 18 : 10);
-          if (iy - 30 < L.board.y - 4) iy = by + (tier === 'boss' ? 50 : 34);
+          let iy = p.y + grow - r0 - (tier === 'boss' ? 18 : 10);
+          if (iy - 30 < L.board.y) iy = by + (tier === 'boss' ? 50 : 34); // bosses-1: never over the queue strip (tests/e2e/bosses); boss1-n: the phase pips sit in the name plate, so 50 clears it
           const ib = intentPlate(g, L, x, iy, it, color, time);
           lab(g, 'intent', e.uid, ib.x, ib.y, ib.w, ib.h);
         }

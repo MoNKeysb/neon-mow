@@ -60,7 +60,9 @@
     const def = G.Data.enemies[defId];
     if (!def) throw new Error('unknown enemy: ' + defId);
     const sc = cs.scale || { hp: 1, atk: 1 };
-    const hp = Math.max(1, Math.round(def.hp * (sc.hp || 1)));
+    // bosses-1: the encounter's boss gets its per-act tuning (base hp before the act scale + parameter overrides)
+    const tune = cs.bossTune && cs.bossTune.id === defId ? cs.bossTune : null;
+    const hp = Math.max(1, Math.round((tune && tune.hp != null ? tune.hp : def.hp) * (sc.hp || 1)));
     const e = {
       uid: nextUid(cs), def: def.id, name: def.name, tier: def.tier || 'normal',
       hp, maxHp: hp, atk: Math.round((def.atk || 0) * (sc.atk || 1)),
@@ -70,11 +72,16 @@
       traits: (def.traits || []).slice(), alive: true,
     };
     if (def.shockCap != null) e.shockCap = def.shockCap; // qa 平衡请求 1: shock never goes above this (bosses)
+    if (tune) e.tune = tune;
+    // bosses-1: a per-act tuning may drop traits (攻城巨像 has no armour in acts 1-2)
+    if (tune && tune.dropTraits) e.traits = e.traits.filter((t) => tune.dropTraits.indexOf(t) < 0);
+    if (def.tier === 'boss' && !cs.stats.boss) cs.stats.boss = G.Bosses.newLog(def.id, cs.turn);
     G.Board.set(cs.board, col, row, e);
     if (cs.phase === 'player' && cs._round) cs._round.added++;
     emit(cs, 'spawn', {
       uid: e.uid, def: def.id, col, row, hp: e.hp, maxHp: e.maxHp, atk: e.atk, shield: e.shield,
       name: def.name, tier: e.tier, shape: def.shape, color: def.color, size: def.size || 1, ranged: e.ranged,
+      traits: e.traits.slice(),
     });
     G.Traits.call(cs, e, 'onSpawn');
     if (cs._entering) giveEntryShield(cs, e);
@@ -168,8 +175,12 @@
       e.shield -= absorbed;
       if (e.entryShield > 0) e.entryShield = Math.max(0, e.entryShield - absorbed); // entry shield goes first
     }
-    e.hp -= dmg - absorbed;
-    cs.stats.damage += dmg - absorbed;
+    // bosses-1 phases: a hit stops at the next phase threshold (the rest is lost); the phase switches below, once
+    // this hit has fully resolved
+    const loss = G.Bosses.capLoss(e, dmg - absorbed);
+    dmg = absorbed + loss;
+    e.hp -= loss;
+    cs.stats.damage += loss;
     emit(cs, 'hit', {
       uid: e.uid, col: e.col, row: e.row, amount: dmg, hpAfter: Math.max(0, e.hp), crit,
       source: inf.source, shielded: absorbed, shield: e.shield,
@@ -179,6 +190,7 @@
       G.Traits.call(cs, e, 'onHit', dmg, inf);
       if (e.alive) G.Hooks.fire(cs, 'onDamage', e, dmg, inf);
     }
+    if (e._phaseDue) G.Bosses.advancePhase(cs, e);
     return dmg;
   }
 
@@ -234,7 +246,11 @@
         if (shat && cs.status === 'playing') shatterHit(cs, e, shat);
         // N19: "after any enemy died" trait timing, for every enemy still on the board (bottom row first)
         if (cs.status === 'playing') {
-          for (const o of enemies(cs)) if (o.alive) G.Traits.call(cs, o, 'onAnyDeath', e, inf);
+          for (const o of enemies(cs)) {
+            if (!o.alive) continue;
+            G.Traits.call(cs, o, 'onAnyDeath', e, inf);
+            if (o._phaseDue) G.Bosses.advancePhase(cs, o); // bosses-1: after its traits ran (link), never during
+          }
         }
         if (cs.status !== 'playing') { cs._killQueue.length = 0; break; }
       }
@@ -668,7 +684,7 @@
       const amt = e.status.burn;
       emit(cs, 'burnTick', { uid: e.uid, amount: amt });
       dealDamage(cs, e, amt, { source: 'burn' });
-      if (e.alive) setStatus(cs, e, 'burn', e.status.burn - 1);
+      if (e.alive && e.status.burn > 0) setStatus(cs, e, 'burn', e.status.burn - 1); // bosses-1: a phase switch may clear it
     }
     resolveKills(cs);
     checkWaveOrWin(cs);
@@ -769,6 +785,7 @@
       phase: 'player',
       status: 'playing',
       scale: encounter.scale || { hp: 1, atk: 1 },
+      bossTune: encounter.boss && encounter.bossTune ? Object.assign({ id: encounter.boss }, encounter.bossTune) : null, // bosses-1
       stats: {
         kills: 0, killsAll: 0, cardsPlayed: 0, attackCardsPlayed: 0, attackCards: 0, energySpent: 0, killsByCard: [],
         maxClearRatio: 0, rounds: [], damage: 0, cardLog: [],
@@ -828,7 +845,7 @@
   // ---------- journal: mid-combat reload (playtest-1 S3) ----------
   // Bump RULES_VERSION whenever a change can make the same (run, encounter, log) play out differently (cards, enemies,
   // relics, combat rules): saved journals from other versions are dropped and the fight restarts (acceptance-m4 M1).
-  const RULES_VERSION = 'ns1a-e1'; // ns1a-e1: merge of ns1a (5 novel cards, docs/design/ns1a.md) and end1 (endless boss chain: G.Run.nextAct endless, endlessScale, random boss from the data pool); m5c: harvest stacks, lightning (high_voltage cost, storm_capacitor)
+  const RULES_VERSION = 'ovf1-g'; // ovf1-g: 溢流 stacks (ovf1, docs/design/overflow-stack.md) merged with boss1-g; ovf1: 溢流 stacks multiply every carry, on top of boss1-r; boss1-g: endless 攻城巨像 without armour (bossTune.endless.dropTraits) and its endless constant (docs/decisions.md 2026-12-07 引力无尽回落); boss1-r: endless growth back to the live hp 1.15 / atk 1.08 with recalibrated per-boss constants (docs/decisions.md 2026-12-07); boss1-n: bosses (boss1-e) merged with ns1a (ns1a-e1: 5 novel cards); boss1-e: bosses-1 merged with endless-1 (endless pool from G.Bosses), advisor package F; boss1: boss pool for acts 1-2 with per-act tuning, 霓虹君王 (act 3), 攻城巨像; end1: endless boss chain; m5c: harvest stacks, lightning
   // A combat started from the run's own pending combat (G.Combat.start(run, run.pending.payload.encounter)) appends every
   // accepted action to run.pending.payload.log and saves the run right away:
   //   ['p', handIndex] / ['p', handIndex, col, row]   playCard        ['e'] endTurn        ['w'] debugWin

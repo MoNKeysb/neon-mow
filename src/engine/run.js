@@ -39,7 +39,9 @@
     secondSchoolMin: 2,
     freshness: { mult: 0.5, min: 0.125 }, // a card already offered this run: weight x mult per time seen, never below min
     shatter: { pct: 0.2, min: 2 }, // base rule: a frozen enemy that dies deals round(maxHp x pct) to the 8 cells around it
-    overflow: { maxCarries: 6 },   // ns1a 溢流: carries per line (6 = a whole column; nerf step 1 = 2, docs/design/ns1a.md §9.3)
+    // ns1a 溢流: carries per line (6 = a whole column; nerf step 1 = 2, docs/design/ns1a.md §9.3); ovf1
+    // (docs/design/overflow-stack.md): every hop x (1 + stackBonus x (stacks - 1)), at most maxMul, each hop at most hopCap
+    overflow: { maxCarries: 6, stackBonus: 0.5, maxMul: 2.5, hopCap: 999 },
     plasmaCap: 20,                 // ns1a 等离子点火: each lightning hit deals at most this (advisor Q11)
     thawGuard: true,           // balance-3: a freeze that runs out leaves the enemy immune to freeze through its next enemy turn
     frostChill: true,          // balance-4: a freeze that can't land (thaw guard / freeze resist) gives weak instead...
@@ -67,12 +69,24 @@
     // the data pool (G.Run.endlessPool), drawn at random with the run's rng, never the one fought last, scaled
     // endlessScale(n) = last act's actScale x hp^(n-1) / atk^(n-1). The run stays on the last act (its reward tables). Before each fight actHealPct of the missing hp
     // comes back; a boss reward with no boss relic left pays relicGold instead.
-    // Calibrated with node sim/run-sim.js --endless (docs/reviews/endless-1.md): per fight hp x1.15 / atk x1.08 (the boss's
-    // pattern steps grow with atk too); the act-1 / act-2 bosses are lighter by design, so they get a constant on top,
-    // and the act-3 boss's pattern hits a little softer (it was the one boss that ended almost every endless run).
+    // Calibrated with node sim/run-sim.js --endless (docs/reviews/endless-1.md; bosses-1 pool: docs/reviews/bosses-1.md
+    // 第 4 轮): per fight hp x1.15 / atk x1.08, the live endless-1 curve (docs/decisions.md 2026-12-07: the player races
+    // the boss with burst damage, so the boss must stay killable in a few turns and may hit hard; the 12-06 hp-heavy
+    // 1.26 / 1.035 curve is withdrawn). The boss's pattern steps grow with atk too; its link follows the hp curve
+    // (G.Bosses.tuneFor).
     endless: {
       hp: 1.15, atk: 1.08,
-      boss: { a1_boss: { hp: 1.35, atk: 1.45, pattern: 1.9 }, a2_boss: { hp: 1.2, atk: 1.25, pattern: 1.5 }, a3_boss: { pattern: 0.85 } },
+      // per boss (bosses-1 x endless-1: keyed by the boss def id, every G.Bosses.pool('endless') boss has its own; all
+      // fight with the act-3 escort and their bossTune.endless, so these only even them out: the eye hits hardest
+      // (bossTune.endless atkMul 2), the siege's hits grow with its row; each boss loses ~18% of all its endless fights)
+      boss: {
+        neon_eye: { pattern: 0.9 },
+        fission_core: { hp: 1.1 },
+        void_carrier: { pattern: 0.9 },
+        // siege: no armour in endless (bossTune.endless.dropTraits, docs/decisions.md 引力无尽回落 B); hp 1.18 picked from the
+        // 1.15 / 1.18 / 1.22 sweep (docs/reviews/bosses-1.md 第 5 轮: 1.15 lets fire reach median 7, 1.22 puts gravity fight-1 over 15%)
+        siege_colossus: { hp: 1.18, pattern: 1.05 },
+      },
       relicGold: 100,
     },
     map: {
@@ -121,29 +135,46 @@
   // Fresh object.
   function endlessScale(n, bossId) {
     const B = G.Balance, E = B.endless || {}, base = Object.assign({ hp: 1, atk: 1 }, (B.actScale || {})[B.acts] || {});
-    const k = Math.max(0, (Math.floor(n) || 1) - 1), own = (E.boss && E.boss[bossId]) || {}, ga = Math.pow(E.atk || 1, k);
+    const k = Math.max(0, (Math.floor(n) || 1) - 1), ga = Math.pow(E.atk || 1, k);
+    // own constants by boss id (an endless encounter id ex_<id> works too)
+    const key = E.boss && !E.boss[bossId] && /^ex_/.test(bossId || '') ? bossId.slice(3) : bossId;
+    const own = (E.boss && E.boss[key]) || {};
     return { hp: base.hp * Math.pow(E.hp || 1, k) * (own.hp || 1), atk: base.atk * ga * (own.atk || 1), pattern: (E.patternGrowth === false ? 1 : ga) * (own.pattern || 1) };
   }
-  // the endless boss pool (data-driven, src/data/encounters.js): every act's boss encounter (act order) plus
-  // G.Data.endlessBosses, minus any marked endless: false, first one of an id wins
+  // the boss an encounter is about: its boss def id (bosses-1 encounters carry `boss`), else the encounter id
+  function bossKey(enc) { return (enc && (enc.boss || enc.id)) || null; }
+  // the endless boss pool (bosses-1 x endless-1): one encounter per boss of G.Bosses.pool('endless') (data order; a boss
+  // def marked endless: false, like 霓虹君王, is never in it) built by G.Bosses.encounter(id, 4) = endless fight 1
+  // (act-3 escort, bossTune.endless, id ex_<id>), plus G.Data.endlessBosses; an encounter marked endless: false or
+  // whose boss def is endless: false stays out; first one of a boss wins
   function endlessPool() {
-    const all = [], add = (e) => { if (e && e.id && e.endless !== false && !all.some((x) => x.id === e.id)) all.push(e); };
-    for (let a = 1; a <= (G.Balance.acts || 3); a++) for (const e of ((G.Data.encounters[a] || {}).boss) || []) add(e);
+    const all = [];
+    const add = (e) => {
+      if (!e || !e.id || e.endless === false) return;
+      const d = e.boss && G.Data.enemies[e.boss];
+      if (d && d.endless === false) return;
+      if (all.some((x) => bossKey(x) === bossKey(e))) return;
+      all.push(e);
+    };
+    for (const id of G.Bosses.pool('endless')) add(G.Bosses.encounter(id, (G.Balance.acts || 3) + 1));
     for (const e of G.Data.endlessBosses || []) add(e);
     return all;
   }
-  // the bosses endless fight n may draw: the pool minus the one fought last (run.lastBoss), never back to back
+  // the bosses endless fight n may draw: the pool minus the one fought last (run.lastBoss = a boss id; an encounter id
+  // from an older save works too), never back to back
   function endlessBosses(run) {
-    const all = endlessPool();
-    const rest = all.filter((e) => e.id !== (run && run.lastBoss));
+    const all = endlessPool(), last = run && run.lastBoss;
+    const rest = all.filter((e) => bossKey(e) !== last && e.id !== last);
     return rest.length ? rest : all;
   }
-  // Pure but for the rng (exported for the simulator): the encounter of endless fight n.
+  // Pure but for the rng (exported for the simulator): the encounter of endless fight n (a pool boss rebuilt for fight
+  // n: its link follows the hp curve, G.Bosses.tuneFor; scale G.Run.endlessScale(n, boss id)).
   function pickEndlessBoss(run, n, rng) {
     const pool = endlessBosses(run);
     if (!pool.length) throw new Error('no boss encounters');
-    const enc = clone(rng.pick(pool));
-    enc.scale = endlessScale(n, enc.id);
+    let enc = clone(rng.pick(pool));
+    if (enc.boss && G.Data.enemies[enc.boss]) enc = G.Bosses.encounter(enc.boss, (G.Balance.acts || 3) + Math.max(1, n));
+    else enc.scale = endlessScale(n, bossKey(enc));
     return enc;
   }
   // the endless fight a run is at: the one being fought / lost / ended in, else the last one won (0 = never went on)
@@ -224,6 +255,11 @@
     const key = type === 'fight' ? 'normal' : type;
     if (!pool) pool = table && table[key] && table[key].length ? table[key] : table && table.normal;
     if (!pool || !pool.length) throw new Error('no encounters for act ' + run.act);
+    // bosses-1: the boss slot draws from the act's boss pool, never a boss this run has already met (acts 1 / 2 differ)
+    if (type === 'boss' && run.bossesSeen && run.bossesSeen.length) {
+      const fresh = pool.filter((e) => !e.boss || !run.bossesSeen.includes(e.boss));
+      if (fresh.length) pool = fresh;
+    }
     const enc = clone(rng.pick(pool));
     enc.scale = clone(G.Balance.actScale[run.act] || { hp: 1, atk: 1 });
     return enc;
@@ -232,7 +268,8 @@
   function pickFight(run, type) {
     const enc = useRng(run, (rng) => pickEncounter(run, type, rng));
     if (type === 'fight') run.actFights = (run.actFights || 0) + 1;
-    if (type === 'boss') run.lastBoss = enc.id; // endless-1: the first endless boss is another one
+    if (type === 'boss' && enc.boss) (run.bossesSeen || (run.bossesSeen = [])).push(enc.boss);
+    if (type === 'boss') run.lastBoss = bossKey(enc); // endless-1: the first endless boss is another one
     return enc;
   }
 
@@ -570,10 +607,10 @@
       run.endlessFight = n;
       // a save from before endless-1 does not know which boss it just beat: the last act's (when it has only one)
       const lastT = G.Data.encounters[B.acts];
-      if (!run.lastBoss && lastT && lastT.boss && lastT.boss.length === 1) run.lastBoss = lastT.boss[0].id;
+      if (!run.lastBoss && lastT && lastT.boss && lastT.boss.length === 1) run.lastBoss = bossKey(lastT.boss[0]);
       run.hp = Math.min(run.maxHp, run.hp + Math.floor((run.maxHp - run.hp) * B.actHealPct));
       const enc = useRng(run, (rng) => pickEndlessBoss(run, n, rng));
-      run.lastBoss = enc.id;
+      run.lastBoss = bossKey(enc);
       run.pending = { kind: 'combat', payload: { type: 'boss', encounter: enc, endless: n } };
       G.Save.save(run);
       return { ok: true, victory: false, endless: n };
@@ -609,7 +646,7 @@
   G.Run = {
     newRun, chooseStarter, ensureStarter, availableNodes, enterNode, finishCombat, takeCard, takeRelic, leaveNode, rest, resolveEvent, nextAct,
     openChest, addRelic, useRng, currentNode, pickEvent, pickEncounter, eventOps, runOps,
-    endlessScale, endlessPool, endlessBosses, pickEndlessBoss, endlessFight, endRun, fightInfo, deathInfo, FIGHTS_KEPT,
+    endlessScale, endlessPool, endlessBosses, pickEndlessBoss, endlessFight, endRun, bossKey, fightInfo, deathInfo, FIGHTS_KEPT,
     registerEventOp(op, fn) { eventOps[op] = fn; },
   };
 })();

@@ -21,10 +21,20 @@
       playCard: (i, t) => G.Combat.playCard(cs, i, t),
       endTurn: () => G.Combat.endTurn(cs),
       validTargets: (i) => G.Combat.validTargets(cs, i) || [],
-      cardDef: (card) => (G.Cards && G.Cards.resolve ? G.Cards.resolve(card) : G.Data.cards[card.id]),
+      cardDef: (card) => withStacks(cs, G.Cards && G.Cards.resolve ? G.Cards.resolve(card) : G.Data.cards[card.id]),
       enemyDef: (def) => R().resolveEnemy(def),
       cells: (area, t) => (G.Targeting && G.Targeting.cells ? G.Targeting.cells(cs, area, t) : (t ? [t] : [])),
     };
+  }
+
+  // ovf1: a power card whose short text depends on the stacks (POWER_STACKED) gets def.powerStacks = the stacks the
+  // player would have after playing it (this battle's stacks + the card's), so a second 溢流 in hand reads "×1.5"
+  function withStacks(cs, def) {
+    if (!def || def.type !== 'power' || !cs || !cs.powers) return def;
+    const pe = effectsOf(def).find(e => e.op === 'addPower' && POWER_STACKED[e.power]);
+    const have = pe ? cs.powers[pe.power] || 0 : 0;
+    if (!(have > 0)) return def;
+    return Object.assign({}, def, { powerStacks: have + (typeof pe.stacks === 'number' ? pe.stacks : 1) });
   }
 
   // ---------- card face rendering (cached per id/upgrade/size) ----------
@@ -173,6 +183,12 @@
     photon_reactor: '回合始 充能+{0}', laser_matrix: '回合末 光束{0}', charge: '下张光束 每击+{0}', // m5b laser
     holo_mirror: '下一张 镜像', overflow: '击杀溢出→后方', plasma_ignition: '燃电敌死→闪电', // ns1a
   };
+  // ovf1: what the short text adds for the stacks the player will have (def.powerStacks, see withStacks): 溢流 at 2+
+  // stacks shows its carry multiplier, e.g. "击杀溢出→后方 ×1.5"
+  const mulText = (m) => String(Math.round(m * 100) / 100);
+  const POWER_STACKED = {
+    overflow: (s) => (s >= 2 && G.Effects && G.Effects.overflowMul ? '×' + mulText(G.Effects.overflowMul(s)) : ''),
+  };
   // m5c (bugsweep-1 §4.2): narrower wording for hand cards whose key line would otherwise be cut with "…" (64 px cards on
   // a 375-wide phone). Used only when the normal key line does not fit. Takes the normal key parts and returns
   // [[text, [indexes of the normal parts it shows]], ...], so the upgrade highlight and the numbers stay right.
@@ -191,7 +207,11 @@
     const pe = effectsOf(def).find(e => e.op === 'addPower');
     const key = (pe && POWER_SHORT[pe.power]) ? pe.power : POWER_SHORT[def.id] ? def.id : null;
     const nums = String(def.text || '').match(/\d+/g) || [];
-    if (key) return POWER_SHORT[key].replace(/\{(\d)\}/g, (m, i) => nums[+i] != null ? nums[+i] : '').replace(/[×+]$/, '');
+    if (key) {
+      const base = POWER_SHORT[key].replace(/\{(\d)\}/g, (m, i) => nums[+i] != null ? nums[+i] : '').replace(/[×+]$/, '');
+      const extra = def.powerStacks && POWER_STACKED[key] ? POWER_STACKED[key](def.powerStacks) : '';
+      return extra ? base + ' ' + extra : base;
+    }
     // unknown power: first clause of its text, without parentheses
     return textClause(def, 10);
   }
@@ -330,7 +350,7 @@
     const px = G.Canvas.px();
     const hk = hl ? '|h' + (hl.cost ? 'c' : '') + (hl.parts || []).map(b => (b ? 1 : 0)).join('') : '';
     // ns1a: an evolving card's face changes with its level (name suffix, text, range icon)
-    const key = def.id + '|' + (def.upgraded ? 1 : 0) + '|' + w + '|' + px.toFixed(3) + hk + (def.level ? '|L' + def.level : '');
+    const key = def.id + '|' + (def.upgraded ? 1 : 0) + '|' + w + '|' + px.toFixed(3) + hk + (def.level ? '|L' + def.level : '') + (def.powerStacks ? '|S' + def.powerStacks : ''); // ovf1: stack-dependent key line
     if (faceCache[key]) return faceCache[key];
     const pad = 8;
     const cv = G.Canvas.makeCanvas((w + pad * 2) * px, (h + pad * 2) * px);
@@ -1141,6 +1161,7 @@
     shieldAura: '每回合给附近几行的敌人补护盾', boss: '首领', pattern: '按固定顺序行动（看头顶意图）',
     fission: '血量降到 75% / 50% / 25% 时裂变出小怪', swarmShield: '护盾 = 身边未冻结护卫数 × 倍数',
     passiveSummon: '每个敌方回合往队列里加小怪', link: '共鸣：场上其他敌人每死一只，它也掉血',
+    march: '每回合向下推进 1 行，一轮受伤够多会被击退', phases: '分阶段：血量降到门槛时进入下一阶段',
   };
   // board cells an enemy affects, for the long-press overlay (qa Q7)
   function enemyRanges(e, d, traits, Lr) {
@@ -1178,6 +1199,19 @@
   }
   function enemyTraits(e, d) {
     return (e.traits && e.traits.length ? e.traits : d.traits || []).map(t => typeof t === 'string' ? t : (t.id || t.type || t.name)).filter(t => t !== 'boss');
+  }
+  // bosses-1 long press on a boss: its live state from the combat (current numbers after the act tuning / phase)
+  function bossLines(e, traits) {
+    const out = [];
+    const cs = S.cs, ce = cs && cs.board && G.Board && G.Board.get(cs.board, e.col, e.row);
+    if (!ce || ce.uid !== e.uid || !G.Traits || !G.Bosses) return out;
+    const def = G.Data.enemies[ce.def] || {};
+    if (def.phases) out.push('第 ' + (ce.phase || 1) + ' 阶段 / 共 ' + (def.phases.length + 1) + ' 阶段' + (G.Bosses.phaseFloor(ce) ? '：再失去 ' + Math.max(0, ce.hp - G.Bosses.phaseFloor(ce)) + ' 生命进入下一阶段' : ''));
+    const st = G.Bosses.staggerState(ce);
+    if (st) out.push(st.lost >= st.need ? '本轮已打够：下个敌方回合被击退一行' : '本轮再受 ' + (st.need - st.lost) + ' 点即被击退（' + st.lost + '/' + st.need + '）');
+    const link = G.Traits.P(ce, 'link');
+    if (traits.includes('link') && link > 0) out.push('共鸣：每死 1 只其他敌人，它失去 ' + link + ' 生命');
+    return out;
   }
   // next move of an enemy, shared by the enemy info overlay and the held-aim peek
   function enemyIntent(e, d, traits, Lr) {
@@ -1322,6 +1356,7 @@
       if (e.thawGuard && !(e.status.freeze > 0)) extra.push('刚解冻：下个敌方回合结束前冻不住（冻它改为虚弱）');
       if (e.chillRest) extra.push('刚冻僵：之后两个敌方回合结束前不会再冻僵');
       if (traits.includes('spawner') && d.spawnMax != null) extra.push('还能生成 ' + Math.max(0, d.spawnMax - (e.spawned || 0)) + ' 个');
+      bossLines(e, traits).forEach((x) => extra.push(x));
       const { frozen, atk, intent } = enemyIntent(e, d, traits, Lr);
       g.font = G.font(12, '600');
       const descLines = wrapText(g, d.text || '', pw - 36, 3);

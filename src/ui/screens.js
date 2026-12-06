@@ -141,7 +141,12 @@
     // ns1a
     holo_mirror: (s) => '还剩 ' + s + ' 张',
     plasma_ignition: (s) => '闪电命中 ' + (s + 2) + ' 个，每击至多 ' + ((G.Balance && G.Balance.plasmaCap) || 20),
-    overflow: () => { const mc = G.Balance && G.Balance.overflow && G.Balance.overflow.maxCarries; return '同列往后传，至多 ' + (typeof mc === 'number' ? mc : 6) + ' 次'; },
+    // ovf1: 2+ stacks multiply every carry (G.Effects.overflowMul)
+    overflow: (s) => {
+      const mc = G.Balance && G.Balance.overflow && G.Balance.overflow.maxCarries;
+      const m = s >= 2 && G.Effects && G.Effects.overflowMul ? Math.round(G.Effects.overflowMul(s) * 100) / 100 : 1;
+      return (m > 1 ? '传递伤害 ×' + m + '，' : '') + '同列往后传，至多 ' + (typeof mc === 'number' ? mc : 6) + ' 次';
+    },
     harvest: (s) => '每 3 杀抽 ' + s + ' 张（每回合最多 ' + (4 + 2 * (s - 1)) + '）',  // m5c: copies stack
   };
   const RARITY_COLOR = { starter: '#8890b0', common: '#c8d0f0', uncommon: '#44eeff', rare: '#ffcc33', boss: '#ff3b8a', special: '#b37bff' };

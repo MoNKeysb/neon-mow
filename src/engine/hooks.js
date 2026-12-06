@@ -175,6 +175,13 @@
   // ---------- Task 6 traits (docs/content/enemies.md §3) ----------
   const ROWS_LAST = () => G.ROWS - 1;
   function edef(e) { return G.Data.enemies[e.def] || {}; }
+  // bosses-1: a boss parameter = its phase override (e.over) -> its per-act tuning (e.tune, set at spawn) -> the def.
+  function P(e, key) {
+    if (e.over && e.over[key] !== undefined) return e.over[key];
+    if (e.tune && e.tune[key] !== undefined) return e.tune[key];
+    return edef(e)[key];
+  }
+  G.Traits.P = P;
   function neighbours(e) {
     const out = [];
     for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
@@ -245,13 +252,13 @@
   G.Traits.register('armored', {
     modifyIncoming(cs, e, amount, info) {
       if (!(amount > 0) || (info && info.source === 'burn')) return amount;
-      return Math.max(1, amount - (edef(e).armor || 0));
+      return Math.max(1, amount - (P(e, 'armor') || 0)); // bosses-1: P = phase / per-act override, else the def
     },
   });
 
   // freezeResist: freeze stacks - freezeResist; <= 0 cancels silently (applyStatus checks it).
   G.Traits.register('freezeResist', {
-    modifyStatus(cs, e, stacks, status) { return status === 'freeze' ? stacks - (edef(e).freezeResist || 0) : stacks; },
+    modifyStatus(cs, e, stacks, status) { return status === 'freeze' ? stacks - (P(e, 'freezeResist') || 0) : stacks; }, // bosses-1: via P
   });
 
   G.Traits.register('pushImmune', { canPush() { return false; } });
@@ -290,47 +297,54 @@
   // boss: on death everything else is removed silently, queue and remaining waves are dropped -> the combat is won.
   G.Traits.register('boss', { onDeath(cs) { G.Combat.clearField(cs); } });
 
-  // pattern: replaces the attack with the current step of def.pattern, then the pointer advances (loops).
-  // Frozen enemies don't attack, so a frozen boss neither acts nor advances. Values are final (not scaled by the act),
-  // except in an endless fight (endless-1): cs.scale.pattern multiplies the step's attack and shields (G.Run.endlessScale).
-  // step = { name, attack?, summon?:[ids], mode?:'queue'|'deploy', rows?, shieldSelf?, shieldAll? }
+  // pattern: replaces the attack with the current step of the pattern (P(e,'pattern'): phase / act tuning / def), then
+  // the pointer advances (loops). Frozen enemies don't attack, so a frozen boss neither acts nor advances. Step values
+  // go through G.Bosses.resolveStep (numbers or {base, per, k, max}, x the act tuning's atkMul / shieldMul, x the endless
+  // fight's cs.scale.pattern, endless-1); the intent event carries the resolved numbers.
+  // bosses-1 F1: a boss whose phase changed during this enemy phase still plays the step its intent showed (e._told,
+  // resolved with the old phase's values by G.Bosses.advancePhase), without moving the pointer; nothing else that turn.
+  // step = { name, attack?, summon?:[ids], mode?:'queue'|'deploy', rows?, shieldSelf?, shieldAll?, finale? }
   function patternStep(e) {
-    const p = edef(e).pattern || [];
+    const p = P(e, 'pattern') || [];
     return p.length ? { index: (e.patternStep || 0) % p.length, step: p[(e.patternStep || 0) % p.length] } : null;
   }
-  function patternValue(cs) {
-    const pm = (cs.scale && cs.scale.pattern) || 1;
-    return (v) => (pm === 1 ? v : Math.round(v * pm));
-  }
-  function scaledStep(cs, st) {
-    const pv = patternValue(cs), out = Object.assign({}, st);
-    for (const k of ['attack', 'shieldSelf', 'shieldAll']) if (out[k]) out[k] = pv(out[k]);
-    return out;
-  }
+  G.Traits.patternStep = patternStep;
   G.Traits.register('pattern', {
     onAttack(cs, e) {
-      const cur = patternStep(e);
-      if (!cur) return false;
-      const st = cur.step;
-      e.patternStep = cur.index + 1;
+      let st, stepIdx;
+      if (e.skipTurn === cs.turn) {
+        // F1: the step announced before the switch (once; a stale one from an earlier turn is dropped)
+        const told = e._told;
+        e._told = null;
+        if (!told || told.turn !== cs.turn || e._actedTurn === cs.turn) return true;
+        st = told.step;
+        stepIdx = told.index;
+      } else {
+        const cur = patternStep(e);
+        if (!cur) return false;
+        st = G.Bosses.resolveStep(cs, e, cur.step);
+        stepIdx = cur.index;
+        e.patternStep = cur.index + 1;
+      }
+      e._actedTurn = cs.turn;
       if (st.summon && st.summon.length) {
         const list = st.summon.slice();
         const rest = st.mode === 'deploy' ? G.Combat.deploy(cs, list, st.rows || 1) : list;
         cs.queue.unshift(...rest);
       }
-      const pv = patternValue(cs);
-      if (st.shieldSelf) shieldAtLeast(cs, e, pv(st.shieldSelf));
-      if (st.shieldAll) for (const t of G.Combat.enemies(cs)) if (t !== e) shieldAtLeast(cs, t, pv(st.shieldAll));
+      if (st.shieldSelf) shieldAtLeast(cs, e, st.shieldSelf);
+      if (st.shieldAll) for (const t of G.Combat.enemies(cs)) if (t !== e) shieldAtLeast(cs, t, st.shieldAll);
       if (st.attack) {
-        const amount = e.status.weak > 0 ? Math.floor(pv(st.attack) * 0.75) : pv(st.attack);
-        if (amount > 0) G.Combat.attackPlayer(cs, e, amount, { kind: 'pattern', step: cur.index, name: st.name }); // runlog: the move
+        const amount = e.status.weak > 0 ? Math.floor(st.attack * 0.75) : st.attack;
+        if (st.finale && cs.stats.boss) cs.stats.boss.finales++;
+        if (amount > 0) G.Combat.attackPlayer(cs, e, amount, { kind: 'pattern', step: stepIdx, name: st.name }); // runlog: the move (F1: the told step)
       }
       return true;
     },
     onPlayerTurnStart(cs, e) {
       const cur = patternStep(e);
-      // the intent shows the values the step will really use (endless: scaled), not the def's
-      if (cur) G.Combat.intent(cs, e, cur.index, scaledStep(cs, cur.step), { name: cur.step.name });
+      // the intent shows the values the step will really use (act tuning, endless scale), not the def's
+      if (cur) G.Combat.intent(cs, e, cur.index, G.Bosses.resolveStep(cs, e, cur.step), { name: cur.step.name });
     },
   });
 
@@ -342,7 +356,7 @@
     e.fission = e.fission || 0;
     while (e.alive && e.fission < FISSION.length && e.hp < e.maxHp * FISSION[e.fission]) {
       e.fission++;
-      const list = (edef(e).fissionSpawn || ['splitter', 'splitter', 'volatile']).slice();
+      const list = (P(e, 'fissionSpawn') || ['splitter', 'splitter', 'volatile']).slice();
       const cells = [];
       for (let r = 0; r <= Math.min(3, G.ROWS - 1); r++) for (let c = 0; c < G.COLS; c++) cells.push({ col: c, row: r });
       cells.sort((a, b) => (Math.abs(a.col - e.col) + Math.abs(a.row - e.row)) - (Math.abs(b.col - e.col) + Math.abs(b.row - e.row))
@@ -361,10 +375,10 @@
   // swarmShield: shield is SET to swarmShield x (non-frozen enemies in the 8 neighbours), max 24 -
   // at onCombatReady and as the last step of every enemy turn.
   function swarm(cs, e) {
-    const d = edef(e);
     let n = 0;
     for (const c of neighbours(e)) { const t = G.Board.get(cs.board, c.col, c.row); if (t && !(t.status.freeze > 0)) n++; }
-    const v = Math.min(d.swarmShieldMax != null ? d.swarmShieldMax : 24, (d.swarmShield || 0) * n);
+    const max = P(e, 'swarmShieldMax');
+    const v = Math.min(max != null ? max : 24, (P(e, 'swarmShield') || 0) * n);
     if (v === (e.shield || 0)) return;
     const added = v - (e.shield || 0);
     e.shield = v;
@@ -372,20 +386,28 @@
   }
   G.Traits.register('swarmShield', { onCombatReady: swarm, onEnemyTurnFinal: swarm });
 
-  // passiveSummon: every enemy turn (frozen or not) push def.passiveSummon ids (default 3 mote) to the queue end.
+  // passiveSummon: every enemy turn (frozen or not) push P(e,'passiveSummonIds') (default 3 mote) to the queue end.
+  // bosses-1: passiveSummonMode 'deploy' places them into the empty cells of rows 0..passiveSummonRows-1 (default 2)
+  // instead; what doesn't fit joins the queue end. Skipped in the enemy phase its phase changed in.
   G.Traits.register('passiveSummon', {
     onEnemyTurnEnd(cs, e) {
-      const list = edef(e).passiveSummonIds || ['mote', 'mote', 'mote'];
-      for (const id of list) cs.queue.push(id);
+      if (e.skipTurn === cs.turn) return;
+      const list = (P(e, 'passiveSummonIds') || ['mote', 'mote', 'mote']).slice();
+      const rest = P(e, 'passiveSummonMode') === 'deploy' ? G.Combat.deploy(cs, list, P(e, 'passiveSummonRows') || 2) : list;
+      for (const id of rest) cs.queue.push(id);
     },
   });
 
-  // link (N19): after any other enemy's death (after its onKill; silent removals never get here) hp -= def.link,
+  // link (N19): after any other enemy's death (after its onKill; silent removals never get here) hp -= P(e,'link'),
   // bypassing shock / modifyDamage / armor / shield. Dying from it is a kill with source 'trigger'.
+  // bosses-1: a phase boss can't lose more than down to its next phase threshold (G.Bosses.capLoss); the phase switch
+  // itself happens in resolveKills once this onAnyDeath call is over (never while its traits are being iterated).
   G.Traits.register('link', {
     onAnyDeath(cs, e, dead) {
-      const n = edef(e).link || 0;
+      let n = P(e, 'link') || 0;
       if (dead === e || !(n > 0) || !e.alive) return;
+      n = G.Bosses.capLoss(e, n);
+      if (!(n > 0)) return;
       e.hp -= n;
       cs.stats.damage += n;
       G.Combat.emit(cs, 'hit', {

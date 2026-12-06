@@ -28,6 +28,48 @@
   // opts: extra fields of the encounter, e.g. { endless: false } (a boss kept out of the endless pool, see the end)
   function enc(id, name, waves, opts) { return Object.assign({ id, name, waves }, opts || {}); }
 
+  // ---------------- boss escorts (bosses-1) ----------------
+  // Every act's boss slot draws from the boss pool (G.Bosses.pool(act): defs with bossActs including the act). The
+  // escort belongs to the act, not to the boss: G.Data.bossEscorts[act](bossId, encId) builds the encounter with that
+  // boss in the '_' cell. Ids: the act's original boss keeps its old id (a1_boss 霓虹巨眼, a2_boss 裂变核心), the others
+  // are a<act>_boss_<id>; the act-3 boss is a3_final (霓虹君王). Endless builds act-3 escorts via G.Bosses.encounter.
+  const ESCORT = {
+    1: (b) => [
+      W([b].concat(F('m m m m m / m m _ m m')), 2, 1),
+      W('m m d', 0, 1), W('m d m', 0, 1), W('g m m', 0, 2), W('m d m', 0, 1), W('g m g', 0, 2), W('m d m', 0, 1), W('g m m', 0),
+    ],
+    2: (b) => [
+      W([b].concat(F('g m m m g / m m _ m m / m g m g m')), 3, 2),
+      W('s m m m s', 0, 1), W('m g m g m', 0, 2), W('v m v m v', 0, 1), W('g m g m g', 0, 2), W('m d m d m', 0, 1),
+      W('g m g m g', 0, 2), W('m m m m m', 0),
+    ],
+    3: (b) => [
+      W([b].concat(F('m m m m m / m m _ m m / m m m m m / m g m g m')), 4, 2),
+      W('g m g m g / m m m m m / m m m m m', 3, 3),
+      W('s d s d s / m m m m m / m m m m m', 3, 3),
+      W('m m m m m / m m m m m / m m m m m', 3),
+    ],
+  };
+  const KEEP_ID = { 1: { neon_eye: 'a1_boss' }, 2: { fission_core: 'a2_boss' }, 3: { neon_sovereign: 'a3_final' } };
+  G.Data.bossEscorts = {};
+  for (const act of [1, 2, 3]) {
+    G.Data.bossEscorts[act] = (bossId, encId) => {
+      const def = G.Data.enemies[bossId];
+      if (!def) throw new Error('unknown boss: ' + bossId);
+      const e = enc(encId || KEEP_ID[act][bossId] || 'a' + act + '_boss_' + bossId, def.name, ESCORT[act](bossId));
+      e.boss = bossId;
+      return e;
+    };
+  }
+  // The act's boss table: one encounter per pool boss, with its act tuning (G.Run.pickEncounter adds the act scale).
+  function bossTable(act) {
+    return G.Bosses.pool(act).map((id) => {
+      const e = G.Data.bossEscorts[act](id);
+      e.bossTune = G.Bosses.tuneFor(id, act);
+      return e;
+    });
+  }
+
   // ---------------- act 1 (hp x1.0, atk x1.0) ----------------
   // balance-2 (playtest-2 S-N1): fewer enemies, but they start in the lower half of the board (rows 4-5), so the front row
   // is in the player's face after 1 enemy turn; a small second wave comes in from the top. Target: 5-7 turns a fight.
@@ -50,12 +92,7 @@
       enc('a1_el2', '推土机', [W('m m J m m / m m m m m', 2, 3, null, 2), W('m g m', 1)]),
       enc('a1_el3', '棱镜术士', [W('m m P m m / b m m m b', 2, 3, null, 2), W('m m m', 1)]),
     ],
-    boss: [
-      enc('a1_boss', '霓虹巨眼', [
-        W(['neon_eye'].concat(F('m m m m m / m m _ m m')), 2, 1),
-        W('m m d', 0, 1), W('m d m', 0, 1), W('g m m', 0, 2), W('m d m', 0, 1), W('g m g', 0, 2), W('m d m', 0, 1), W('g m m', 0),
-      ]),
-    ],
+    boss: bossTable(1),
   };
 
   // ---------------- act 2 (hp x1.4, atk x1.25) ----------------
@@ -82,13 +119,7 @@
       enc('a2_el2', '推土方阵', C('m g m g m / m m J m m / b m g m b / m m m m m', ['g m m m g', 'm d g d m'])),
       enc('a2_el3', '棱镜阵列', C('n m P m n / m g m g m / g m m m g / m m m m m', ['b m g m b', 'g d m d g'])),
     ],
-    boss: [
-      enc('a2_boss', '裂变核心', [
-        W(['fission_core'].concat(F('g m m m g / m m _ m m / m g m g m')), 3, 2),
-        W('s m m m s', 0, 1), W('m g m g m', 0, 2), W('v m v m v', 0, 1), W('g m g m g', 0, 2), W('m d m d m', 0, 1),
-        W('g m g m g', 0, 2), W('m m m m m', 0),
-      ]),
-    ],
+    boss: bossTable(2),
   };
 
   // ---------------- act 3 (hp x1.8, atk x1.5) ----------------
@@ -110,14 +141,7 @@
       enc('a3_el2', '钢铁洪流', [W('m m J m m / m m m m m / b m c m b / m m m m m', 4, 2), W('g m g m g / m m m m m / m m m m m', 3)]),
       enc('a3_el3', '棱镜要塞', [W('n h P h n / m m m m m / m m m m m / m m m m m', 4, 2), W('b g b g b / m m m m m / m m m m m', 3)]),
     ],
-    boss: [
-      enc('a3_boss', '虚空母舰', [
-        W(['void_carrier'].concat(F('m m m m m / m m _ m m / m m m m m / m g m g m')), 4, 2),
-        W('g m g m g / m m m m m / m m m m m', 3, 3),
-        W('s d s d s / m m m m m / m m m m m', 3, 3),
-        W('m m m m m / m m m m m / m m m m m', 3),
-      ]),
-    ],
+    boss: bossTable(3),
   };
 
   // ---------------- 无尽模式 (endless-1) ----------------

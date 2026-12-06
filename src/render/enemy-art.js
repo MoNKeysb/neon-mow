@@ -355,6 +355,105 @@
     cores: [{ x: 0, y: -12, r: 16, rate: 2.2, a: 0.7 }, { x: -7, y: -38, r: 12, c: '#9fe6ff', rate: 13, a: 0.6 }, { x: 7, y: -38, r: 12, c: '#9fe6ff', rate: 11, ph: 1, a: 0.6 }, { x: -29, y: -3, r: 12, rate: 3, a: 0.4 }, { x: 29, y: -3, r: 12, rate: 3, ph: 2, a: 0.4 }],
   };
 
+  // 攻城巨像 (boss, bosses-1): a siege engine seen from the front and a little above - a wide trapezoid hull on two short
+  // piston legs that stamp in turn, a hexagonal ram pointing at you, an amber furnace core in the chest, two exhaust
+  // stacks throwing sparks. Amber + gunmetal + white-hot core.
+  const GUN = '#8a93a8';
+  D.siege_colossus = {
+    layers: [
+      { draw(g, k, c) { poly(g, [[-34, 8], [-18, 8], [-16, 40], [-36, 40]]); neon(g, k, GUN, 2.4, body(g, GUN, 20, -26, 24), 5, false); poly(g, [[-38, 38], [-14, 38], [-14, 44], [-38, 44]]); neon(g, k, c, 2, rgba(c, 0.55), 6, false); },
+        mo: (t, s) => [0, Math.max(0, Math.sin(t * 3.2 + s)) * -3, 0, 1] },
+      { draw(g, k, c) { poly(g, [[18, 8], [34, 8], [36, 40], [16, 40]]); neon(g, k, GUN, 2.4, body(g, GUN, 20, 26, 24), 5, false); poly(g, [[14, 38], [38, 38], [38, 44], [14, 44]]); neon(g, k, c, 2, rgba(c, 0.55), 6, false); },
+        mo: (t, s) => [0, Math.max(0, Math.sin(t * 3.2 + s + Math.PI)) * -3, 0, 1] },
+      { draw(g, k, c) {
+        for (const sx of [-1, 1]) { poly(g, [[sx * 25, -26], [sx * 35, -26], [sx * 33, -44], [sx * 27, -44]]); neon(g, k, GUN, 2, 'rgba(14,10,8,0.95)', 4, false); line(g, k, c, 1.6, [[sx * 26, -40], [sx * 34, -40]], 4); }
+        poly(g, [[-36, -28], [36, -28], [44, 12], [30, 20], [-30, 20], [-44, 12]]); neon(g, k, c, 3.4, body(g, c, 44, 0, -4), 12);
+        g.strokeStyle = rgba(GUN, 0.85); g.lineWidth = 1.3; g.beginPath();
+        g.moveTo(-38, -14); g.lineTo(-20, -14); g.moveTo(38, -14); g.lineTo(20, -14); g.moveTo(-41, 2); g.lineTo(-22, 2); g.moveTo(41, 2); g.lineTo(22, 2); g.stroke();
+        for (const [x, y] of [[-30, -21], [30, -21], [-34, 10], [34, 10]]) dot(g, k, x, y, 1.6, light(c, 0.4), 3);
+        g.beginPath(); g.arc(0, -6, 13, 0, TAU); neon(g, k, light(c, 0.2), 2.6, 'rgba(26,10,0,0.95)', 8, false);
+        g.strokeStyle = rgba(light(c, 0.5), 0.8); g.lineWidth = 1.4; g.beginPath(); for (const y of [-11, -6, -1]) { g.moveTo(-9, y); g.lineTo(9, y); } g.stroke();
+      } },
+      { draw(g, k, c) {
+        const ram = [[-10, 16], [10, 16], [13, 32], [6, 44], [-6, 44], [-13, 32]];
+        poly(g, ram); neon(g, k, light(c, 0.15), 2.8, body(g, GUN, 16, 0, 30), 8);
+        facet(g, [[-10, 16], [0, 16], [0, 44], [-6, 44], [-13, 32]], '#ffffff', 0.1);
+        line(g, k, light(c, 0.5), 1.6, [[-6, 44], [6, 44]], 8);
+      }, mo: (t, s) => [0, Math.sin(t * 1.6 + s) * 1.2, 0, 1] },
+    ],
+    cores: [{ x: 0, y: -6, r: 22, c: '#fff0c0', rate: 4, a: 0.8 }, { x: 0, y: -6, r: 40, rate: 1.4, a: 0.25 }, { x: -30, y: -46, r: 9, rate: 9, a: 0.5 }, { x: 30, y: -46, r: 9, rate: 8, ph: 1.5, a: 0.5 }],
+    fx(g, t, s, o) {
+      g.fillStyle = o.light; g.globalAlpha = o.alpha * 0.9;
+      for (let i = 0; i < 6; i++) {
+        const q = (t * 0.9 + i / 6 + s) % 1, sx = i % 2 ? 30 : -30, x = sx + Math.sin(i * 7.3 + q * 6) * 4, y = -46 - q * 16;
+        g.globalAlpha = o.alpha * (1 - q) * 0.9; g.beginPath(); g.arc(x, y, 1.6 * (1 - q * 0.5), 0, TAU); g.fill();
+      }
+      g.globalAlpha = o.alpha;
+    },
+  };
+
+  // 霓虹君王 (act-3 boss, bosses-1): gold + magenta accents + deep purple. Three forms, picked by the phase
+  // (battle.js draws D['neon_sovereign#2'] / '#3' while e.phase is 2 / 3).
+  const MAG = '#ff2bd6';
+  function crownPts(w, h, y) { return [[-w, y], [-w, y - h * 0.55], [-w * 0.5, y - h * 0.2], [-w * 0.25, y - h], [0, y - h * 0.3], [w * 0.25, y - h], [w * 0.5, y - h * 0.2], [w, y - h * 0.55], [w, y]]; }
+  function gem(g, k, c, r, cy, cracked) {
+    const v = [[0, cy - r * 1.15], [r, cy], [0, cy + r * 1.3], [-r, cy]];
+    poly(g, v); neon(g, k, c, 3.4, body(g, MAG, r * 1.2, 0, cy), 14);
+    facet(g, [v[0], v[1], [0, cy]], light(c, 0.5), 0.4); facet(g, [v[0], v[3], [0, cy]], c, 0.22); facet(g, [v[3], v[2], [0, cy]], MAG, 0.18); facet(g, [v[1], v[2], [0, cy]], MAG, 0.3);
+    g.strokeStyle = rgba(light(c, 0.6), 0.6); g.lineWidth = 1.1; g.beginPath(); for (const p of v) { g.moveTo(0, cy); g.lineTo(p[0], p[1]); } g.stroke();
+    if (cracked) {
+      g.strokeStyle = MAG; g.lineWidth = 1.8; g.shadowColor = MAG; g.shadowBlur = 6 * k;
+      for (const cr of [[[-4, cy - 6], [-12, cy - 14], [-10, cy - 22]], [[3, cy + 2], [12, cy + 8], [9, cy + 20]], [[-2, cy + 4], [-8, cy + 16], [-4, cy + 26]], [[5, cy - 4], [14, cy - 10]]]) {
+        g.beginPath(); g.moveTo(cr[0][0], cr[0][1]); for (let i = 1; i < cr.length; i++) g.lineTo(cr[i][0], cr[i][1]); g.stroke();
+      }
+      g.shadowBlur = 0;
+    }
+    dot(g, k, 0, cy, 4, '#fff6d0', 12);
+  }
+  function crown(g, k, c, w, h, y) {
+    poly(g, crownPts(w, h, y)); neon(g, k, c, 2.8, body(g, c, w, 0, y - h * 0.5), 10);
+    line(g, k, light(c, 0.4), 1.6, [[-w, y - 3], [w, y - 3]], 4);
+    for (const x of [-w * 0.25, w * 0.25]) dot(g, k, x, y - h, 2.4, MAG, 6);
+    dot(g, k, 0, y - h * 0.3 - 3, 2.6, '#ffffff', 8);
+  }
+  D.neon_sovereign = {
+    layers: [
+      { draw(g, k, c) { for (let i = 0; i < 9; i++) { const x = -24 + i * 6, a = 0.5 - Math.abs(i - 4) * 0.08; g.beginPath(); g.moveTo(x, 12); g.lineTo(x * 1.25, 46); const lg = g.createLinearGradient(0, 12, 0, 46); lg.addColorStop(0, rgba(c, a)); lg.addColorStop(1, rgba(MAG, 0)); g.strokeStyle = lg; g.lineWidth = 2.6; g.stroke(); } },
+        mo: (t, s) => [Math.sin(t * 1.3 + s) * 1.2, 0, 0, 1] },
+      { draw(g, k, c) { g.beginPath(); g.arc(0, 0, 46, 0, TAU); g.setLineDash([3, 6]); g.strokeStyle = rgba(c, 0.55); g.lineWidth = 1.4; g.stroke(); g.setLineDash([]); for (let i = 0; i < 5; i++) { const a = i * TAU / 5 - Math.PI / 2; dot(g, k, Math.cos(a) * 46, Math.sin(a) * 46, 2.2, i % 2 ? MAG : c, 6); } }, mo: spin(0.35) },
+      { draw(g, k, c) { gem(g, k, c, 25, 4, false); } },
+      { draw(g, k, c) { crown(g, k, c, 24, 20, -28); }, mo: (t, s) => [0, Math.sin(t * 2 + s) * 2, 0, 1] },
+    ],
+    cores: [{ x: 0, y: 4, r: 30, rate: 1.8, a: 0.6 }, { x: 0, y: -36, r: 16, c: MAG, rate: 3, a: 0.45 }],
+  };
+  D['neon_sovereign#2'] = {
+    layers: [
+      { draw(g, k, c) { poly(g, [[-18, -8], [18, -8], [42, 40], [14, 32], [0, 42], [-14, 32], [-42, 40]]); neon(g, k, MAG, 2.2, body(g, MAG, 40, 0, 18), 8, false); g.strokeStyle = rgba(c, 0.5); g.lineWidth = 1.2; g.beginPath(); for (const x of [-24, -10, 10, 24]) { g.moveTo(x * 0.4, -4); g.lineTo(x, 36); } g.stroke(); },
+        mo: (t, s) => [0, 0, Math.sin(t * 3 + s) * 0.05, 1] },
+      { draw(g, k, c) { line(g, k, c, 4.2, [[-9, 18], [-13, 44]], 6); poly(g, [[-18, 42], [-8, 42], [-8, 46], [-18, 46]]); neon(g, k, c, 1.6, rgba(c, 0.7), 4, false); },
+        mo: (t, s) => [0, Math.max(0, Math.sin(t * 3.4 + s)) * -3, 0, 1] },
+      { draw(g, k, c) { line(g, k, c, 4.2, [[9, 18], [13, 44]], 6); poly(g, [[8, 42], [18, 42], [18, 46], [8, 46]]); neon(g, k, c, 1.6, rgba(c, 0.7), 4, false); },
+        mo: (t, s) => [0, Math.max(0, Math.sin(t * 3.4 + s + Math.PI)) * -3, 0, 1] },
+      { draw(g, k, c) { gem(g, k, c, 20, 2, false); } },
+      { draw(g, k, c) { g.save(); g.translate(0, -20); g.scale(1, 0.82); crown(g, k, c, 22, 20, 0); g.restore(); }, mo: (t, s) => [0, Math.sin(t * 3.4 + s) * 1.5, 0, 1] },
+    ],
+    cores: [{ x: 0, y: 2, r: 26, rate: 2.6, a: 0.65 }, { x: 0, y: 30, r: 30, c: MAG, rate: 1.5, a: 0.25 }],
+  };
+  D['neon_sovereign#3'] = {
+    layers: [
+      { draw(g, k, c) { for (let i = 0; i < 5; i++) { const a = i * TAU / 5; g.save(); g.rotate(a); g.translate(40, 0); g.rotate(Math.PI / 2); poly(g, [[-5, 6], [0, -9], [5, 6]]); neon(g, k, c, 1.8, body(g, c, 8, 0, 0), 8, false); dot(g, k, 0, -9, 1.8, MAG, 5); g.restore(); } }, mo: spin(1.3) },
+      { draw(g, k, c) { g.beginPath(); g.arc(0, 0, 30, 0, TAU); g.setLineDash([2, 5]); g.strokeStyle = rgba(MAG, 0.6); g.lineWidth = 1.6; g.stroke(); g.setLineDash([]); }, mo: spin(-0.9) },
+      { draw(g, k, c) { gem(g, k, c, 25, 2, true); } },
+    ],
+    cores: [{ x: 0, y: 2, r: 30, rate: 9, a: 0.75 }, { x: 0, y: 2, r: 46, c: MAG, rate: 4, a: 0.35 }],
+    fx(g, t, s, o) {
+      if (((t * 14) | 0) % 4) return;
+      g.strokeStyle = '#fff2c0'; g.lineWidth = 1.4; g.globalAlpha = o.alpha * 0.8;
+      const a = (t * 5 + s) % TAU; g.beginPath(); g.moveTo(Math.cos(a) * 10, 2 + Math.sin(a) * 12); g.lineTo(Math.cos(a + 0.3) * 22, 2 + Math.sin(a + 0.3) * 24); g.stroke();
+      g.globalAlpha = o.alpha;
+    },
+  };
+
   // ---------- units (player side, pointing up) ----------
   const U = {};
   U.scrap_bot = { layers: [{ draw(g, k, c) {
