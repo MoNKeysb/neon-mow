@@ -11,8 +11,21 @@
   const HI = () => !G.Gfx || G.Gfx.high;
   // ns1a HUD probe (src/render/hud-probe.js): labels an enemy's readable parts (group 'label', owner = uid)
   const HP = () => G.HudProbe;
-  function lab(g, id, uid, x, y, w, h) { if (HP() && HP().on) HP().rec(g, id + ':' + uid, 'label', uid, x, y, w, h); }
-  function labText(g, id, uid, txt, x, y) { if (HP() && HP().on) HP().text(g, id + ':' + uid, 'label', uid, txt, x, y); }
+  // visual-2 B 每一幕的主题色 (src/render/theme.js): the board grid / frame / contact row, the living-board pulses and
+  // the enemy glows follow the act theme. The grid and board-fx caches are keyed by the theme, so they are rebuilt once
+  // when it changes (R.gridBuilds counts it), never per frame.
+  const THEME = () => (G.Theme ? G.Theme.active() : null);
+  const TG = (c) => (G.Theme ? G.Theme.enemyGlow(c) : c);
+  // visual-2 A (acceptance S3-3): while an enemy with a 战况 ⚔ plate is drawn, its label rects are collected here so the
+  // plate takes a slot clear of them (the "自爆!" warning, its status icons, its hp number)
+  let occ = null;
+  function textRect(g, txt, x, y) {
+    const fm = /(\d+(\.\d+)?)px/.exec(g.font || ''), fs = fm ? parseFloat(fm[1]) : 10, w = g.measureText(String(txt)).width;
+    const al = g.textAlign, bl = g.textBaseline;
+    return { x: al === 'center' ? x - w / 2 : al === 'right' || al === 'end' ? x - w : x, y: bl === 'middle' ? y - fs * 0.6 : bl === 'top' ? y : bl === 'bottom' ? y - fs * 1.2 : y - fs, w, h: fs * 1.2 };
+  }
+  function lab(g, id, uid, x, y, w, h) { if (occ) occ.push({ x, y, w, h }); if (HP() && HP().on) HP().rec(g, id + ':' + uid, 'label', uid, x, y, w, h); }
+  function labText(g, id, uid, txt, x, y) { if (occ) occ.push(textRect(g, txt, x, y)); if (HP() && HP().on) HP().text(g, id + ':' + uid, 'label', uid, txt, x, y); }
 
   G.Canvas.onResize(() => { for (const k in spriteCache) delete spriteCache[k]; gridCache = null; ringCache = null; boardFx = null; });
 
@@ -103,8 +116,10 @@
     return (spriteCache[key] = s);
   }
 
-  function buildGrid(L) {
-    const px = C().px(), b = L.board, pad = 12;
+  function buildGrid(L, th) {
+    const px = C().px(), b = L.board, pad = 12, rgba = Col.rgba;
+    th = th || { frame: '#44eeff', lane: '#b45aff', danger: '#ff285a' };
+    const F = th.frame;
     const cv = C().makeCanvas((b.w + pad * 2) * px, (b.h + pad * 2) * px);
     const g = cv.getContext('2d');
     g.scale(px, px); g.translate(pad, pad);
@@ -112,21 +127,21 @@
     // lanes
     for (let c = 0; c < b.cols; c++) {
       const lg = g.createLinearGradient(0, 0, 0, b.h);
-      lg.addColorStop(0, 'rgba(68,238,255,0.015)'); lg.addColorStop(1, c % 2 ? 'rgba(68,238,255,0.05)' : 'rgba(180,90,255,0.05)');
+      lg.addColorStop(0, rgba(F, 0.015)); lg.addColorStop(1, c % 2 ? rgba(F, 0.05) : rgba(th.lane, 0.05));
       g.fillStyle = lg; g.fillRect(c * cell + 1, 0, cell - 2, b.h);
     }
     // danger row (contact row)
     const dg = g.createLinearGradient(0, (b.rows - 1) * cell, 0, b.h);
-    dg.addColorStop(0, 'rgba(255,40,90,0.02)'); dg.addColorStop(1, 'rgba(255,40,90,0.14)');
+    dg.addColorStop(0, rgba(th.danger, 0.02)); dg.addColorStop(1, rgba(th.danger, 0.14));
     g.fillStyle = dg; g.fillRect(0, (b.rows - 1) * cell, b.w, cell);
     // cell lines
-    g.strokeStyle = 'rgba(68,238,255,0.10)'; g.lineWidth = 1;
+    g.strokeStyle = rgba(F, 0.10); g.lineWidth = 1;
     g.beginPath();
     for (let c = 1; c < b.cols; c++) { g.moveTo(c * cell, 0); g.lineTo(c * cell, b.h); }
     for (let r = 1; r < b.rows; r++) { g.moveTo(0, r * cell); g.lineTo(b.w, r * cell); }
     g.stroke();
     // intersection crosses
-    g.strokeStyle = 'rgba(68,238,255,0.45)'; g.lineWidth = 1.2;
+    g.strokeStyle = rgba(F, 0.45); g.lineWidth = 1.2;
     g.beginPath();
     for (let c = 0; c <= b.cols; c++) for (let r = 0; r <= b.rows; r++) {
       const x = c * cell, y = r * cell, k = 4;
@@ -134,8 +149,8 @@
     }
     g.stroke();
     // outer frame with glow
-    g.shadowColor = '#44eeff'; g.shadowBlur = 10;
-    g.strokeStyle = 'rgba(68,238,255,0.55)'; g.lineWidth = 1.5;
+    g.shadowColor = F; g.shadowBlur = 10;
+    g.strokeStyle = rgba(F, 0.55); g.lineWidth = 1.5;
     g.strokeRect(0, 0, b.w, b.h);
     g.shadowBlur = 0;
     // defense line under the last row
@@ -149,8 +164,8 @@
   }
 
   let boardFx = null, boardFxKey = '';
-  function buildBoardFx(L) {
-    const px = C().px(), b = L.board;
+  function buildBoardFx(L, th) {
+    const px = C().px(), b = L.board, rgba = Col.rgba, F = th ? th.frame : '#44eeff';
     const vig = C().makeCanvas(b.w * px / 2, b.h * px / 2), vg = vig.getContext('2d');
     const w = vig.width, h = vig.height;
     const gr = vg.createRadialGradient(w / 2, h * 0.45, Math.min(w, h) * 0.35, w / 2, h * 0.45, Math.max(w, h) * 0.75);
@@ -158,7 +173,8 @@
     vg.fillStyle = gr; vg.fillRect(0, 0, w, h);
     const band = C().makeCanvas(8, 64), bg = band.getContext('2d');
     const lg = bg.createLinearGradient(0, 0, 0, 64);
-    lg.addColorStop(0, 'rgba(68,238,255,0)'); lg.addColorStop(0.75, 'rgba(68,238,255,0.07)'); lg.addColorStop(0.93, 'rgba(160,250,255,0.16)'); lg.addColorStop(1, 'rgba(68,238,255,0)');
+    // the band's hot edge: HEAD's (160,250,255) is the frame colour 60 % of the way to white
+    lg.addColorStop(0, rgba(F, 0)); lg.addColorStop(0.75, rgba(F, 0.07)); lg.addColorStop(0.93, rgba(G.Theme ? G.Theme.mix(F, '#ffffff', 0.6) : '#a0faff', 0.16)); lg.addColorStop(1, rgba(F, 0));
     bg.fillStyle = lg; bg.fillRect(0, 0, 8, 64);
     return { vig, band };
   }
@@ -382,10 +398,12 @@
   }
   // bosses-1 march: the stagger gauge (an arc on the boss's left: damage taken this round / the push-back line, with
   // "lost/need"; gold + 击退! once reached) and the next move (a chevron on its right: down = advance, up = pushed back)
-  function staggerGauge(g, e, x, y, r0, time, cell) {
+  // hotfix-bosses1: 击退! and the chevron follow the UI's next-turn forecast `fc` ({dir}, G.Forecast via battle-ui):
+  // 击退! / up only when the engine really pushes it back, down only when it really advances, no chevron otherwise
+  function staggerGauge(g, e, x, y, r0, time, cell, fc) {
     const need = e.need || 0;
     if (!(need > 0)) return;
-    const lost = Math.max(0, (e.hpMark != null ? e.hpMark : e.hp) - e.hp), k = Math.min(1, lost / need), done = lost >= need;
+    const lost = Math.max(0, (e.hpMark != null ? e.hpMark : e.hp) - e.hp), k = Math.min(1, lost / need), done = !!(fc && fc.dir < 0);
     const rr = r0 * 1.02, a0 = Math.PI * 0.62, a1 = Math.PI * 1.38;
     g.save();
     g.lineCap = 'round';
@@ -400,14 +418,16 @@
     labText(g, 'stagger', e.uid, done ? '击退!' : lost + '/' + need, tx, ty);
     // next move chevron
     // inside the right edge (same reason), and left of the status row of the enemy in the next column (x + 0.62 cell)
-    const cx = x + Math.min(rr - 7, cell * 0.62 - 9), up = done, bob = Math.sin(time * 5) * 2;
+    // hotfix-bosses1: the up chevron (pushed back) sits in the same 13 x 15 box as the down one, 3 px further in than
+    // before: now that it follows the forecast it also shows in row 6 / beside a row-6 「下回合自爆」 warning
+    const cx = x + Math.min(rr - 7, cell * 0.62 - 9) - 3, up = done, bob = Math.sin(time * 5) * 2;
     y -= r0 * 0.5; // upper right: clear of the armour badge
-    if (e.row >= 5 && !up) { g.restore(); return; }
+    if (!fc || !fc.dir) { g.restore(); return; }
     g.strokeStyle = up ? '#ffd23f' : '#ff5a78'; g.lineWidth = 2.4;
-    lab(g, 'march', e.uid, cx - 6.5, y + bob + (up ? -10.5 : -4.5), 13, 15);
+    lab(g, 'march', e.uid, cx - 6.5, y + bob - 4.5, 13, 15);
     g.beginPath();
     for (const o of [0, 6]) {
-      const yy = y + (up ? -o : o) + bob;
+      const yy = y + (up ? 6 - o : o) + bob;
       g.moveTo(cx - 5, yy + (up ? 3 : -3)); g.lineTo(cx, yy + (up ? -2 : 2)); g.lineTo(cx + 5, yy + (up ? 3 : -3));
     }
     g.stroke();
@@ -489,18 +509,19 @@
 
   const R = {
     resolveEnemy, patternOf, prewarm, enemySprite, glyph, enemyPos, shapePath, STATUS_COLOR, unitSlot, crown,
-    relicRect: null, powerRect: null,
+    relicRect: null, powerRect: null, gridBuilds: 0,
+    threats: null, threatAvoid: null, hpLoss: 0, // visual-2 A 战况 (set by battle-ui each frame)
     drawBoard(g, L, shakeX, shakeY) {
       const px = C().px();
-      const key = px + '|' + L.board.cell + '|' + L.board.x;
-      if (!gridCache || gridKey !== key) { gridCache = buildGrid(L); gridKey = key; }
+      const th = THEME(), key = px + '|' + L.board.cell + '|' + L.board.x + '|' + (th ? th.id : 0);
+      if (!gridCache || gridKey !== key) { gridCache = buildGrid(L, th); gridKey = key; R.gridBuilds++; }
       const b = L.board;
       g.drawImage(gridCache.cv, b.x - gridCache.pad, b.y - gridCache.pad, b.w + gridCache.pad * 2, b.h + gridCache.pad * 2);
       if (!HI()) return; // 画质 低: the m5c board (static grid only)
       // visual-1 living board: an inner vignette for depth, a slow scan band sweeping toward you, and data pulses
       // running along the grid lines (3 sprites + 2 images a frame)
       const t = (G.FX && G.FX.time) || 0, cell = b.cell;
-      if (!boardFx || boardFxKey !== key) { boardFx = buildBoardFx(L); boardFxKey = key; }
+      if (!boardFx || boardFxKey !== key) { boardFx = buildBoardFx(L, th); boardFxKey = key; }
       g.drawImage(boardFx.vig, b.x, b.y, b.w, b.h);
       g.globalCompositeOperation = 'lighter';
       const per = 5.5, ph = (t % per) / per, by = b.y - cell * 1.5 + ph * (b.h + cell * 3);
@@ -511,7 +532,7 @@
         const vert = hsh < 0.5, li = Math.floor(hash(seg * 1.7 + i) * (vert ? b.cols - 1 : b.rows - 1)) + 1;
         const px = vert ? b.x + li * cell : b.x + k * b.w, py = vert ? b.y + k * b.h : b.y + li * cell;
         g.globalAlpha = Math.sin(k * Math.PI) * 0.7;
-        g.drawImage(C().glow(i % 2 ? '#ff33aa' : '#44eeff'), px - 7, py - 7, 14, 14);
+        g.drawImage(C().glow(i % 2 ? (th ? th.accent : '#ff33aa') : (th ? th.frame : '#44eeff')), px - 7, py - 7, 14, 14);
       }
       g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
     },
@@ -632,8 +653,9 @@
       g.stroke();
       g.restore();
     },
-    drawEnemies(g, L, model, time) {
-      const cell = L.board.cell;
+    // opts.forecast: { [uid]: {dir, ...} } from the battle UI's next-turn forecast (the marching bosses' chevron / 击退!)
+    drawEnemies(g, L, model, time, opts) {
+      const cell = L.board.cell, fcs = (opts && opts.forecast) || null;
       if (ART() && ART().frame) ART().frame(); // sprite-cache clock (LRU budget)
       const list = model.enemyList;
       const lastRow = L.board.rows - 1;
@@ -691,7 +713,7 @@
           g.save(); g.translate(x, y); g.globalCompositeOperation = 'lighter';
           if (tier === 'boss') {
             g.globalAlpha = 0.35 + 0.1 * Math.sin(time * 2);
-            g.drawImage(C().glow(color), -r0 * 1.9, -r0 * 1.9, r0 * 3.8, r0 * 3.8);
+            g.drawImage(C().glow(TG(color)), -r0 * 1.9, -r0 * 1.9, r0 * 3.8, r0 * 3.8);
             g.globalAlpha = 0.85; g.strokeStyle = color; g.lineWidth = 2;
             g.setLineDash([6, 5]); g.rotate(time * 0.8);
             g.beginPath(); g.arc(0, 0, r0 * 1.12, 0, Math.PI * 2); g.stroke();
@@ -762,7 +784,7 @@
             // glow pool first (the neon lighting the floor), then the contact shadow cast down-right of the key light
             g.globalCompositeOperation = 'lighter';
             g.globalAlpha = shA * (frozen ? 0.2 : 0.46 - 0.08 * bobN);
-            g.drawImage(C().glow(frozen ? '#6fd8ff' : color), gx - sw * 0.8, gy - shh * 0.85, sw * 1.6, shh * 1.7);
+            g.drawImage(C().glow(frozen ? '#6fd8ff' : TG(color)), gx - sw * 0.8, gy - shh * 0.85, sw * 1.6, shh * 1.7);
             g.globalCompositeOperation = 'source-over';
             g.globalAlpha = shA * (0.95 - bobN * 0.12);
             g.drawImage(A.shadowSprite(), gx + ox - sw * 0.36, gy - shh * 0.34, sw * 0.72, shh * 0.68);
@@ -870,6 +892,7 @@
         g.globalAlpha = 1;
         if (ph !== 2 || e.dying > 0 || e.spawnT < 0.6) continue;
         if (trace) trace.push([2, e.uid]);
+        occ = R.threats && R.threats.has(e.uid) ? [] : null;
         // trait badges (explode fuse, split cracks, armor frame, heal cross, summon orbit, slow bar)
         drawTraits(g, e, x, y, r0, cell, time, color);
         // enemy shield bubble; its number sits on a blue chip at the bubble's left edge (playtest-2 N-c: as a plain
@@ -916,7 +939,7 @@
           lab(g, 'name', e.uid, x - tw / 2, ny - 7, tw, 14);
           if (pipsW) bossPhasePips(g, x + tw / 2 - 5 - pipsW / 2, ny + 0.5, e.phase, pt, color);
         }
-        if (tier === 'boss' && marching && !frozen) staggerGauge(g, e, x, p.y, r0, time, cell);
+        if (tier === 'boss' && marching && !frozen) staggerGauge(g, e, x, p.y, r0, time, cell, fcs && fcs[e.uid]);
         // on-grid hints (qa Q7 / enemies.md "提示")
         const trs = e.traits && e.traits.length ? e.traits : (def.traits || []);
         if (!frozen && trs.indexOf('selfDestruct') >= 0 && e.row >= lastRow - 1) {
@@ -971,11 +994,36 @@
           if (STATUS_COLOR[st]) glyph(g, st, ix + 5, iy, 10, STATUS_COLOR[st]);
           else glyph(g, 'gold', ix + 5, iy, 9, '#d8deff'); // status the renderer doesn't know yet: neutral diamond + count
           outlined(g, v, ix + 10.5, iy + 1, 10, '#ffffff', 'left');
-          if (HP() && HP().on) { const tw = g.measureText(String(v)).width; lab(g, 'status-' + st, e.uid, ix, iy - 6, 10.5 + tw + 1.5, 12); }
+          if ((HP() && HP().on) || occ) { const tw = g.measureText(String(v)).width; lab(g, 'status-' + st, e.uid, ix, iy - 6, 10.5 + tw + 1.5, 12); }
           ix += 18;
         }
-        // intent: contact-row / ranged attacker shows its attack
-        if ((e.row === lastRow || def.ranged || e.ranged) && !frozen && !it) {
+        // visual-2 A 战况 open (R.threats, set by battle-ui from src/ui/intel.js): an enemy that hits you next turn shows a
+        // red ⚔ plate with the damage it will deal, in the attack number's slot (same box height, right edge; a little
+        // wider for 2-digit numbers). Not drawn where the 战况 panel lies (R.threatAvoid): the panel lists it.
+        // acceptance S3-3: when that slot would cover one of the enemy's own labels (the "自爆!" warning of a bottom-row
+        // self-destructer, a 3rd status icon) the plate moves down to the middle of the cell's right side
+        const thr = R.threats && !it ? R.threats.get(e.uid) : null;
+        const mine = occ; occ = null;
+        if (thr != null) {
+          g.font = G.font(11, '900');
+          const tw = g.measureText(String(thr)).width, pw = Math.max(18.5, tw + 15);
+          const clear = (cy, x1) => !mine || !mine.some((r) => r.x < x1 && r.x + r.w > x1 - pw && r.y < cy + 6.5 && r.y + r.h > cy - 6.5);
+          // slots: the attack number's (top right), the middle of the right side, the same pushed to the cell edge + 1.5
+          // (a neighbour's leftmost label, its shield chip, starts 2 px inside its cell); none clear -> the first.
+          // R.threatTopOnly: debug only (the hud-overlap self-check pins the plate to its top slot)
+          const slots = [[iy, x + cell * 0.46], [p.y, x + cell * 0.46], [p.y, x + cell * 0.5 + 1.5], [iy, x + cell * 0.5 + 1.5]];
+          const sl = (!R.threatTopOnly && slots.find((q) => clear(q[0], q[1]))) || slots[0];
+          const cy = sl[0], x1 = sl[1], ty = cy - 6.5;
+          const av = R.threatAvoid;
+          if (!av || x1 < av.x || x1 - pw > av.x + av.w || ty + 13 < av.y - 2 || ty > av.y + av.h + 2) {
+            g.fillStyle = 'rgba(120,8,30,0.94)'; g.strokeStyle = '#ff3b5c'; g.lineWidth = 1;
+            g.beginPath(); g.roundRect ? g.roundRect(x1 - pw, ty, pw, 13, 4) : g.rect(x1 - pw, ty, pw, 13); g.fill(); g.stroke();
+            glyph(g, 'sword', x1 - pw + 7, cy, 8, '#ffd0d8');
+            outlined(g, thr, x1 - 2.5, cy + 1, 11, '#ffffff', 'right');
+            lab(g, 'threat', e.uid, x1 - pw, ty, pw, 13);
+          }
+        } else if ((e.row === lastRow || def.ranged || e.ranged) && !frozen && !it) {
+          // intent: contact-row / ranged attacker shows its attack
           const atk = e.atk != null ? e.atk : def.atk;
           if (atk) {
             outlined(g, atk, x + cell * 0.46, iy + 1, 11, '#ff6a80', 'right');
@@ -1132,7 +1180,8 @@
       const bg = g.createLinearGradient(0, 0, 0, t.y + t.h);
       bg.addColorStop(0, 'rgba(10,6,30,0.95)'); bg.addColorStop(1, 'rgba(10,6,30,0.55)');
       g.fillStyle = bg; g.fillRect(0, 0, t.w, t.y + t.h);
-      g.fillStyle = 'rgba(68,238,255,0.5)'; g.fillRect(0, t.y + t.h - 1, t.w, 1);
+      // visual-2 §B.10-2: the divider follows the act theme (act 1 #3df0ff ~ the old #44eeff)
+      g.fillStyle = G.Colors.rgba(G.Theme ? G.Theme.active().frame : '#44eeff', 0.5); g.fillRect(0, t.y + t.h - 1, t.w, 1);
       const probe = HP() && HP().on;
       if (probe) HP().rec(g, 'topbar', 'chrome', null, 0, t.y, t.w, t.h);
       g.save(); g.translate(0, t.y);
@@ -1145,9 +1194,26 @@
       const hg = g.createLinearGradient(hx + 18, 0, hx + 18 + hw, 0);
       hg.addColorStop(0, '#ff2a6a'); hg.addColorStop(1, '#ff7a9a');
       g.fillStyle = hg; g.fillRect(hx + 18, hy, hw * k, hh);
+      // visual-2 A 战况 open (R.hpLoss = damage after block next turn, from src/ui/intel.js): the part of the bar it
+      // takes is hatched (acceptance S3-4: soft lines and an outlined hp number, so "60 / 75" stays readable over it)
+      const hatched = R.hpLoss > 0 && model.maxHp;
+      if (hatched) {
+        const k0 = Math.max(0, model.hp - R.hpLoss) / model.maxHp, x0 = hx + 18 + hw * k0, x1 = hx + 18 + hw * k;
+        if (x1 > x0) {
+          g.save(); g.beginPath(); g.rect(x0, hy, x1 - x0, hh); g.clip();
+          g.fillStyle = 'rgba(40,0,16,0.6)'; g.fillRect(x0, hy, x1 - x0, hh);
+          g.strokeStyle = 'rgba(255,235,240,0.45)'; g.lineWidth = 1.2;
+          g.beginPath();
+          for (let sx = x0 - hh; sx < x1 + hh; sx += 5) { g.moveTo(sx, hy + hh); g.lineTo(sx + hh, hy); }
+          g.stroke(); g.restore();
+          g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.beginPath(); g.moveTo(x0 + 0.5, hy); g.lineTo(x0 + 0.5, hy + hh); g.stroke();
+        }
+      }
       g.strokeStyle = 'rgba(255,90,140,0.8)'; g.lineWidth = 1; g.strokeRect(hx + 18.5, hy + 0.5, hw - 1, hh - 1);
       g.font = G.font(11, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillStyle = '#fff'; g.fillText(Math.max(0, model.hp | 0) + ' / ' + (model.maxHp | 0), hx + 18 + hw / 2, hy + hh / 2 + 0.5);
+      const hpStr = Math.max(0, model.hp | 0) + ' / ' + (model.maxHp | 0);
+      if (hatched) { g.lineJoin = 'round'; g.lineWidth = 3; g.strokeStyle = 'rgba(20,4,14,0.95)'; g.strokeText(hpStr, hx + 18 + hw / 2, hy + hh / 2 + 0.5); }
+      g.fillStyle = '#fff'; g.fillText(hpStr, hx + 18 + hw / 2, hy + hh / 2 + 0.5);
       if (probe) HP().rec(g, 'top:hp', 'top', null, hx, hy, hw + 18, hh);
       // block + turn line
       g.textAlign = 'left'; g.font = G.font(11, '700');
@@ -1245,7 +1311,7 @@
       g.textBaseline = 'middle';
       if (n <= 0) {
         g.font = G.font(10, '600'); g.textAlign = 'center';
-        g.fillStyle = 'rgba(150,160,200,0.4)';
+        g.fillStyle = 'rgba(150,160,200,0.85)'; // visual-2 B-1: was 0.4 (WCAG 2.1:1); 0.85 >= 4.5:1 in every act theme
         g.fillText('— 队列已空 —', q.x + q.w / 2, q.y + q.h / 2);
         return;
       }

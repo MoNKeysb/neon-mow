@@ -22,6 +22,7 @@
     for (const k of ks) { if (!force && bytes <= BUDGET * 0.75) break; drop(k); }
   }
   const TAU = Math.PI * 2;
+  const THEME_GLOW = (c) => G.Theme.enemyGlow(c);
 
   // ---------- colour + path helpers (100-unit space) ----------
   function mix(hex, to, k) {
@@ -581,7 +582,9 @@
   // draw a spec at (x,y), dw = drawn width of the 100-box. o: {t, seed, frozen, alpha, sx, sy, c}
   // o.rot: whole-sprite lean; o.hit (0..1): the parts rattle apart for a moment (hit reaction)
   const jit = (i, f) => { const v = Math.sin(i * 127.1 + f * 311.7) * 43758.5453; return v - Math.floor(v) - 0.5; };
-  function drawSpec(g, spec, sid, logical, c, x, y, dw, o) {
+  // glowOf (enemies only, visual-2 B): maps a core's glow colour to the act theme's mix (G.Theme.enemyGlow); the cached
+  // layers keep the enemy's own colour, so only the glow shifts and every enemy stays recognisable
+  function drawSpec(g, spec, sid, logical, c, x, y, dw, o, glowOf) {
     const a0 = o.alpha == null ? 1 : o.alpha, t = o.frozen ? 0 : o.t, s = o.seed || 0;
     const sc = dw / 100, hit = o.hit > 0.03 ? o.hit * 7 : 0, hf = hit ? Math.floor(o.t * 40) : 0;
     g.save();
@@ -602,7 +605,7 @@
       for (const q of spec.cores) {
         const p = o.frozen ? 0.35 : 0.65 + 0.35 * Math.sin(t * q.rate + (q.ph || 0) + s * 3);
         g.globalAlpha = a0 * q.a * p * (o.boost || 1);
-        g.drawImage(C().glow(q.c || c), q.x - q.r, q.y - q.r, q.r * 2, q.r * 2);
+        g.drawImage(C().glow(glowOf ? glowOf(q.c || c) : q.c || c), q.x - q.r, q.y - q.r, q.r * 2, q.r * 2);
       }
       g.globalCompositeOperation = 'source-over'; g.globalAlpha = a0;
     }
@@ -615,7 +618,7 @@
     has(def) { return !!(def && D[def.id]); },
     hasUnit(id) { return !!U[id]; },
     // enemies
-    draw(g, def, x, y, dw, logical, o) { drawSpec(g, D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa', x, y, dw, o); },
+    draw(g, def, x, y, dw, logical, o) { drawSpec(g, D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa', x, y, dw, o, G.Theme ? THEME_GLOW : null); },
     rest(def, logical) { return rest(D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa'); },
     tint(def, logical, color) { return tinted(D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa', color); },
     prewarm(def, logical) { const sp = D[def.id]; if (!sp) return; const c = def.color || '#ff33aa'; for (let i = 0; i < sp.layers.length; i++) layer(sp, 'e:' + def.id, i, logical, c); tinted(sp, 'e:' + def.id, logical, c, '#ffffff'); },

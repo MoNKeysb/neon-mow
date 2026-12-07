@@ -38,17 +38,11 @@
   }
 
   // ---------- card face rendering (cached per id/upgrade/size) ----------
-  const NO_LINE_START = '，。、；：！？）》」』】,.;:!?)%';
   function wrapText(g, text, maxW, maxLines) {
     if (G.I18n) text = G.I18n.t(text);  // 简 / 繁: convert the whole text first so a phrase split by a line break keeps its wording
-    const lines = []; let cur = '';
-    for (const ch of String(text || '')) {
-      if (ch === '\n') { lines.push(cur); cur = ''; continue; }
-      // closing punctuation never starts a line: let it hang past the margin instead
-      if (g.measureText(cur + ch).width > maxW && cur && NO_LINE_START.indexOf(ch) < 0) { lines.push(cur); cur = ch; } else cur += ch;
-      if (lines.length >= maxLines) break;
-    }
-    if (cur && lines.length < maxLines) lines.push(cur);
+    // hotfix-bosses1: the line breaks come from G.UI.lineBreaks (number tokens whole, bracket words whole, no closing
+    // punctuation first or past the box, S3-7 back-off to a nearby punctuation mark), the same chooser as G.UI.wrap
+    const lines = G.UI.lineBreaks(g, String(text || ''), maxW).slice(0, maxLines);
     if (lines.length === maxLines && text && lines.join('').length < String(text).replace(/\n/g, '').length) lines[maxLines - 1] = lines[maxLines - 1].slice(0, -1) + '…';
     if (G.I18n) for (const l of lines) G.I18n.mark(l);  // already converted: fillText must not convert a cut line again
     return lines;
@@ -504,9 +498,13 @@
     drag: null, lastDrag: null, hover: null,
     overlay: null,     // {kind:'card'|'enemy', ...}
     dirty: true, endT: 0, ai: { phase: 'idle', t: 0, pick: null }, pressBtn: false,
-    time: 0,
+    time: 0, ver: 0,
+    // visual-2 A 战况 (src/ui/intel.js): open = panel expanded; sm = G.Intel.summary of the state the screen shows
+    // (recomputed once per state change - S.dirty / events -> stale - when no animation is pending); rect = the panel as
+    // last laid out; press = a press began on it
+    intel: { open: false, sm: null, stale: true, rect: null, press: false },
   };
-  G.BattleUI = { realSource, cardFace, drawCard, wrapText, keyLine, keyParts, keyDiff, cardName, state: S };
+  G.BattleUI = { realSource, cardFace, drawCard, wrapText, keyLine, keyParts, keyDiff, cardName, state: S, invalidateForecast };
   // test hooks (tests/e2e/hand-layout.e2e.js)
   G.BattleUI.debug = {
     cardAt: (x, y) => cardAt(x, y), layoutHand: () => layoutHand(),
@@ -533,6 +531,9 @@
     toast: (text, color) => toast(text, color),
     // what a tap at logical (x, y) would hit first: { endTurn, card uid } (energy-pips e2e, acceptance S3-2)
     tapTarget(x, y) { const t = tapTarget(x, y); return { endTurn: t.endTurn, uid: t.card ? t.card.uid : null }; },
+    // visual-2 A 战况: { shown, open, sm, button rect, tap rect, panel rect } (tests/e2e/intel.e2e.js)
+    intel() { const Lr = L(); return { shown: intelShown(), open: S.intel.open, sm: S.intel.sm, btn: Lr.intelBtn, hit: Lr.intelHit, panel: S.intel.open ? S.intel.rect : null }; },
+    setIntel(open) { S.intel.open = !!open && intelShown(); },
   };
 
   function L() { return G.Canvas.L; }
@@ -767,6 +768,17 @@
     return null;
   }
   function userActed() { S.lastUser = S.time; S.ai.phase = 'idle'; S.ai.t = 0; }
+  // ---------- 战况 (visual-2 A, src/ui/intel.js) ----------
+  // Shown in real fights while the combat is on. The panel is not modal: cards, the end-turn button and the board
+  // keep working under the rest of the screen; a tap on the button or the panel, or on blank space, closes it.
+  function intelShown() { return !!(G.Intel && S.src && S.src.mode === 'real' && S.cs && S.cs.board && S.cs.status === 'playing'); }
+  function intelHit(x, y) {
+    if (!intelShown()) return null;
+    const Lr = L();
+    if (Lr.intelHit && G.Layout.inRect(Lr.intelHit, x, y)) return 'btn';
+    if (S.intel.open && S.intel.rect && G.Layout.inRect(S.intel.rect, x, y)) return 'panel';
+    return null;
+  }
   // last blow that cost hp (who / self-inflicted): the defeat screen words the cause of death from it (end-ui)
   function noteHits(evs) {
     for (const ev of evs) {
@@ -955,7 +967,9 @@
   // ---------- draw helpers ----------
   function drawPiles(g, Lr) {
     const m = FX().model;
-    [[Lr.drawPile, Math.max(0, m.drawCount | 0), '抽牌', '#44eeff'], [Lr.discardPile, Math.max(0, m.discardCount | 0), '弃牌', '#ff33aa']].forEach(([r, n, label, color]) => {
+    // visual-2 §B.10-1: the label colour is listed in G.Theme.TEXT (contrast >= 4.5:1 on every act theme); 弃牌 is opaque
+    // (#ff33aa at 0.85 was 3.83:1 on act 3's edge)
+    [[Lr.drawPile, Math.max(0, m.drawCount | 0), PILE_LABEL.draw, '#44eeff', 'rgba(68,238,255,0.85)'], [Lr.discardPile, Math.max(0, m.discardCount | 0), PILE_LABEL.discard, '#ff33aa', '#ff33aa']].forEach(([r, n, label, color, labelColor]) => {
       g.save();
       g.strokeStyle = Col.rgba(color, 0.7); g.lineWidth = 1.2;
       g.fillStyle = 'rgba(10,12,35,0.9)';
@@ -965,8 +979,8 @@
       }
       g.font = G.font(12, '800'); g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillStyle = '#ffffff'; g.fillText(n, r.x + 21, r.y + 17);
-      g.font = G.font(10, '700'); g.fillStyle = Col.rgba(color, 0.85); g.fillText(label, r.x + 21, r.y + 42);
-      if (G.HudProbe && G.HudProbe.on) G.HudProbe.rec(g, label === '抽牌' ? 'pile:draw' : 'pile:discard', 'chrome', null, r.x + 8, r.y - 2, 28, 50);
+      g.font = G.font(10, '700'); g.fillStyle = labelColor; g.fillText(label, r.x + 21, r.y + 42);
+      if (G.HudProbe && G.HudProbe.on) G.HudProbe.rec(g, label === PILE_LABEL.draw ? 'pile:draw' : 'pile:discard', 'chrome', null, r.x + 8, r.y - 2, 28, 50);
       g.restore();
     });
   }
@@ -1161,8 +1175,14 @@
     shieldAura: '每回合给附近几行的敌人补护盾', boss: '首领', pattern: '按固定顺序行动（看头顶意图）',
     fission: '血量降到 75% / 50% / 25% 时裂变出小怪', swarmShield: '护盾 = 身边未冻结护卫数 × 倍数',
     passiveSummon: '每个敌方回合往队列里加小怪', link: '共鸣：场上其他敌人每死一只，它也掉血',
-    march: '每回合向下推进 1 行，一轮受伤够多会被击退', phases: '分阶段：血量降到门槛时进入下一阶段',
+    // march: {every} filled in by G.UI.marchText from the live march (每回合 / 每 2 回合)
+    march: '{every}向下推进 1 行，一轮受伤够多会被击退', phases: '分阶段：血量降到门槛时进入下一阶段',
   };
+  // visual-2 C: one copy of these names, shared by the long-press panels and the desktop side panel (side-panels.js)
+  const STATUS_NAME = { burn: '燃烧', freeze: '冻结', shock: '感电', weak: '虚弱' };
+  const TIER_NAME = { normal: '普通', elite: '精英', boss: '首领' };
+  const PILE_LABEL = { draw: '抽牌', discard: '弃牌', exhaust: '消耗' };
+  const tierColor = (t) => (t === 'boss' ? '#ff3b5c' : t === 'elite' ? '#ffcc33' : '#9aa3c8');
   // board cells an enemy affects, for the long-press overlay (qa Q7)
   function enemyRanges(e, d, traits, Lr) {
     const out = [], rows = Lr.board.rows, cols = Lr.board.cols;
@@ -1182,7 +1202,28 @@
     }
     // next move preview
     const frozen = e.status.freeze > 0;
-    if (!frozen && !traits.includes('stationary') && e.row < rows - 1) {
+    if (traits.includes('march')) {
+      // hotfix-bosses1 round 3: a marching boss's move comes from the next-turn forecast (G.Forecast: the engine's own
+      // enemy turn on a clone), never from rules written here. Row = where it stands when your next turn starts; the
+      // reason = the clone's events (kind), or for a boss that stays, a static fact (frozen / its march limit / cadence).
+      // No forecast (not your turn, FX busy, the fight ends, no fight entity) -> no move line, no frame.
+      const ce = S.cs && S.cs.board && G.Board ? G.Board.enemies(S.cs.board).find(x => x.uid === e.uid) : null;
+      const fc = ce ? forecast() : null, f = fc && fc.bosses[ce.uid];
+      if (f) {
+        const m = (G.Traits && G.Traits.P(ce, 'march')) || {}, maxRow = m.maxRow != null ? m.maxRow : 5;
+        const cells = f.dir ? [{ col: f.col, row: f.row }] : [];
+        if (f.kind === 'stagger') {
+          const st = G.Bosses && G.Bosses.staggerState(ce);
+          out.push({ cells, color: '#ffffff', label: '白框：若现在结束回合，被击退到第 ' + (f.row + 1) + ' 行' + (st && st.lost < st.need ? '（回合结束时的燃烧等伤害会补够）' : '') });
+        } else if (f.kind === 'staggerHeld') out.push({ cells, color: '#ffffff', label: '已打够，但已在最上一行：不后退也不推进' });
+        else if (f.kind === 'phase') out.push({ cells, color: '#ffffff', label: '下回合进入下一阶段，不推进' });
+        else if (f.kind === 'advance') out.push({ cells, color: '#ffffff', label: '白框：下回合最远走到第 ' + (f.row + 1) + ' 行' });
+        else {
+          const why = ce.status.freeze > 0 ? '冻结中' : ce.row >= maxRow ? '已推进到底' : m.every > 1 ? '每 ' + m.every + ' 回合推进 1 行' : '';
+          out.push({ cells, color: '#ffffff', label: '若现在结束回合：下回合不移动' + (why ? '（' + why + '）' : '') });
+        }
+      }
+    } else if (!frozen && !traits.includes('stationary') && e.row < rows - 1) {
       let steps = e.speed != null ? e.speed : d.speed != null ? d.speed : 1;
       if (traits.includes('slow') && S.cs && S.cs.turn % 2 !== 0) steps = 0;
       let dest = Math.min(rows - 1, e.row + steps);
@@ -1197,6 +1238,24 @@
     g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, 12) : g.rect(x, y, w, h); g.fill();
     g.strokeStyle = color; g.lineWidth = 1.5; g.stroke();
   }
+  // hotfix-bosses1 round 3: the next-turn forecast (G.Forecast.nextTurn: the engine's enemy turn on a clone), shared by
+  // the march move line, bossLines, the boss chevron and its 击退! read-out. Only on your turn with the FX idle, else null.
+  // Cached in S.fc; recomputed when events were drained (update), the combat (S.cs) or the FX model (FX.reset) changed,
+  // the long-press panel opened, or 250 ms passed (a safety net for direct cs edits; a slow one, > 5 ms, waits 50 x its
+  // own time). No state fingerprint as the key: a fingerprint that misses a field would be a second copy of the rules.
+  function forecast() {
+    const cs = S.cs;
+    if (!cs || !G.Forecast || FX().busy || cs.status !== 'playing' || cs.phase !== 'player') return null;
+    const f = S.fc, ov = S.overlay && S.overlay.kind === 'enemy' ? S.overlay : null;
+    if (f && f.cs === cs && f.model === FX().model && f.overlay === ov && S.time - f.at < Math.max(0.25, f.ms * 0.05)) return f.res;
+    const t0 = performance.now();
+    const res = G.Forecast.nextTurn(cs);
+    const ms = performance.now() - t0;
+    S.fc = { res, cs, model: FX().model, overlay: ov, at: S.time, ms };
+    S.fcMs = { last: ms, max: Math.max(ms, (S.fcMs && S.fcMs.max) || 0), n: ((S.fcMs && S.fcMs.n) || 0) + 1 }; // debug read-out
+    return res;
+  }
+  function invalidateForecast() { S.fc = null; }
   function enemyTraits(e, d) {
     return (e.traits && e.traits.length ? e.traits : d.traits || []).map(t => typeof t === 'string' ? t : (t.id || t.type || t.name)).filter(t => t !== 'boss');
   }
@@ -1207,8 +1266,14 @@
     if (!ce || ce.uid !== e.uid || !G.Traits || !G.Bosses) return out;
     const def = G.Data.enemies[ce.def] || {};
     if (def.phases) out.push('第 ' + (ce.phase || 1) + ' 阶段 / 共 ' + (def.phases.length + 1) + ' 阶段' + (G.Bosses.phaseFloor(ce) ? '：再失去 ' + Math.max(0, ce.hp - G.Bosses.phaseFloor(ce)) + ' 生命进入下一阶段' : ''));
+    // hotfix-bosses1 round 3 (S3-5): enough damage is only claimed from the forecast - pushed back: the move line says
+    // so; frozen: it will not be; on its top row: the move line says so; still short: how much more it takes
     const st = G.Bosses.staggerState(ce);
-    if (st) out.push(st.lost >= st.need ? '本轮已打够：下个敌方回合被击退一行' : '本轮再受 ' + (st.need - st.lost) + ' 点即被击退（' + st.lost + '/' + st.need + '）');
+    if (st && st.lost < st.need) out.push('本轮再受 ' + (st.need - st.lost) + ' 点即被击退（' + st.lost + '/' + st.need + '）');
+    else if (st && ce.status.freeze > 0) {
+      const fc = forecast(), f = fc && fc.bosses[ce.uid];
+      if (f && f.kind === 'stay') out.push('已打够，但冻结中不会被击退');
+    }
     const link = G.Traits.P(ce, 'link');
     if (traits.includes('link') && link > 0) out.push('共鸣：每死 1 只其他敌人，它失去 ' + link + ' 生命');
     return out;
@@ -1228,6 +1293,36 @@
       intent = '下回合：' + (it.name ? '【' + it.name + '】' : '') + (parts.join('，') || '蓄力');
     }
     return { frozen, atk, intent };
+  }
+  // visual-2 C: everything the long-press enemy panel says about an enemy (model enemy e), as data. drawOverlay draws it;
+  // the desktop side panel (src/ui/side-panels.js) draws the same data - no second copy of the text.
+  //   ranges: the board highlights with their labels (the overlay draws the frames; rangeLabels are about them)
+  //   extra:  the other notes (thaw guard, chill rest, spawner left, boss phase / stagger / link)
+  //   ranges / extra of a marching boss come from the next-turn forecast (G.Forecast, see forecast()); traitLines and
+  //   desc carry this fight's live march numbers (G.UI.marchText)
+  function enemyDetail(e, Lr) {
+    Lr = Lr || L();
+    const d = e.defObj || {};
+    const traits = enemyTraits(e, d);
+    // hotfix-bosses1: march numbers in the texts from this fight's live tuning (act 1 / 2 / endless differ)
+    const ce = S.cs && S.cs.board && G.Board ? G.Board.enemies(S.cs.board).find(x => x.uid === e.uid) : null;
+    const march = ce && G.Traits ? G.Traits.P(ce, 'march') : null, mt = (s) => G.UI.marchText(s, march);
+    const ranges = enemyRanges(e, d, traits, Lr);
+    const extra = [];
+    if (e.thawGuard && !(e.status.freeze > 0)) extra.push('刚解冻：下个敌方回合结束前冻不住（冻它改为虚弱）');
+    if (e.chillRest) extra.push('刚冻僵：之后两个敌方回合结束前不会再冻僵');
+    if (traits.includes('spawner') && d.spawnMax != null) extra.push('还能生成 ' + Math.max(0, d.spawnMax - (e.spawned || 0)) + ' 个');
+    bossLines(e, traits).forEach((x) => extra.push(x));
+    const { frozen, atk, intent } = enemyIntent(e, d, traits, Lr);
+    const statuses = [];
+    for (const k in e.status) if (e.status[k] > 0) statuses.push({ k, name: STATUS_NAME[k] || (G.Data.statusNames && G.Data.statusNames[k]) || k, n: e.status[k], glyph: !!STATUS_NAME[k] });
+    return {
+      e, d, traits, ranges, rangeLabels: ranges.map((r) => r.label), extra, frozen, atk, intent, statuses,
+      name: d.name || d.id, tier: TIER_NAME[d.tier] || TIER_NAME.normal, tierColor: tierColor(d.tier),
+      hp: '生命 ' + Math.max(0, Math.ceil(e.hp)) + ' / ' + e.maxHp + (e.shield > 0 ? '  护盾 ' + e.shield : ''),
+      attack: '攻击 ' + atk + (d.ranged || e.ranged ? '（远程）' : ''),
+      traitLines: traits.map((t) => '◆ ' + mt(TRAIT_TEXT[t] || t)), desc: mt(d.text),
+    };
   }
   // bugsweep-2: a long press while aiming is an inspection, never a play. While the finger stays down the aim preview
   // keeps following it, and this compact, non-modal panel (drawn over the hand, so the board and the beam paths stay
@@ -1258,7 +1353,7 @@
     const d = e.defObj || {}, traits = enemyTraits(e, d), { frozen, atk, intent } = enemyIntent(e, d, traits, Lr);
     g.font = G.font(13, '900');
     const il = wrapText(g, intent, pw - 24, 2);
-    const st = { burn: '燃烧', freeze: '冻结', shock: '感电', weak: '虚弱' };
+    const st = STATUS_NAME;
     const stat = Object.keys(e.status || {}).filter(k => e.status[k] > 0);
     const ph = 90 + il.length * 18 + (stat.length ? 20 : 0) + 2;
     const py = bottom - ph;
@@ -1272,8 +1367,8 @@
     let x = px + 72, y = py + 38;
     g.font = G.font(16, '900'); g.fillStyle = '#ffffff'; g.fillText(d.name || d.id, x, y);
     const nw = g.measureText(d.name || d.id || '').width;
-    g.font = G.font(11, '700'); g.fillStyle = d.tier === 'boss' ? '#ff3b5c' : d.tier === 'elite' ? '#ffcc33' : '#9aa3c8';
-    g.fillText({ normal: '普通', elite: '精英', boss: '首领' }[d.tier] || '普通', x + nw + 8, y + 1);
+    g.font = G.font(11, '700'); g.fillStyle = tierColor(d.tier);
+    g.fillText(TIER_NAME[d.tier] || TIER_NAME.normal, x + nw + 8, y + 1);
     y += 25;
     g.font = G.font(13, '800'); g.fillStyle = '#ff7a9a';
     const hpT = '生命 ' + Math.max(0, Math.ceil(e.hp)) + ' / ' + e.maxHp + (e.shield > 0 ? '  护盾 ' + e.shield : '');
@@ -1347,19 +1442,15 @@
     } else if (o.kind === 'enemy') {
       const e = o.e, d = e.defObj;
       const pw = Lr.W - 40, px = 20;
-      const traits = enemyTraits(e, d);
+      const info = enemyDetail(e, Lr), traits = info.traits;
       // ranges on the board (above the dim backdrop): heal / blast / spawn / shield aura / next move
-      const rg = enemyRanges(e, d, traits, Lr);
+      const rg = info.ranges;
       for (const r of rg) R().drawCellHighlights(g, Lr, r.cells, r.color, 1.5 + 0.4 * Math.sin(S.time * 5), S.time);
       R().drawCellHighlights(g, Lr, [{ col: e.col, row: e.row }], '#ffffff', 2, S.time);
-      const extra = rg.map(r => r.label);
-      if (e.thawGuard && !(e.status.freeze > 0)) extra.push('刚解冻：下个敌方回合结束前冻不住（冻它改为虚弱）');
-      if (e.chillRest) extra.push('刚冻僵：之后两个敌方回合结束前不会再冻僵');
-      if (traits.includes('spawner') && d.spawnMax != null) extra.push('还能生成 ' + Math.max(0, d.spawnMax - (e.spawned || 0)) + ' 个');
-      bossLines(e, traits).forEach((x) => extra.push(x));
-      const { frozen, atk, intent } = enemyIntent(e, d, traits, Lr);
+      const extra = info.rangeLabels.concat(info.extra);
+      const { frozen, intent } = info;
       g.font = G.font(12, '600');
-      const descLines = wrapText(g, d.text || '', pw - 36, 3);
+      const descLines = wrapText(g, info.desc, pw - 36, 3);
       const hasStatus = Object.keys(e.status || {}).some(k => e.status[k] > 0);
       g.font = G.font(14, '900');
       const intentLines = wrapText(g, intent, pw - 32, 2).length;
@@ -1371,29 +1462,28 @@
       const spr = R().enemySprite(d.shape || 'diamond', d.color || '#ff33aa', 96, 'base', R().patternOf(d));
       g.drawImage(spr, px + 10, py + 10, 96, 96);
       g.textAlign = 'left'; g.textBaseline = 'top';
-      g.font = G.font(19, '900'); g.fillStyle = '#ffffff'; g.fillText(d.name || d.id, px + 116, py + 18);
-      g.font = G.font(12, '700'); g.fillStyle = d.tier === 'boss' ? '#ff3b5c' : d.tier === 'elite' ? '#ffcc33' : '#9aa3c8';
-      g.fillText({ normal: '普通', elite: '精英', boss: '首领' }[d.tier] || '普通', px + 116, py + 44);
+      g.font = G.font(19, '900'); g.fillStyle = '#ffffff'; g.fillText(info.name, px + 116, py + 18);
+      g.font = G.font(12, '700'); g.fillStyle = info.tierColor;
+      g.fillText(info.tier, px + 116, py + 44);
       g.font = G.font(14, '800'); g.fillStyle = '#ff7a9a';
-      g.fillText('生命 ' + Math.max(0, Math.ceil(e.hp)) + ' / ' + e.maxHp + (e.shield > 0 ? '  护盾 ' + e.shield : ''), px + 116, py + 66);
-      g.fillStyle = '#ffb0b0'; g.fillText('攻击 ' + atk + (d.ranged || e.ranged ? '（远程）' : ''), px + 116, py + 88);
+      g.fillText(info.hp, px + 116, py + 66);
+      g.fillStyle = '#ffb0b0'; g.fillText(info.attack, px + 116, py + 88);
       let y = py + 118;
       g.font = G.font(14, '900'); g.fillStyle = frozen ? '#9fe6ff' : '#ff5a78';
       for (const ln of wrapText(g, intent, pw - 32, 2)) { g.fillText(ln, px + 16, y); y += 20; }
       y += 6;
       let sx = px + 16;
-      const st = { burn: '燃烧', freeze: '冻结', shock: '感电', weak: '虚弱' };
       g.font = G.font(12, '700');
-      for (const k in e.status) {
-        if (!(e.status[k] > 0) || sx > px + pw - 70) continue;
-        if (st[k]) R().glyph(g, k, sx + 6, y + 7, 12, R().STATUS_COLOR[k]);
+      for (const s of info.statuses) {
+        if (sx > px + pw - 70) continue;
+        if (s.glyph) R().glyph(g, s.k, sx + 6, y + 7, 12, R().STATUS_COLOR[s.k]);
         else { g.fillStyle = '#c8d0f0'; g.beginPath(); g.arc(sx + 6, y + 7, 4, 0, Math.PI * 2); g.fill(); }
-        g.fillStyle = '#ffffff'; g.fillText((st[k] || (G.Data.statusNames && G.Data.statusNames[k]) || k) + ' ' + e.status[k], sx + 15, y);
+        g.fillStyle = '#ffffff'; g.fillText(s.name + ' ' + s.n, sx + 15, y);
         sx += 74;
       }
       if (sx > px + 16) y += 24;
-      for (const t of traits) {
-        g.font = G.font(12, '800'); g.fillStyle = '#ffe14a'; g.fillText('◆ ' + (TRAIT_TEXT[t] || t), px + 16, y); y += 20;
+      for (const t of info.traitLines) {
+        g.font = G.font(12, '800'); g.fillStyle = '#ffe14a'; g.fillText(t, px + 16, y); y += 20;
       }
       for (const ln of extra) { g.font = G.font(12, '800'); g.fillStyle = '#9ff4ff'; g.fillText('▣ ' + ln, px + 16, y); y += 20; }
       g.font = G.font(12, '600'); g.fillStyle = 'rgba(220,228,255,0.9)';
@@ -1417,6 +1507,9 @@
       S.overlay = null; S.drag = null; S.hover = null; S.endT = 0; S.lastUser = null;
       S.pendingEnd = false; S.enemyPhase = false; S.aim = null; S.mouseHover = null; S.endReady = false; S.fastEnd = false; S.lastHit = null;
       S.ai = { phase: 'idle', t: 0, pick: null };
+      S.intel = { open: false, sm: null, stale: true, rect: null, press: false }; // 战况 starts collapsed in every fight
+      S.ver = (S.ver || 0) + 1;
+      if (G.SidePanels) G.SidePanels.reset(); // visual-2 C: a new fight: empty log, nothing pinned
       if (G.UI) G.UI.overlay = null;
       select(null);
       S.dirty = true;
@@ -1426,16 +1519,25 @@
     update(dt) {
       S.time += dt;
       const cs = S.cs;
-      if (cs.events && cs.events.count) { const evs = cs.events.drain(); noteHits(evs); FX().consume(evs); S.dirty = true; }
+      if (cs.events && cs.events.count) {
+        const evs = cs.events.drain(); noteHits(evs);
+        if (G.SidePanels) G.SidePanels.note(evs, cs); // visual-2 C: the side panel's combat log (read-only)
+        FX().consume(evs); S.dirty = true; S.ver++; // S.ver: state version (side panel: rebuild per change, not per frame)
+        S.fc = null; // hotfix-bosses1: the next-turn forecast is stale
+      }
       FX().update(dt);
       const idle = !FX().busy;
+      if (S.dirty) S.intel.stale = true; // 战况: the state changed -> recompute once the screen has caught up
       if (S.dirty && (idle || (FX().pending === 0 && !S.enemyPhase))) {
         // hand can follow as soon as the event queue is drained; the board model reconciles only when fully idle
         syncHand(S.firstSync);
         S.firstSync = false;
-        if (idle) { S.dirty = false; FX().sync(cs); }
+        if (idle) { S.dirty = false; FX().sync(cs); S.ver++; }
       }
       if (idle) S.enemyPhase = false;
+      // 战况: the numbers of the state on screen (kept while an animation is pending: the engine is ahead of it then)
+      if (!intelShown()) { S.intel.sm = null; S.intel.open = false; }
+      else if (!S.intel.sm || (idle && S.intel.stale)) { S.intel.sm = G.Intel.summary(cs); S.intel.stale = false; } // per change, not per frame
       if (S.pendingEnd && idle) doEndTurn();
       // hand animation
       const tg = layoutHand();
@@ -1506,7 +1608,14 @@
         bp = beamPreview();
       }
       if (S.hoverIsMouse) { S.hover = null; S.hoverIsMouse = false; }
-      R().drawEnemies(g, Lr, m, t);
+      // 战况 open: the ⚔ plates of the enemies that hit you next turn (none under the panel) and the hp bar's hatched loss
+      const ism = S.intel.open && intelShown() ? S.intel.sm : null;
+      S.intel.rect = ism ? G.Intel.panelLayout(g, Lr, ism) : null;
+      R().threats = ism ? G.Intel.threats(ism) : null;
+      R().threatAvoid = S.intel.rect;
+      R().hpLoss = ism ? ism.dmg.afterBlock : 0;
+      const fcNow = forecast(); // hotfix-bosses1: boss chevron / 击退! read-out from the next-turn forecast
+      R().drawEnemies(g, Lr, m, t, { forecast: fcNow ? fcNow.bosses : null });
       if (R().drawPrisms) R().drawPrisms(g, Lr, m, t); // m5b laser prisms float over their enemies
       // visual-1 acceptance S2-2: the aim preview goes over the (opaque) enemy art - white frames of the cells the card
       // will hit (the tinted fill stays under the enemies) and the laser light path
@@ -1520,6 +1629,7 @@
       FX().drawWorld(g);
       g.restore();
       R().drawTopBar(g, Lr, m, t);
+      if (intelShown() && S.intel.sm) G.Intel.drawButton(g, Lr, S.intel.sm, S.intel.open, S.time, !!FX().reduceFlash);
       R().drawQueue(g, Lr, m, t);
       if (S.src.mode === 'demo') {
         g.font = G.font(9, '700'); g.textAlign = 'left'; g.textBaseline = 'middle';
@@ -1593,6 +1703,7 @@
         G.UI && G.UI.text(g, '点击继续', Lr.W / 2, Lr.board.y + Lr.board.h * 0.62, 14, '#ffffff', 'center', '800');
         g.globalAlpha = 1;
       }
+      if (ism) S.intel.rect = G.Intel.drawPanel(g, Lr, ism, S.time, !!FX().reduceFlash);
       drawAimPeek(g, Lr);
       drawOverlay(g, Lr);
       if (G.UI && G.UI.overlay) G.UI.drawOverlay(g, Lr);
@@ -1601,6 +1712,8 @@
     onDown(x, y) {
       if (G.UI && G.UI.overlay) return G.UI.overlayDown(x, y);
       if (S.overlay) return;
+      // 战况 button / open panel: the press belongs to them (no card drag, no aim on the board under the panel)
+      if (intelHit(x, y)) { S.intel.press = true; return; }
       // same order as onTap: a drawn card, the end-turn button (with its margin), the hand strip fallback
       const td = tapTarget(x, y);
       if (td.endTurn) { S.pressBtn = true; return; }
@@ -1612,7 +1725,7 @@
     },
     onMove(x, y) {
       if (G.UI && G.UI.overlay) return G.UI.overlayMove(x, y);
-      if (S.aim) { S.hover = G.Layout.cellAt(L(), x, y); return; }
+      if (S.aim) { S.hover = intelHit(x, y) === 'panel' ? null : G.Layout.cellAt(L(), x, y); return; }
       const d = S.drag;
       if (!d) return;
       d.x = x; d.y = y;
@@ -1622,7 +1735,7 @@
         d.active = true; userActed();
         if (S.selected !== d.uid) select(d.uid);
       }
-      if (d.active) S.hover = G.Layout.cellAt(L(), x, y);
+      if (d.active) S.hover = intelHit(x, y) === 'panel' ? null : G.Layout.cellAt(L(), x, y); // no preview under 战况
     },
     onUp(x, y) {
       if (G.UI && G.UI.overlay) G.UI.overlayUp();
@@ -1630,13 +1743,17 @@
       // long-press enemies to read them). input.js sends no tap / swipe after a long press; the card stays selected.
       S.pressBtn = false; S.lastDrag = S.drag; S.drag = null; S.lastAim = S.aim && !S.aim.held ? S.aim : null; S.aim = null; S.hover = null;
       S.peekRect = null; S.peekUid = null;
+      S.intel.press = false;
     },
     onWheel(dy) {
       const o = G.UI && G.UI.overlay;
       if (o && o.maxScroll != null) { o.scroll = Math.max(0, Math.min(o.maxScroll, (o.scroll || 0) + dy)); return true; }
       return false;
     },
-    onHover(x, y) { S.mouseHover = S.selected != null ? G.Layout.cellAt(L(), x, y) : null; },
+    onHover(x, y) {
+      S.mouseHover = S.selected != null ? G.Layout.cellAt(L(), x, y) : null;
+      if (G.SidePanels) G.SidePanels.hoverBoard(x, y); // visual-2 C: the enemy under the mouse -> right panel (nothing else)
+    },
     onSwipe(dx, dy, x0, y0, x1, y1) {
       if (G.UI && G.UI.overlay) return;
       if (S.overlay) { S.overlay = null; return; }
@@ -1644,7 +1761,12 @@
       const aim = S.lastAim; S.lastAim = null;
       const d = S.lastDrag; S.lastDrag = null;
       userActed();
+      // visual-2 A (acceptance S3-5): released over the open 战况 panel -> nothing is played on the cells hidden under
+      // it. An aim ends with the card still selected; a dragged card goes back to the hand (still selected).
+      // A no-target card (dragged up and released anywhere) still plays: it has no cell to hide.
+      const onPanel = intelHit(x1, y1) === 'panel';
       if (aim) {
+        if (onPanel) return;
         // released after sliding: play only if the finger is still on a valid target
         const cell = G.Layout.cellAt(L(), x1, y1);
         if (cell && S.selected === aim.uid && S.targetSet.has(key(cell))) tryPlayAt(cell);
@@ -1659,6 +1781,7 @@
         if (dy < -50 || y1 < L().hand.y - 10) play(v.uid, null);
         return;
       }
+      if (onPanel) return;
       const cell = G.Layout.cellAt(L(), x1, y1);
       if (cell && S.targetSet.has(key(cell))) play(v.uid, cell);
       else if (cell && shownEnemyAt(cell)) reject(v, FX().busy ? '目标已被消灭' : '目标无效');
@@ -1668,9 +1791,14 @@
       if (G.UI && G.UI.overlay) { G.UI.overlayTap(x, y); return; }
       if (S.overlay) { S.overlay = null; return; }
       userActed();
+      if (G.SidePanels) G.SidePanels.tapBoard(x, y); // visual-2 C: a click on an enemy also pins it in the right panel
       const Lr = L();
       // combat over: a tap skips the rest of the victory / defeat pause
       if (S.cs.status !== 'playing' && S.src.onEnd && !FX().busy && S.endT > 0.6) { S.endT = 99; return; }
+      // 战况: the button toggles the panel; a tap on the open panel closes it (it covers the queue / top rows)
+      const ih = intelHit(x, y);
+      if (ih === 'btn') { S.intel.open = !S.intel.open; G.Audio.play('click'); return; }
+      if (ih === 'panel') { S.intel.open = false; return; }
       // relic bar / power icons -> description lists
       const Rr = R();
       if (G.UI && Rr.relicRect && G.Layout.inRect(Rr.relicRect, x, y)) {
@@ -1717,10 +1845,12 @@
       if (cell && S.selected != null && S.targetSet.has(key(cell))) { tryPlayAt(cell); return; }
       // selected card + tap on an enemy that is not a valid target: say why, keep the selection
       if (cell && S.selected != null && S.targets.length && shownEnemyAt(cell)) { reject(viewOf(S.selected), FX().busy ? '目标已被消灭' : '目标无效'); return; }
+      S.intel.open = false; // a tap on blank space also closes 战况
       select(null); // tap on empty space cancels
     },
     onLongPress(x, y) {
       if (G.UI && G.UI.overlay) return;
+      if (S.intel.press || intelHit(x, y)) return; // a hold on 战况 inspects nothing under it
       const d = S.drag;
       if (d && !d.active) {
         const v = viewOf(d.uid);
@@ -1745,5 +1875,7 @@
       else if (k === 'e' || k === 'E') endTurn();
     },
   };
+  // visual-2 C: the long-press content as data, for the desktop side panel (src/ui/side-panels.js)
+  Object.assign(G.BattleUI, { enemyDetail, STATUS_NAME, TIER_NAME, PILE_LABEL });
   G.Screens.register('battle', screen);
 })();

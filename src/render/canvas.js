@@ -2,12 +2,14 @@
 (function () {
   const W = 390, H_BASE = 844, H_MIN = 680, H_MAX = 900;
   const COLS = G.COLS || 5, ROWS = G.ROWS || 7;
+  // visual-2 A: the 战况 button in the top bar (logical units; dy from the top of the bar)
+  const INTEL = { x: 222, dy: 4, w: 54, h: 28 };
 
   // ---------- Layout ----------
   // frame is in CSS pixels (screen); every other rect is in logical units relative to the frame
   // (x in 0..W, y in 0..H). Logical -> screen: sx = frame.x + x * scale.
   const Layout = {
-    W, H_BASE,
+    W, H_BASE, INTEL,
     // insets: CSS-px safe-area insets {top,bottom} (notch / home indicator), optional
     compute(w, h, insets) {
       w = Math.max(1, w); h = Math.max(1, h);
@@ -54,7 +56,16 @@
       const drawPile = { x: 8, y: Math.round(pcy - 24), w: 48, h: 48 };
       const discardPile = { x: 60, y: Math.round(pcy - 24), w: 48, h: 48 };
       const hand = { x: 0, y: H - sb - handH, w: W, h: handH, cardW, cardH };
-      return { W, H, scale, frame, safe: { top: st, bottom: sb }, topBar, queue, board, player, endBtn, pips, drawPile, discardPile, hand };
+      // visual-2 A 战况 button (docs/design/visual-2.md §A): in the top bar between the energy orb (ends x 214) and the
+      // wave text (starts x ~280, right-aligned at 330), above the gold / endless line (y 33..47 of the bar). The rect
+      // is the full extent incl. the warning ring; intelHit is the (larger) tap area; intelPanel = where the expanded
+      // panel starts (it drops down over the queue strip and the top rows of the board, never past the board).
+      const intelBtn = { x: INTEL.x, y: st + INTEL.dy, w: INTEL.w, h: INTEL.h };
+      // acceptance S3-6: at least 44 CSS px tall where the screen is small (scale < 1.1), down over the gold / endless
+      // text line (nothing tappable there), never past the bar
+      const intelHit = { x: INTEL.x - 6, y: st, w: INTEL.w + 12, h: Math.min(topBar.h, Math.max(INTEL.dy + INTEL.h + 8, Math.ceil(44 / scale))) };
+      const intelPanel = { x: 8, y: st + topBar.h + 4, w: W - 16 };
+      return { W, H, scale, frame, safe: { top: st, bottom: sb }, topBar, queue, board, player, endBtn, pips, drawPile, discardPile, hand, intelBtn, intelHit, intelPanel };
     },
     toLogical(L, sx, sy) { return { x: (sx - L.frame.x) / L.scale, y: (sy - L.frame.y) / L.scale }; },
     cellCenter(L, col, row) {
@@ -91,6 +102,9 @@
   const glowCache = {};
   const C = {
     el: null, ctx: null, cssW: 0, cssH: 0, dpr: 1, L: null, bg: null, listeners: [],
+    // visual-2 B: the cached background belongs to one act theme (G.Theme); bgBuilds counts every rebuild (acceptance
+    // B-4: it grows only on a resize or a theme change, never per frame - tests/e2e/act-theme.e2e.js)
+    bgTheme: 0, bgBuilds: 0,
     isTouch: false,
     init(el) {
       C.el = el;
@@ -166,7 +180,8 @@
     setScreen(g) { g.setTransform(C.dpr, 0, 0, C.dpr, 0, 0); },
     setLogical(g) { const s = C.px(); g.setTransform(s, 0, 0, s, C.L.frame.x * C.dpr, C.L.frame.y * C.dpr); },
     drawBackground(g) {
-      if (!C.bg) C.bg = buildBackground();
+      const th = G.Theme ? G.Theme.active() : null, tid = th ? th.id : 1;
+      if (!C.bg || C.bgTheme !== tid) { C.bg = buildBackground(th); C.bgTheme = tid; C.bgBuilds++; }
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
       g.drawImage(C.bg, 0, 0);
@@ -189,8 +204,11 @@
     makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.ceil(w)); c.height = Math.max(1, Math.ceil(h)); return c; },
   };
 
-  function buildBackground() {
-    const L = C.L, dpr = C.dpr;
+  // th: the act theme (src/render/theme.js); act 1 draws exactly what HEAD drew apart from the frame neon (#3df0ff)
+  function buildBackground(th) {
+    const L = C.L, dpr = C.dpr, rgba = G.Colors.rgba;
+    th = th || { frame: '#44eeff', accent: '#ff33aa', bg: ['#170d3a', '#0a0820', '#05050f'], sun: ['#ff33aa', '#6e28c8'] };
+    const F = th.frame, A = th.accent;
     const c = C.makeCanvas(C.cssW * dpr, C.cssH * dpr);
     const g = c.getContext('2d');
     g.fillStyle = '#030309'; g.fillRect(0, 0, c.width, c.height);
@@ -203,34 +221,34 @@
       g.lineWidth = Math.max(1, dpr);
       for (let i = -40; i <= 40; i++) {
         const xb = cx + i * 90 * dpr;
-        g.strokeStyle = i % 2 ? 'rgba(255,51,170,0.13)' : 'rgba(68,238,255,0.13)';
+        g.strokeStyle = i % 2 ? rgba(A, 0.13) : rgba(F, 0.13);
         g.beginPath(); g.moveTo(cx + i * 14 * dpr, horizon); g.lineTo(xb, c.height); g.stroke();
       }
       for (let k = 0; k < 18; k++) {
         const y = horizon + Math.pow(k / 18, 2.2) * (c.height - horizon);
-        g.strokeStyle = 'rgba(255,51,170,' + (0.05 + 0.14 * k / 18) + ')';
+        g.strokeStyle = rgba(A, 0.05 + 0.14 * k / 18);
         g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke();
       }
       // upper flat grid
-      g.strokeStyle = 'rgba(68,238,255,0.06)';
+      g.strokeStyle = rgba(F, 0.06);
       const step = 48 * dpr;
       for (let x = (cx % step); x < c.width; x += step) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, horizon); g.stroke(); }
       for (let y = horizon; y > 0; y -= step) { g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke(); }
       // horizon sun glow
       const sg = g.createRadialGradient(cx, horizon, 0, cx, horizon, c.width * 0.5);
-      sg.addColorStop(0, 'rgba(255,51,170,0.22)'); sg.addColorStop(0.4, 'rgba(110,40,200,0.10)'); sg.addColorStop(1, 'rgba(0,0,0,0)');
+      sg.addColorStop(0, rgba(th.sun[0], 0.22)); sg.addColorStop(0.4, rgba(th.sun[1], 0.10)); sg.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = sg; g.fillRect(0, 0, c.width, c.height);
       g.restore();
       // frame glow border
       g.save();
-      g.shadowColor = '#44eeff'; g.shadowBlur = 30 * dpr;
-      g.strokeStyle = 'rgba(68,238,255,0.7)'; g.lineWidth = 2 * dpr;
+      g.shadowColor = F; g.shadowBlur = 30 * dpr;
+      g.strokeStyle = rgba(F, 0.7); g.lineWidth = 2 * dpr;
       g.strokeRect(f.x - 1 * dpr, f.y - 1 * dpr, f.w + 2 * dpr, f.h + 2 * dpr);
       g.restore();
     }
     // frame interior
     const fg = g.createRadialGradient(f.x + f.w * 0.5, f.y + f.h * 0.35, 0, f.x + f.w * 0.5, f.y + f.h * 0.35, f.h * 0.75);
-    fg.addColorStop(0, '#170d3a'); fg.addColorStop(0.55, '#0a0820'); fg.addColorStop(1, '#05050f');
+    fg.addColorStop(0, th.bg[0]); fg.addColorStop(0.55, th.bg[1]); fg.addColorStop(1, th.bg[2]);
     g.fillStyle = fg; g.fillRect(f.x, f.y, f.w, f.h);
     // faint scanlines
     g.fillStyle = 'rgba(255,255,255,0.018)';

@@ -137,7 +137,10 @@
     },
     draw(g, L) {
       const r = run();
-      UI.backdrop(g, L, '#44eeff', S.t * 0.5);
+      // visual-2 B: the act theme's frame neon (src/render/theme.js; act 1 #3df0ff ~ HEAD's #44eeff) tints the drifting
+      // grid / glow and the walked route; node types keep their own colours (legend)
+      const th = G.Theme ? G.Theme.active() : null, tf = th ? th.frame : '#44eeff';
+      UI.backdrop(g, L, tf, S.t * 0.5);
       if (!r) return;
       const rg = region(L);
       const avail = new Set(G.Run.availableNodes(r));
@@ -167,7 +170,7 @@
           const walked = visited.has(n.id) && visited.has(id) && r.visited.indexOf(id) === r.visited.indexOf(n.id) + 1;
           const live = n.id === r.nodeId && avail.has(id);
           const soon = avail.has(n.id) && near.has(id);
-          if (walked) { g.strokeStyle = 'rgba(68,238,255,0.95)'; g.lineWidth = 3.5; g.setLineDash([]); }
+          if (walked) { g.strokeStyle = Col.rgba(tf, 0.95); g.lineWidth = 3.5; g.setLineDash([]); }
           else if (live) { g.strokeStyle = Col.rgba(TYPE[byId[id].type].color, 0.9); g.lineWidth = 2.5; g.setLineDash([6, 6]); g.lineDashOffset = -S.t * 24; }
           else if (soon) { g.strokeStyle = 'rgba(190,200,255,0.55)'; g.lineWidth = 2; g.setLineDash([]); }
           else { g.strokeStyle = 'rgba(150,160,210,0.3)'; g.lineWidth = 1.5; g.setLineDash([3, 5]); }

@@ -51,7 +51,7 @@
     if (G.Canvas && G.Canvas.glow) {
       const y = H * e, bh = Math.max(6, H * 0.012);
       g.globalAlpha = 0.85 * (1 - k);
-      g.drawImage(G.Canvas.glow(T.color), -W * 0.2, y - bh * 6, W * 1.4, bh * 12);
+      g.drawImage(G.Canvas.glow(T.color || (G.Theme ? G.Theme.active().frame : '#44eeff')), -W * 0.2, y - bh * 6, W * 1.4, bh * 12);
       g.fillStyle = '#ffffff'; g.globalAlpha = 0.6 * (1 - k); g.fillRect(0, y - bh * 0.25, W, bh * 0.5);
     }
     g.restore();
@@ -73,7 +73,8 @@
       if (!ctx.noTransition) {
         T.kind = ctx.transition || (name === 'battle' ? 'warp' : ctx.fresh ? 'flash' : 'slide');
         T.dur = T.kind === 'warp' ? 0.42 : 0.3;
-        T.color = ctx.transitionColor || (T.kind === 'warp' ? '#ff33aa' : T.kind === 'flash' ? '#ffe14a' : '#44eeff');
+        // visual-2 §B.10-2: a plain slide takes the act theme's frame colour at draw time (null = the theme)
+        T.color = ctx.transitionColor || (T.kind === 'warp' ? '#ff33aa' : T.kind === 'flash' ? '#ffe14a' : null);
         T.has = had && snapshot();
         T.t = 0;
         if (had && G.Audio && G.Audio.play) G.Audio.play(T.kind === 'warp' ? 'swoosh' : 'whoosh');
@@ -149,22 +150,70 @@
     },
     harvest: (s) => '每 3 杀抽 ' + s + ' 张（每回合最多 ' + (4 + 2 * (s - 1)) + '）',  // m5c: copies stack
   };
+  // visual-2 C: kill-count powers - progress = this turn's kill combo mod n (relics.js: harvest combo % 3, killing_rhythm % 4)
+  const POWER_PROGRESS = { harvest: 3, killing_rhythm: 4 };
   const RARITY_COLOR = { starter: '#8890b0', common: '#c8d0f0', uncommon: '#44eeff', rare: '#ffcc33', boss: '#ff3b8a', special: '#b37bff' };
   const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', laser: '雷射', neutral: '通用' };
 
   function hashStr(s) { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
   function rr(g, x, y, w, h, r) { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h); }
-  function wrap(g, text, maxW, maxLines) {
-    if (G.I18n) text = G.I18n.t(text);  // 简 / 繁: convert the whole text first so a phrase split by a line break keeps its wording
-    const NO_START = '，。、；：！？）》」』】,.;:!?)%';
-    const OPEN = '「『（《【(';
-    const CLOSE = '」』）》】)';
-    const out = []; let line = '';
-    const chars = Array.from(String(text || ''));
-    // bugsweep-2: a short bracketed word that is open at the end of the line moves down whole ("…贴着" /
-    // "「今日特价」。"), never "「今日特" / "价」。" - when the word (with its closing punctuation) fits on one line.
-    // cs = the line's characters, k = planned break (cs[k..] moves down), i = index of the character that overflowed;
-    // returns where the line should break.
+  // hotfix-bosses1: a number token never breaks across lines: an optional sign or multiplier (+ - − × x ±) right before
+  // the digits, the digits, an optional decimal part, an optional % (「+50%」, 「×1.5」, 「12%」, 「-3」). Returns, per
+  // character of `chars`, true where a line must not break before it (inside a token, not at its start).
+  const DIGIT = /[0-9]/;
+  function numberGlue(chars) {
+    const nb = new Array(chars.length).fill(false);
+    for (let i = 0; i < chars.length;) {
+      let j = i;
+      if ('+-−×x±'.indexOf(chars[j]) >= 0 && DIGIT.test(chars[j + 1] || '')) j++;
+      if (!DIGIT.test(chars[j] || '')) { i++; continue; }
+      while (DIGIT.test(chars[j] || '')) j++;
+      if (chars[j] === '.' && DIGIT.test(chars[j + 1] || '')) { j++; while (DIGIT.test(chars[j] || '')) j++; }
+      if (chars[j] === '%') j++;
+      for (let k = i + 1; k < j; k++) nb[k] = true;
+      i = j;
+    }
+    return nb;
+  }
+  // planned break k inside `line` (its first character is chars[start]): moved back to the start of a number token it
+  // would cut; a token that starts the line (wider than the line) still breaks where it overflows, never overflows
+  function glueBreak(nb, start, k) {
+    let j = k;
+    while (j > 0 && nb[start + j]) j--;
+    return j > 0 ? j : k;
+  }
+  // hotfix-bosses1: march placeholders in enemy texts (def.text, the trait label) filled in from a march tuning
+  // {every, stagger} (in a fight: G.Traits.P(boss, 'march'), the act's live tuning): {stagger}% -> 「10%」,
+  // {every} -> 「每回合」 / 「每 2 回合」. Without a march (no fight / act context) no number is stated.
+  function marchText(s, m) {
+    s = String(s || '');
+    if (s.indexOf('{') < 0) return s;
+    const ok = !!(m && m.stagger > 0 && m.every >= 1);
+    if (!ok) s = s.replace(/ ?\{stagger\}% ?最大生命的伤害/g, '一定量的伤害');  // no context: 「受到一定量的伤害会被击退」
+    return s.replace(/ ?\{stagger\}% ?/g, (x) => ok ? x.replace('{stagger}', Math.round(m.stagger * 100)) : '一定比例')
+      .replace(/\{every\}/g, !ok ? '定期' : m.every === 1 ? '每回合' : '每 ' + m.every + ' 回合');
+  }
+  // ---------- line breaking (shared by G.UI.wrap and G.BattleUI.wrapText) ----------
+  // lineBreaks(g, text, maxW) -> every line of `text` (already 简 / 繁 converted), each at most maxW wide (only a single
+  // character wider than the box can overflow). '\n' starts a new line. Where a line breaks, in this order:
+  //   1. number token (numberGlue): 「+50%」 / 「×1.5」 move down whole;
+  //   2. bracket word (keepWord, bugsweep-2): a short bracketed word open at the end of the line, its open bracket at most
+  //      6 characters back, moves down whole with its closing punctuation when that fits on one line;
+  //   3. closing punctuation never starts a line and never hangs past the box: the character before it moves down with
+  //      it - hotfix-bosses1 S3-7 (docs/advisor/2026-12-07-march-preview.md §2, option b): instead of splitting a word
+  //      that way, the line breaks after the nearest 。，；、：！？ or closing bracket at most 4 characters before the
+  //      original break (spaces do not count), if the shortened line keeps >= 75% of the box and the rest of the text
+  //      then needs no more lines than with the carried character.
+  // The layout of the text from a given character on is unique (a line always starts fresh there), so it is computed
+  // once per start (memo) and the "no more lines" guard compares the two continuations directly.
+  const NO_START = '，。、；：！？）》」』】,.;:!?)%';
+  const OPEN = '「『（《【(';
+  const CLOSE = '」』）》】)';
+  const BREAK_AFTER = '。，；、：！？」』）》】)';
+  function paraBreaks(g, chars, maxW) {
+    const n = chars.length, nb = numberGlue(chars), memo = new Map();
+    const W = (a, b) => g.measureText(chars.slice(a, b).join('')).width;
+    // cs = the line's characters, k = planned break (cs[k..] moves down), i = index of the character that overflowed
     function keepWord(cs, i, k) {
       let j = k - 1;
       for (; j > 0 && j >= k - 6; j--) { if (OPEN.indexOf(cs[j]) >= 0) break; if (CLOSE.indexOf(cs[j]) >= 0) return k; }
@@ -177,27 +226,55 @@
       const word = cs.slice(j, k).join('') + rest.slice(0, e + 1).join('');
       return g.measureText(word).width <= maxW ? j : k;
     }
-    for (let i = 0; i < chars.length; i++) {
-      const ch = chars[i];
-      if (ch === '\n') { out.push(line); line = ''; continue; }
-      if (!line && out.length && NO_START.indexOf(ch) >= 0) { out[out.length - 1] += ch; continue; }
-      const t = line + ch;
-      if (g.measureText(t).width > maxW && line) {
-        const cs = Array.from(line);
-        let k = cs.length;
+    // the lines of chars[s..]
+    function from(s) {
+      if (s >= n) return [];
+      if (memo.has(s)) return memo.get(s);
+      let i = s + 1;
+      while (i < n && W(s, i + 1) <= maxW) i++;
+      let res;
+      if (i >= n) res = [chars.slice(s).join('')];
+      else {
+        const cs = chars.slice(s, i), ch = chars[i];
+        let k = cs.length, carried = false;
         if (NO_START.indexOf(ch) >= 0) {
-          // bugsweep-2: closing punctuation never starts a line, and it no longer hangs past the margin either (a hung
-          // "）。" touched the panel border and the line break after it left an empty line): the last character before the
-          // punctuation run moves down with it ("…（至多 " / "4）。"). Only a line that is all punctuation still hangs.
           k = cs.length - 1;
           while (k > 0 && NO_START.indexOf(cs[k]) >= 0) k--;
-          if (k <= 0) { line = t; continue; }
+          if (k <= 0) k = cs.length; else carried = true;
         }
+        const k0 = k;
+        k = glueBreak(nb, s, k);
         k = keepWord(cs, i, k);
-        out.push(cs.slice(0, k).join('')); line = cs.slice(k).join('') + ch;
-      } else line = t;
+        // 3. back off to a break opportunity instead of carrying a character down (S3-7)
+        if (carried && k === k0 && BREAK_AFTER.indexOf(cs[k - 1]) < 0) {
+          for (let q = k - 1; q >= Math.max(1, k - 3); q--) {
+            if (BREAK_AFTER.indexOf(cs[q - 1]) < 0) continue;
+            if (W(s, s + q) >= 0.75 * maxW && from(s + q).length <= from(s + k).length) k = q;
+            break;
+          }
+        }
+        res = [cs.slice(0, k).join('')].concat(from(s + k));
+      }
+      memo.set(s, res);
+      return res;
     }
-    if (line) out.push(line);
+    return from(0);
+  }
+  function lineBreaks(g, text, maxW) {
+    const paras = String(text || '').split('\n'), out = [];
+    paras.forEach((para, pi) => {
+      let chars = Array.from(para);
+      // a paragraph that starts with closing punctuation: it joins the line before when it fits there
+      while (chars.length && out.length && NO_START.indexOf(chars[0]) >= 0 && g.measureText(out[out.length - 1] + chars[0]).width <= maxW) { out[out.length - 1] += chars[0]; chars = chars.slice(1); }
+      const ls = paraBreaks(g, chars, maxW);
+      if (ls.length) out.push(...ls);
+      else if (pi < paras.length - 1) out.push('');
+    });
+    return out;
+  }
+  function wrap(g, text, maxW, maxLines) {
+    if (G.I18n) text = G.I18n.t(text);  // 简 / 繁: convert the whole text first so a phrase split by a line break keeps its wording
+    const out = lineBreaks(g, text, maxW);
     const res = maxLines && out.length > maxLines ? out.slice(0, maxLines) : out;
     if (res !== out) res[maxLines - 1] = res[maxLines - 1].slice(0, -1) + '…';
     if (G.I18n) for (const l of res) G.I18n.mark(l);  // already converted: fillText must not convert a cut line again
@@ -374,7 +451,7 @@
   // ---------- the kit ----------
   const UI = {
     t: 0, btns: [], layer: 0, overlay: null, texts: [], pops: {}, shake: 0, flying: [],
-    RARITY_NAME, RARITY_COLOR, SCHOOL_NAME, GLYPHS, hashStr, rr, wrap, easeOutBack, cardDef, upgradeDiff, upgradeHl, drawCard: drawCardAt,
+    RARITY_NAME, RARITY_COLOR, SCHOOL_NAME, GLYPHS, hashStr, rr, wrap, lineBreaks, numberGlue, glueBreak, marchText, easeOutBack, cardDef, upgradeDiff, upgradeHl, drawCard: drawCardAt,
     relicIcon: (g, id, cx, cy, size, o) => drawIcon(g, 'relic', id, cx, cy, size, o),
     powerIcon: (g, id, cx, cy, size, o) => drawIcon(g, 'power', id, cx, cy, size, o),
     L() { return G.Canvas.L; },
@@ -487,7 +564,7 @@
       const bg = g.createLinearGradient(0, 0, 0, st + H);
       bg.addColorStop(0, 'rgba(10,6,30,0.96)'); bg.addColorStop(1, 'rgba(10,6,30,0.6)');
       g.fillStyle = bg; g.fillRect(0, 0, L.W, st + H);
-      g.fillStyle = 'rgba(68,238,255,0.45)'; g.fillRect(0, st + H - 1, L.W, 1);
+      g.fillStyle = Col.rgba(G.Theme ? G.Theme.active().frame : '#44eeff', 0.45); g.fillRect(0, st + H - 1, L.W, 1); // visual-2 §B.10-2
       const R = G.BattleRender;
       const hx = 12, hy = st + 12, hw = 112, hh = 14;
       R.glyph(g, 'heart', hx + 7, hy + 7, 14, '#ff3b7a');
@@ -579,28 +656,41 @@
       UI.overlay = Object.assign({ kind: 'deck', cards, scroll: 0, open: 0 }, o || {});
       G.Audio.play('select');
     },
-    openRelics(ids, o) {
+    // visual-2 C: the rows of the relic / power lists. The long-press / tap lists (openRelics / openPowers) and the desktop
+    // side panel (src/ui/side-panels.js) both build their text here - one copy. count = the relic's counter (raw).
+    relicItems(ids, o) {
       o = o || {};
-      const items = ids.map((id) => {
+      return ids.map((id) => {
         const d = (G.Data.relics && G.Data.relics[id]) || { name: id, text: '' };
         const cnt = o.counters && o.counters[id];
+        const has = cnt != null && typeof cnt !== 'object';
         return { icon: 'relic', id, name: d.name || id, text: d.text || '', tag: (RARITY_NAME[d.rarity] || '') + (d.school && d.school !== 'neutral' ? ' · ' + (SCHOOL_NAME[d.school] || '') : ''),
-          color: RARITY_COLOR[d.rarity] || '#c8d0f0', extra: cnt != null && typeof cnt !== 'object' ? '计数 ' + cnt : '' };
+          color: RARITY_COLOR[d.rarity] || '#c8d0f0', extra: has ? '计数 ' + cnt : '', count: has ? cnt : null };
       });
-      UI.overlay = Object.assign({ kind: 'relics', ids: ids.slice(), items, scroll: 0, open: 0 }, o);
-      G.Audio.play('select');
     },
-    openPowers(powers, o) {
+    powerItems(powers) {
       const ids = Object.keys(powers || {}).filter(id => powers[id]);
-      const items = ids.map((id) => {
+      return ids.map((id) => {
         const d = (G.Data.powers && G.Data.powers[id]) || { name: id, text: '' };
         // bugsweep-1: the power text is written for one copy of the base card ("落下 2 道雷"), but the effect scales with
         // the stacks (upgraded card / several copies): add what it does right now
         const nl = POWER_NOW[id] ? POWER_NOW[id](powers[id]) : '';
         const now = nl ? '\n当前：' + nl : '';
-        return { icon: 'power', id, name: d.name || id, text: (d.text || '') + now, tag: '能力 ×' + powers[id], color: '#ff8af0', extra: '' };
+        return { icon: 'power', id, name: d.name || id, text: (d.text || '') + now, tag: '能力 ×' + powers[id], color: '#ff8af0', extra: '', stacks: powers[id] };
       });
-      UI.overlay = Object.assign({ kind: 'relics', ids, items, title: '能力（' + ids.length + '）', scroll: 0, open: 0 }, o || {});
+    },
+    // progress of a kill-count power this turn ({n, of}, e.g. 收割 2/3) from the turn's kill combo, or null
+    powerProgress(id, combo) { const k = POWER_PROGRESS[id]; return k ? { n: (combo | 0) % k, of: k } : null; },
+    listTitle: { relics: (n) => '遗物（' + n + ' 件）', powers: (n) => '能力（' + n + '）' },
+    openRelics(ids, o) {
+      o = o || {};
+      const items = UI.relicItems(ids, o);
+      UI.overlay = Object.assign({ kind: 'relics', ids: ids.slice(), items, scroll: 0, open: 0 }, o);
+      G.Audio.play('select');
+    },
+    openPowers(powers, o) {
+      const items = UI.powerItems(powers), ids = items.map((it) => it.id);
+      UI.overlay = Object.assign({ kind: 'relics', ids, items, title: UI.listTitle.powers(ids.length), scroll: 0, open: 0 }, o || {});
       G.Audio.play('select');
     },
     openCard(card, o) { UI.overlay = Object.assign({ kind: 'card', card, scroll: 0, open: 0 }, o || {}); },
@@ -618,7 +708,7 @@
       // swallow taps on the backdrop (a hidden full-screen button would steal real ones: handled in tap())
       if (o.kind === 'deck' || o.kind === 'relics') {
         const top = st + 14, bot = L.H - sb - 70;
-        UI.text(g, o.title || (o.kind === 'deck' ? '牌组（' + o.cards.length + ' 张）' : '遗物（' + o.ids.length + ' 件）'), L.W / 2, top + 14, 17, o.titleColor || '#ffffff', 'center', '900');
+        UI.text(g, o.title || (o.kind === 'deck' ? '牌组（' + o.cards.length + ' 张）' : UI.listTitle.relics(o.ids.length)), L.W / 2, top + 14, 17, o.titleColor || '#ffffff', 'center', '900');
         if (o.sub) UI.text(g, o.sub, L.W / 2, top + 36, 12, 'rgba(200,210,255,0.8)', 'center', '600');
         const y0 = top + (o.sub ? 52 : 36);
         g.save();

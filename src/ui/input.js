@@ -24,12 +24,15 @@
         window.addEventListener(ev, unlock, { capture: true, passive: true });
       }
       // mouse hover (desktop only) -> optional range preview; never required
+      // visual-2 C: over a desktop side panel the panel takes the hover and the screen hears that the mouse left it
       canvas.addEventListener('pointermove', (e) => {
         if (active || e.pointerType !== 'mouse' || blocked()) return;
+        const SP = G.SidePanels;
+        if (SP && SP.on) { const q = toS(e); if (SP.mouse(q.x, q.y)) { G.Screens.call('onHover', -1e4, -1e4); return; } }
         const p = toL(e);
         G.Screens.call('onHover', p.x, p.y);
       });
-      canvas.addEventListener('pointerleave', () => G.Screens.call('onHover', -1e4, -1e4));
+      canvas.addEventListener('pointerleave', () => { if (G.SidePanels) G.SidePanels.leave(); G.Screens.call('onHover', -1e4, -1e4); });
       // mouse wheel / trackpad: scrollable screens (map, deck viewer)
       canvas.addEventListener('wheel', (e) => {
         if (blocked()) return;
@@ -40,13 +43,15 @@
       }, { passive: false });
     },
   };
-  function toL(e) {
+  // CSS px on the canvas (layout size)
+  function toS(e) {
     G.Canvas.syncSize(); // the canvas box may have changed size without a resize event (iOS standalone app)
     const r = G.Canvas.el.getBoundingClientRect();
     // map through the displayed box -> layout size ratio, so a tap lands on what is drawn even mid-resize
     const sx = r.width > 0 ? G.Canvas.cssW / r.width : 1, sy = r.height > 0 ? G.Canvas.cssH / r.height : 1;
-    return G.Layout.toLogical(G.Canvas.L, (e.clientX - r.left) * sx, (e.clientY - r.top) * sy);
+    return { x: (e.clientX - r.left) * sx, y: (e.clientY - r.top) * sy };
   }
+  function toL(e) { const q = toS(e); return G.Layout.toLogical(G.Canvas.L, q.x, q.y); }
   function blocked() { return !I.enabled || G.Canvas.landscapeBlocked(); }
   function down(e) {
     if (blocked()) return;
@@ -61,6 +66,13 @@
       G.Audio.unlock();
       if (G.Pause) G.Pause.toggle(); else G.Audio.toggleMute();
       active = { id: e.pointerId, swallow: true, x0: p.x, y0: p.y, x: p.x, y: p.y, t0: performance.now() };
+      return;
+    }
+    // visual-2 C: a press on a desktop side panel belongs to the panel (like the pause button): the screen never sees it
+    const SP = G.SidePanels, q = SP && SP.on ? toS(e) : null;
+    if (q && SP.hit(q.x, q.y)) {
+      SP.press(q.x, q.y);
+      active = { id: e.pointerId, swallow: true, side: true, x0: p.x, y0: p.y, x: p.x, y: p.y, t0: performance.now() };
       return;
     }
     I.lastInputAt = performance.now();
@@ -91,7 +103,7 @@
     const tap = !a.moved && !a.long && now - a.t0 < DIAG_MS && Math.hypot(p.x - a.x0, p.y - a.y0) <= DIAG_TOL;
     I._taps = (I._taps || []).filter((t) => now - t < 2000);
     // taps on a drawn button (e.g. the 画质 / 简繁 pills, the pause button) are not diagnostics taps (acceptance-visual-1 R1)
-    const onBtn = (G.UI && G.UI.hit && G.UI.hit(a.x0, a.y0)) || (G.Audio.hitButton && G.Audio.hitButton(a.x0, a.y0));
+    const onBtn = a.side || (G.UI && G.UI.hit && G.UI.hit(a.x0, a.y0)) || (G.Audio.hitButton && G.Audio.hitButton(a.x0, a.y0));
     if (tap && !onBtn && a.y0 < G.Canvas.L.H * 0.15) I._taps.push(now); else I._taps = [];
     if (I._taps.length >= 5) { I._taps = []; I.diag = !I.diag; }
   }

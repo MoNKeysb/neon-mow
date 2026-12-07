@@ -99,6 +99,7 @@
 
   // 攻城巨像 (bosses-1 §2.1): marches one row down every enemy turn (rows 1-5); losing 12% of max hp within one round
   // (enemy turn end -> its next move step) pushes it back up a row instead. Attacks grow with its row.
+  // These are the base numbers; bossTune retunes the march per act (acts 1 / 2: every 2 turns, 10% / 8%).
   add({ id: 'siege_colossus', name: '攻城巨像', tier: 'boss', hp: 250, atk: 9,
     traits: ['boss', 'freezeResist', 'pattern', 'link', 'march', 'armored', 'pushImmune'],
     spawnAt: { col: 2, row: 1 }, freezeResist: 2, shockCap: 4, link: 3, armor: 1, shape: 'square', color: '#ffb43a', size: 2.0,
@@ -126,7 +127,8 @@
       { name: '架盾', shieldSelf: 24 },
       { name: '攻城锤', attack: { base: 12, per: 'row', k: 4 } },
     ],
-    text: '一步一步压向基地，越靠近打得越痛。一轮内受到 12% 最大生命的伤害会被击退一行。推不动；会碾碎挡路的小怪。' + LINK });
+    // hotfix-bosses1: {stagger} = the live march stagger share (per-act tuning), filled in by the UI (G.UI.marchText)
+    text: '一步一步压向基地，越靠近打得越痛。一轮内受到 {stagger}% 最大生命的伤害会被击退一行。推不动；会碾碎挡路的小怪。' + LINK });
 
   // 霓虹君王 (bosses-1 §3): the act-3 boss (never in the act 1-2 / endless pools). Three phases (trait `phases`, bosses.js):
   // 王座 (stationary, guard shield, passive motes) -> at 60% 御驾亲征 (marches like the colossus, stagger 10%) -> at 30%

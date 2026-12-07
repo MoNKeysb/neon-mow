@@ -315,6 +315,9 @@
       try { G.Screens.call('update', dt); } catch (e) { console.error(e); }
     }
     G.Canvas.drawBackground(g);
+    // visual-2 C: desktop side panels, in the side area beside the frame (the screen below is clipped to the frame; the
+    // screen transition still draws over everything). A no-op on touch devices / narrow windows.
+    if (!blocked && G.SidePanels) { try { G.SidePanels.draw(g); } catch (e) { console.error(e); } }
     if (blocked) {
       G.Canvas.setScreen(g);
       drawRotatePrompt(g, { W: G.Canvas.cssW, H: G.Canvas.cssH }, now / 1000);
