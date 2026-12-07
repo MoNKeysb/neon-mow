@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- 3D 探测页 (stage 0 of the 3D board, docs/advisor/2026-12-07-3d.md): measures on the player's phone whether
+     import() of the vendored Three.js and WebGL 2 work, how long baking an enemy takes, sprite memory, and what
+     happens on failure. Stand-alone: not linked from index.html, not in sw.js FILES, registers no service worker,
+     no manifest (Add to Home Screen opens this URL as its own web app). Reads src/data/enemies.js, changes nothing.
+     URL params: lang=hans|hant  fail=404|nogl|lost|nothree  auto=1 (window.__probe = result JSON when done) -->
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="3D 探测">
+<meta name="theme-color" content="#05050f">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="icon" href="assets/icon-192.png">
+<title>3D 探测页</title>
+<style>
+  html, body { margin: 0; background: #05050f; color: #e8ecff; }
+  body {
+    font: 14px/1.34 "PingFang SC", "PingFang TC", "Microsoft YaHei", "Microsoft JhengHei", "Noto Sans SC", sans-serif;
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) calc(env(safe-area-inset-right, 0px) + 10px)
+             calc(env(safe-area-inset-bottom, 0px) + 10px) calc(env(safe-area-inset-left, 0px) + 10px);
+    -webkit-text-size-adjust: 100%;
+  }
+  h1 { font-size: 20px; margin: 0; color: #5ff0ff; letter-spacing: 1px; }
+  .sub { color: #8b8fbf; font-size: 13px; margin-bottom: 4px; }
+  .status { color: #ffe14a; font-size: 15px; min-height: 21px; }
+  .row { padding: 1px 0; border-bottom: 1px solid #15183a; }
+  .k { color: #9aa0d8; }
+  .v { color: #ffffff; font-weight: 600; }
+  .t { color: #6f74a8; font-size: 12px; }
+  .ok { color: #4dff88; }
+  .bad { color: #ff5a7a; }
+  .verdict { font-size: 18px; font-weight: 700; margin: 6px 0 4px; }
+  .cap { color: #8b8fbf; font-size: 12px; margin-top: 6px; }
+  #preview { display: block; margin-top: 2px; }
+  #board { display: block; }
+  #board.live { position: fixed; left: 0; bottom: 0; z-index: 5; }
+  #board.thumb { margin-top: 6px; }
+  .tail { display: flex; gap: 10px; align-items: flex-start; }
+  button { margin-top: 8px; font: inherit; font-size: 15px; color: #05050f; background: #5ff0ff; border: 0;
+           border-radius: 8px; padding: 6px 16px; }
+</style>
+</head>
+<body>
+<h1 id="title"></h1>
+<div class="sub" id="sub"></div>
+<div class="status" id="status"></div>
+<div id="rows"></div>
+<div class="verdict" id="verdict"></div>
+<div class="cap" id="cap1"></div>
+<canvas id="preview" width="1" height="1"></canvas>
+<div class="tail"><canvas id="board" width="1" height="1"></canvas>
+<div><div class="cap" id="cap2"></div><button id="again" type="button"></button></div></div>
+<script src="src/core/ns.js"></script>
+<script src="src/data/enemies.js"></script>
+<script src="src/render/probe3d.js"></script>
+</body>
+</html>
