@@ -5,6 +5,9 @@
   const Col = G.Colors;
   const R = () => G.BattleRender;
   const FX = () => G.FX;
+  // 3D 阶段 1: the cell under a board point - a standing enemy's sprite first (perspective camera), then the ground
+  // (G.Layout.pickAt); taps, drags, aiming, hover and long presses all go through it
+  const pickCell = (Lr, x, y) => (R() && R().pickAt ? R().pickAt(Lr, x, y) : G.Layout.cellAt(Lr, x, y));
   const faceCache = {};
   G.Canvas.onResize(() => { for (const k in faceCache) delete faceCache[k]; });
 
@@ -891,8 +894,8 @@
     return out;
   }
   function drawGridPreview(g, Lr, gp, t) {
-    const b = Lr.board, cell = b.cell, col = Col.school.lightning || '#c58bff';
-    const px = (c, r) => [b.x + (c + 0.5) * cell, b.y + (r + 0.5) * cell];
+    const col = Col.school.lightning || '#c58bff';
+    const px = (c, r) => { const p = G.Layout.pt(Lr, c + 0.5, r + 0.5, 0); return [p.x, p.y]; };
     g.save();
     g.globalCompositeOperation = 'lighter'; g.lineCap = 'round';
     for (const l of gp.lines) {
@@ -905,11 +908,12 @@
     g.restore();
   }
   function drawOverflowPreview(g, Lr, cells, t) {
-    const b = Lr.board, cell = b.cell, k = cell * 0.12;
+    const cell = Lr.board.cell;
     g.save();
     g.globalCompositeOperation = 'lighter'; g.lineCap = 'round'; g.lineJoin = 'round';
     cells.forEach((c, i) => {
-      const x = b.x + (c.col + 0.5) * cell, y = b.y + (c.row + 1) * cell; // on the edge between the cell and the one below
+      const p = G.Layout.pt(Lr, c.col + 0.5, c.row + 1, 0), x = p.x, y = p.y; // on the edge between the cell and the one below
+      const k = cell * 0.12 * p.s;
       const steady = G.FX && G.FX.reduceFlash;
       g.globalAlpha = steady ? 0.8 : 0.45 + 0.4 * Math.max(0, Math.sin(t * 6 - i * 0.8));
       g.strokeStyle = '#ffb066'; g.lineWidth = 2.5;
@@ -944,8 +948,8 @@
     return out;
   }
   function drawBeamPreview(g, Lr, bp, t) {
-    const b = Lr.board, cell = b.cell, pink = Col.school.laser || '#ff3d9a';
-    const px = (c, r) => [b.x + (c + 0.5) * cell, b.y + (r + 0.5) * cell];
+    const cell = Lr.board.cell, pink = Col.school.laser || '#ff3d9a';
+    const px = (c, r) => { const p = G.Layout.pt(Lr, c + 0.5, r + 0.5, 0); return [p.x, p.y]; };
     g.save();
     g.globalCompositeOperation = 'lighter';
     g.lineCap = 'round';
@@ -1503,6 +1507,7 @@
       FX().enemyDef = (d) => (S.src.enemyDef && S.src.enemyDef(d)) || R().resolveEnemy(d);
       const pendingEvents = S.cs.events && S.cs.events.count > 0;
       FX().reset(S.cs, { withEnemies: !pendingEvents });
+      if (R().boxFirst) R().boxFirst(S.cs); // 3D: measure this fight's enemy arts first (render/battle.js artBox)
       S.hand = []; S.leaving = []; S.flying = []; S.toasts = [];
       S.overlay = null; S.drag = null; S.hover = null; S.endT = 0; S.lastUser = null;
       S.pendingEnd = false; S.enemyPhase = false; S.aim = null; S.mouseHover = null; S.endReady = false; S.fastEnd = false; S.lastHit = null;
@@ -1720,12 +1725,12 @@
       const v = td.card;
       if (v) { S.drag = { uid: v.uid, x0: x, y0: y, x, y, active: false }; return; }
       // aiming: with a card selected, pressing on the board previews the area; release plays, sliding off cancels
-      const cell = G.Layout.cellAt(L(), x, y);
+      const cell = pickCell(L(), x, y);
       if (S.selected != null && cell) { S.aim = { uid: S.selected }; S.hover = cell; }
     },
     onMove(x, y) {
       if (G.UI && G.UI.overlay) return G.UI.overlayMove(x, y);
-      if (S.aim) { S.hover = intelHit(x, y) === 'panel' ? null : G.Layout.cellAt(L(), x, y); return; }
+      if (S.aim) { S.hover = intelHit(x, y) === 'panel' ? null : pickCell(L(), x, y); return; }
       const d = S.drag;
       if (!d) return;
       d.x = x; d.y = y;
@@ -1735,7 +1740,7 @@
         d.active = true; userActed();
         if (S.selected !== d.uid) select(d.uid);
       }
-      if (d.active) S.hover = intelHit(x, y) === 'panel' ? null : G.Layout.cellAt(L(), x, y); // no preview under 战况
+      if (d.active) S.hover = intelHit(x, y) === 'panel' ? null : pickCell(L(), x, y); // no preview under 战况
     },
     onUp(x, y) {
       if (G.UI && G.UI.overlay) G.UI.overlayUp();
@@ -1751,7 +1756,7 @@
       return false;
     },
     onHover(x, y) {
-      S.mouseHover = S.selected != null ? G.Layout.cellAt(L(), x, y) : null;
+      S.mouseHover = S.selected != null ? pickCell(L(), x, y) : null;
       if (G.SidePanels) G.SidePanels.hoverBoard(x, y); // visual-2 C: the enemy under the mouse -> right panel (nothing else)
     },
     onSwipe(dx, dy, x0, y0, x1, y1) {
@@ -1768,7 +1773,7 @@
       if (aim) {
         if (onPanel) return;
         // released after sliding: play only if the finger is still on a valid target
-        const cell = G.Layout.cellAt(L(), x1, y1);
+        const cell = pickCell(L(), x1, y1);
         if (cell && S.selected === aim.uid && S.targetSet.has(key(cell))) tryPlayAt(cell);
         return;
       }
@@ -1782,7 +1787,7 @@
         return;
       }
       if (onPanel) return;
-      const cell = G.Layout.cellAt(L(), x1, y1);
+      const cell = pickCell(L(), x1, y1);
       if (cell && S.targetSet.has(key(cell))) play(v.uid, cell);
       else if (cell && shownEnemyAt(cell)) reject(v, FX().busy ? '目标已被消灭' : '目标无效');
     },
@@ -1841,7 +1846,7 @@
         G.UI.openDeck(list, { title: isDraw ? '抽牌堆' : '弃牌堆', sub: isDraw ? '共 ' + list.length + ' 张 · 顺序不显示' : '共 ' + list.length + ' 张', titleColor: isDraw ? '#44eeff' : '#ff33aa' });
         G.UI.overlay.open = 1; return;
       }
-      const cell = G.Layout.cellAt(Lr, x, y);
+      const cell = pickCell(Lr, x, y);
       if (cell && S.selected != null && S.targetSet.has(key(cell))) { tryPlayAt(cell); return; }
       // selected card + tap on an enemy that is not a valid target: say why, keep the selection
       if (cell && S.selected != null && S.targets.length && shownEnemyAt(cell)) { reject(viewOf(S.selected), FX().busy ? '目标已被消灭' : '目标无效'); return; }
@@ -1862,7 +1867,7 @@
       // (target area, beam paths) stays up and follows the finger, the enemy under it is shown in a peek panel
       // (drawAimPeek); the release plays nothing. Enemy info as a modal stays a long press with no card selected.
       if (S.aim) { S.aim.held = true; userActed(); return; }
-      const cell = G.Layout.cellAt(L(), x, y);
+      const cell = pickCell(L(), x, y);
       if (cell) {
         for (const e of FX().model.enemies.values()) {
           if (e.col === cell.col && e.row === cell.row && e.dying <= 0) { S.overlay = { kind: 'enemy', e }; userActed(); return; }

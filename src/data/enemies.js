@@ -118,8 +118,10 @@
           { name: '攻城锤', attack: { base: 17, per: 'row', k: 3 } },
         ],
       },
-      // endless (docs/decisions.md 2026-12-07 引力无尽回落, advisor B): no armour, like act 2; hp / pattern in G.Balance.endless
-      endless: { dropTraits: ['armored'] },
+      // endless (docs/decisions.md 2026-12-07 引力无尽回落, advisor B): no armour, like act 2; hp / pattern in G.Balance.endless.
+      // balance-2 (docs/design/balance-2.md step 3): pushed back at 10% (was the def's 12%) - frost / mech could not burst
+      // 12% in one round and were walked down to rows 4-5; still one row every enemy turn, rows 1-5
+      endless: { dropTraits: ['armored'], march: { every: 1, stagger: 0.10, minRow: 1, maxRow: 5 } },
     },
     pattern: [
       { name: '踏步', attack: { base: 6, per: 'row', k: 3 } },

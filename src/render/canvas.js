@@ -5,13 +5,51 @@
   // visual-2 A: the 战况 button in the top bar (logical units; dy from the top of the bar)
   const INTEL = { x: 222, dy: 4, w: 54, h: 28 };
 
+  // ---------- board cameras (3D 阶段 1, docs/design/3d.md; advisor 2026-12-07-3d §4.1 / §4.2) ----------
+  // The board is a ground plane in cell units: u 0..COLS across (left -> right), v 0..ROWS down the board (far row 0 ->
+  // the contact row), h = height above the ground in cells. Every per-cell drawing and every board pick goes through
+  // Layout.pt / cellCenter / cellQuad / rowScale / unproject / cellAt / pickAt below.
+  //   BOARD_CAM_FLAT: straight down (the identity: u, v -> board.x + u * cell, board.y + v * cell; h is invisible) -
+  //                   画质 低, and the reference the 低 screenshots are compared with.
+  //   BOARD_CAM:      the perspective camera (画质 高). tilt = degrees down from the horizon; dist = camera distance to the
+  //                   board centre in cells (it sets the far / near width ratio: 24 -> 0.842); fov = the matching vertical
+  //                   field of view of the 3D sketch (documentation: the fit below sets the scale); height = the least
+  //                   logical px kept free above the far edge (standing sprites + their labels; the fit gives it more
+  //                   where the slot is tall); plinth = logical px of the board's front face kept free below the near
+  //                   edge (it ends where the flat board ended: PIP_CLEAR below it starts the energy pip tray); nearW =
+  //                   the widest the near edge may be (logical px; the 440x894 main device: far row 69 x 52, near row
+  //                   80 CSS px wide; the smallest hud-overlap viewport 375x667: far row 53 x 40 CSS px).
+  const BOARD_CAM = { tilt: 54, height: 22, dist: 24, fov: 40, plinth: 12, nearW: 360 };
+  const BOARD_CAM_FLAT = { flat: true };
+  const D2R = Math.PI / 180;
+  // the camera L.cam holds: the constants above plus the fitted projection (F = focal length in logical px, cx / cy =
+  // screen point of the board centre, D = dist, c / s = cos / sin of the tilt)
+  function fitCam(cam, slot) {
+    if (!cam || cam.flat) return { flat: true };
+    const th = (cam.tilt || 54) * D2R, c = Math.cos(th), s = Math.sin(th), D = cam.dist || 20;
+    const hc = ROWS / 2, hu = COLS / 2;
+    const plinth = cam.plinth || 0, head = cam.height || 0;
+    // near edge width = COLS * F / (D - hc c); board height = F s hc (1 / (D - hc c) + 1 / (D + hc c))
+    const Fw = ((cam.nearW || slot.w) / COLS) * (D - hc * c);
+    const Fh = Math.max(1, slot.h - plinth - head) / (s * hc * (1 / (D - hc * c) + 1 / (D + hc * c)));
+    const F = Math.min(Fw, Fh);
+    const nearY = slot.y + slot.h - plinth;
+    const cy = nearY - F * hc * s / (D - hc * c);
+    return { flat: false, tilt: cam.tilt, dist: D, fov: cam.fov, height: head, plinth, nearW: cam.nearW, c, s, D, F, cx: slot.x + slot.w / 2, cy, hu, hc };
+  }
+
   // ---------- Layout ----------
   // frame is in CSS pixels (screen); every other rect is in logical units relative to the frame
   // (x in 0..W, y in 0..H). Logical -> screen: sx = frame.x + x * scale.
   const Layout = {
-    W, H_BASE, INTEL,
-    // insets: CSS-px safe-area insets {top,bottom} (notch / home indicator), optional
-    compute(w, h, insets) {
+    W, H_BASE, INTEL, BOARD_CAM, BOARD_CAM_FLAT,
+    // the camera a new layout uses: 画质 高 = the perspective board, 低 = the identity camera (G.Gfx.set re-lays the
+    // canvas out when the mode changes); a debug / test override (Layout.camOverride = any camera) takes precedence
+    camFor() { return Layout.camOverride || (G.Gfx && G.Gfx.high ? BOARD_CAM : BOARD_CAM_FLAT); },
+    camOverride: null,
+    // insets: CSS-px safe-area insets {top,bottom} (notch / home indicator), optional; cam: a board camera (default
+    // camFor())
+    compute(w, h, insets, camIn) {
       w = Math.max(1, w); h = Math.max(1, h);
       insets = insets || { top: 0, bottom: 0 };
       const ratioH = h * W / w;
@@ -40,8 +78,16 @@
       const gap1 = Math.round(extra * 0.3), gap2 = Math.round(extra * 0.4);
       const bw = cell * COLS, bh = cell * ROWS;
       const queue = { x: Math.round((W - bw) / 2), y: st + topBar.h + gap1, w: bw, h: queueH };
-      const board = { x: Math.round((W - bw) / 2), y: queue.y + queueH, cell, w: bw, h: bh, cols: COLS, rows: ROWS };
-      const pcy = board.y + bh + gap2 + playerH - 33;
+      let board = { x: Math.round((W - bw) / 2), y: queue.y + queueH, cell, w: bw, h: bh, cols: COLS, rows: ROWS };
+      // the board camera: the flat board's slot (everything around it stays where it is) holds the projected board.
+      // board.{x,y,w,h} = the bounding box of the projected trapezoid; board.cell = the width of a middle-row cell
+      // (v = ROWS / 2), so the many places that use `cell` as a size keep working
+      const cam = fitCam(camIn === undefined ? Layout.camFor() : camIn, board);
+      if (!cam.flat) {
+        const wn = cam.F / (cam.D - cam.hc * cam.c), yf = cam.cy - cam.F * cam.hc * cam.s / (cam.D + cam.hc * cam.c), yn = cam.cy + wn * cam.hc * cam.s;
+        board = { x: cam.cx - cam.hu * wn, y: yf, cell: cam.F / cam.D, w: COLS * wn, h: yn - yf, cols: COLS, rows: ROWS, slot: { x: board.x, y: board.y, w: bw, h: bh } };
+      }
+      const pcy = queue.y + queueH + bh + gap2 + playerH - 33;
       const player = { x: W / 2, y: pcy, r: 22 };
       // 手牌旁能量格 (decisions 12-06): the end-turn button sits 6 px lower than the piles (its bottom stays 3 px above
       // the hand strip, clear of a two-row hand's back row) and the strip above it, from right of the base's unit slots
@@ -65,18 +111,111 @@
       // text line (nothing tappable there), never past the bar
       const intelHit = { x: INTEL.x - 6, y: st, w: INTEL.w + 12, h: Math.min(topBar.h, Math.max(INTEL.dy + INTEL.h + 8, Math.ceil(44 / scale))) };
       const intelPanel = { x: 8, y: st + topBar.h + 4, w: W - 16 };
-      return { W, H, scale, frame, safe: { top: st, bottom: sb }, topBar, queue, board, player, endBtn, pips, drawPile, discardPile, hand, intelBtn, intelHit, intelPanel };
+      return { W, H, scale, frame, safe: { top: st, bottom: sb }, cam, topBar, queue, board, player, endBtn, pips, drawPile, discardPile, hand, intelBtn, intelHit, intelPanel };
     },
     toLogical(L, sx, sy) { return { x: (sx - L.frame.x) / L.scale, y: (sy - L.frame.y) / L.scale }; },
+    // ----- board projection (pure; Node-loadable: tests/ui/projection.test.js) -----
+    isFlat(L) { return !L.cam || L.cam.flat; },
+    // board point (u, v, h) -> screen (logical) point; s = the scale there relative to board.cell (rowScale). Accepts
+    // values outside the board (beam previews run past its edges). The identity camera ignores h (seen from straight
+    // above, height does not move a point).
+    pt(L, u, v, h) {
+      const b = L.board, k = L.cam;
+      if (!k || k.flat) return { x: b.x + u * b.cell, y: b.y + v * b.cell, s: 1 };
+      const X = u - k.hu, Z = v - k.hc, hh = h || 0, w = k.D - hh * k.s - Z * k.c;
+      return { x: k.cx + k.F * X / w, y: k.cy + k.F * (Z * k.s - hh * k.c) / w, s: k.D / w };
+    },
+    // the scale of row position v (ground) relative to board.cell: sprites and ground decals use it, labels do not
+    rowScale(L, v) {
+      const k = L.cam;
+      if (!k || k.flat) return 1;
+      return k.D / (k.D - (v - k.hc) * k.c);
+    },
+    // the vertical squash of a ground circle at row position v (a ring on the floor is an ellipse rx x rx * aspect)
+    groundAspect(L, v) {
+      const k = L.cam;
+      if (!k || k.flat) return 1;
+      const Z = v - k.hc, w = k.D - Z * k.c;
+      // d(screen y) / dZ over d(screen x) / dX at that row = s D / w
+      return k.s * k.D / w;
+    },
+    // the size base of a standing sprite at row position v: today's flat cell (the slot width / COLS) x rowScale, so the
+    // near row is only rowScale(7) larger than the flat board's sprites (advisor R1: not the wider near cell)
+    spriteCell(L, v) {
+      const b = L.board;
+      if (!L.cam || L.cam.flat) return b.cell;
+      return (b.slot ? b.slot.w / COLS : b.cell) * Layout.rowScale(L, v);
+    },
     cellCenter(L, col, row) {
       const b = L.board;
-      return { x: b.x + (col + 0.5) * b.cell, y: b.y + (row + 0.5) * b.cell };
+      if (!L.cam || L.cam.flat) return { x: b.x + (col + 0.5) * b.cell, y: b.y + (row + 0.5) * b.cell };
+      return Layout.pt(L, col + 0.5, row + 0.5, 0);
+    },
+    // the ground quad u0..u1 x v0..v1 shrunk by `inset` logical px (negative grows it): { pts: [tl, tr, br, bl], x, y,
+    // w, h (bounding box), flat }. Identity camera: the exact rect the old code drew (x = board.x + u0 * cell + inset).
+    rectQuad(L, u0, v0, u1, v1, inset) {
+      const b = L.board, i = inset || 0;
+      if (!L.cam || L.cam.flat) {
+        const x = b.x + u0 * b.cell + i, y = b.y + v0 * b.cell + i, w = (u1 - u0) * b.cell - 2 * i, h = (v1 - v0) * b.cell - 2 * i;
+        return { pts: [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }], x, y, w, h, flat: true };
+      }
+      // the inset is measured on the ground at the quad's middle row (so it stays i px wide on screen there)
+      const g = i / (b.cell * Layout.rowScale(L, (v0 + v1) / 2));
+      const P = Layout.pt;
+      const pts = [P(L, u0 + g, v0 + g, 0), P(L, u1 - g, v0 + g, 0), P(L, u1 - g, v1 - g, 0), P(L, u0 + g, v1 - g, 0)];
+      const x0 = Math.min(pts[0].x, pts[3].x), x1 = Math.max(pts[1].x, pts[2].x), y0 = Math.min(pts[0].y, pts[1].y), y1 = Math.max(pts[2].y, pts[3].y);
+      return { pts, x: x0, y: y0, w: x1 - x0, h: y1 - y0, flat: false };
+    },
+    cellQuad(L, col, row, inset) { return Layout.rectQuad(L, col, row, col + 1, row + 1, inset); },
+    // adds the quad to the current path (no beginPath): the exact rect / round rect on the identity camera, a polygon
+    // otherwise (r: corner radius, identity camera only)
+    quadPath(g, q, r) {
+      if (q.flat) {
+        if (r && g.roundRect) g.roundRect(q.x, q.y, q.w, q.h, r);
+        else g.rect(q.x, q.y, q.w, q.h);
+        return;
+      }
+      const p = q.pts;
+      g.moveTo(p[0].x, p[0].y); g.lineTo(p[1].x, p[1].y); g.lineTo(p[2].x, p[2].y); g.lineTo(p[3].x, p[3].y); g.closePath();
+    },
+    // corner bracket i (0 tl, 1 tr, 2 br, 3 bl) of a quad, k px along both edges (into the current path); rev = drawn
+    // from the next corner's side
+    quadCorner(g, q, i, k, rev) {
+      const p = q.pts[i], a = q.pts[(i + 3) % 4], c = q.pts[(i + 1) % 4];
+      const la = Math.hypot(a.x - p.x, a.y - p.y) || 1, lc = Math.hypot(c.x - p.x, c.y - p.y) || 1;
+      const ax = p.x + (a.x - p.x) / la * k, ay = p.y + (a.y - p.y) / la * k, cx = p.x + (c.x - p.x) / lc * k, cy = p.y + (c.y - p.y) / lc * k;
+      if (rev) { g.moveTo(cx, cy); g.lineTo(p.x, p.y); g.lineTo(ax, ay); } else { g.moveTo(ax, ay); g.lineTo(p.x, p.y); g.lineTo(cx, cy); }
+    },
+    // screen (logical) point -> ground (u, v): closed form, two steps (v from y, then u from the scale at v) - no
+    // per-cell point-in-quad (advisor §4.2). Above the horizon -> v = -Infinity.
+    unproject(L, x, y) {
+      const b = L.board, k = L.cam;
+      if (!k || k.flat) return { u: (x - b.x) / b.cell, v: (y - b.y) / b.cell };
+      const q = (y - k.cy) / k.F, den = k.s + q * k.c;
+      if (!(den > 1e-9)) return { u: NaN, v: -Infinity };
+      const Z = q * k.D / den, w = k.D - Z * k.c;
+      return { u: k.hu + (x - k.cx) * w / k.F, v: k.hc + Z };
     },
     cellAt(L, x, y) {
       const b = L.board;
-      const col = Math.floor((x - b.x) / b.cell), row = Math.floor((y - b.y) / b.cell);
-      if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return null;
+      if (!L.cam || L.cam.flat) {
+        const col = Math.floor((x - b.x) / b.cell), row = Math.floor((y - b.y) / b.cell);
+        if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return null;
+        return { col, row };
+      }
+      const g = Layout.unproject(L, x, y);
+      const col = Math.floor(g.u), row = Math.floor(g.v);
+      if (!(col >= 0 && row >= 0 && col < COLS && row < ROWS)) return null;
       return { col, row };
+    },
+    // the cell a tap / drag / hover / long press means: first the visible boxes of the standing enemy sprites (boxes:
+    // [{col, row, x, y, w, h}] in screen space, nearest row first - G.BattleRender.pickBoxes), then the ground cell.
+    // The identity camera draws every enemy on its own cell, so there it is cellAt.
+    pickAt(L, x, y, boxes) {
+      if (boxes && boxes.length && !(!L.cam || L.cam.flat)) {
+        for (const r of boxes) if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return { col: r.col, row: r.row };
+      }
+      return Layout.cellAt(L, x, y);
     },
     inRect(r, x, y, pad) { pad = pad || 0; return x >= r.x - pad && y >= r.y - pad && x <= r.x + r.w + pad && y <= r.y + r.h + pad; },
   };

@@ -87,7 +87,14 @@
     });
   }
   function waveTotal(cs) { return Array.isArray(cs.waves) ? cs.waves.length : (cs.waves | 0) || 1; }
-  function enemyXY(e) { return G.BattleRender.enemyPos(L(), e); }
+  // the body of an enemy (hits, sparks, numbers): on the perspective board the centre of its standing art, with .foot =
+  // the ground under it (G.BattleRender.bodyPos); enemyPos on the flat board
+  function enemyXY(e) { return G.BattleRender.bodyPos(L(), e); }
+  // 3D 阶段 1: the ground y under a point from enemyXY / cc (rings lying on the floor, stains, flares rising off it);
+  // on the flat board (no .foot) the point itself, as before
+  function groundY(p) { return p.foot != null ? p.foot : p.y; }
+  // 3D 阶段 1: lay a ring / vortex on the floor at a ground point (the camera's squash there; nothing on the flat board)
+  function onGround(f, p) { const Lr = L(); if (f && !G.Layout.isFlat(Lr)) f.ga = f.flat = G.Layout.groundAspect(Lr, Math.max(0, Math.min(Lr.board.rows, G.Layout.unproject(Lr, p.x, p.y).v))); return f; }
   function posOf(ev) {
     const e = ev.uid != null ? FX.model.enemies.get(ev.uid) : null;
     if (e) return enemyXY(e);
@@ -122,8 +129,15 @@
   // no flare / debris / school signature / boss entrance / slam combo pop) and ART() is null (no G.EnemyArt colours)
   const HI = () => !G.Gfx || G.Gfx.high;
   const ART = () => (G.Gfx ? G.Gfx.art() : G.EnemyArt);
-  function groundRing(x, y, r0, r1, life, color, width, delay) { if (!HI()) return ring(x, y, r0, r1, life, color, width, delay); const f = ring(x, y + L().board.cell * 0.28, r0, r1, life, color, width, delay); f.flat = 0.42; return f; }
-  function flare(x, y, h, w, color, life) { if (!HI()) return null; return fx({ k: 'flare', x, y: y + L().board.cell * 0.28, h, w, color, life: life || 0.36 }); }
+  // 3D 阶段 1: on the perspective board y is the ground itself (groundY) and the ring is squashed by the camera there
+  // (Layout.groundAspect: the far rows flatter than the near ones)
+  function groundRing(x, y, r0, r1, life, color, width, delay) {
+    if (!HI()) return ring(x, y, r0, r1, life, color, width, delay);
+    const Lr = L();
+    if (!G.Layout.isFlat(Lr)) { const f = ring(x, y, r0, r1, life, color, width, delay); f.flat = G.Layout.groundAspect(Lr, Math.max(0, Math.min(Lr.board.rows, G.Layout.unproject(Lr, x, y).v))); return f; }
+    const f = ring(x, y + Lr.board.cell * 0.28, r0, r1, life, color, width, delay); f.flat = 0.42; return f;
+  }
+  function flare(x, y, h, w, color, life) { if (!HI()) return null; return fx({ k: 'flare', x, y: G.Layout.isFlat(L()) ? y + L().board.cell * 0.28 : y, h, w, color, life: life || 0.36 }); }
   // debris chunks that arc up, fall, bounce once and settle with a contact shadow (particles.js kind 'debris')
   function debris(x, y, color, n, cell) { if (HI()) P.burst(x, y + cell * 0.2, { n, color, kind: 'debris', speed: [50, 190], up: [170, 360], size: [2.5, 5], life: [0.65, 1], drag: 1.2 }); }
   function cellFlash(cells, color, life) { return fx({ k: 'cells', cells: cells.map(c => ({ col: c.col, row: c.row })), color, life: life || 0.35 }); }
@@ -259,9 +273,11 @@
     g.setTransform(px, 0, 0, px, -b.x * px, -b.y * px);
     g.globalCompositeOperation = 'lighter';
     g.globalAlpha = 0.28;
-    g.drawImage(G.Canvas.glow(color), x - rad, y - rad, rad * 2, rad * 2);
+    // 3D 阶段 1: a stain lies on the floor - squashed by the camera on the perspective board
+    const ga = G.Layout.isFlat(Lr) ? 1 : G.Layout.groundAspect(Lr, Math.max(0, Math.min(b.rows, G.Layout.unproject(Lr, x, y).v)));
+    g.drawImage(G.Canvas.glow(color), x - rad, y - rad * ga, rad * 2, rad * 2 * ga);
     g.globalAlpha = 0.8; g.fillStyle = color;
-    for (let i = 0; i < (dots || 0); i++) { const a = Math.random() * 6.28, r = Math.random() * rad * 0.9; g.fillRect(x + Math.cos(a) * r, y + Math.sin(a) * r, 1.6, 1.6); }
+    for (let i = 0; i < (dots || 0); i++) { const a = Math.random() * 6.28, r = Math.random() * rad * 0.9; g.fillRect(x + Math.cos(a) * r, y + Math.sin(a) * r * ga, 1.6, 1.6); }
     g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
     decalLive = 3;
   }
@@ -425,7 +441,7 @@
     zoomPunch(0.015 + 0.01 * t);
     // shockwave pushing out from the tier kill, bigger every tier
     const cell = Lr.board.cell;
-    groundRing(p.x, p.y, 8, cell * (2 + t * 1.3), 0.4 + t * 0.05, action.color, 8 + t * 3);
+    groundRing(p.x, groundY(p), 8, cell * (2 + t * 1.3), 0.4 + t * 0.05, action.color, 8 + t * 3);
     ring(p.x, p.y, 4, cell * (1.3 + t * 0.9), 0.3, '#ffffff', 3 + t);
     if (t >= 1 && !FX.reduceFlash) { flashA = Math.max(flashA, 0.35 + t * 0.15); flashColor = action.color; }
     bigWord(TIER_WORDS[t], p.x, p.y - 20, action.color);
@@ -454,8 +470,8 @@
     hitstopT = Math.max(hitstopT, 0.16);
     slowmo(0.3, 0.75);
     for (let i = 0; i < 3; i++) shatter(p.x, p.y, shape, i === 1 ? '#ffffff' : color, cell * (0.7 + i * 0.35), 0, 0, 1.4 + i * 0.4);
-    groundRing(p.x, p.y, 10, Math.hypot(Lr.board.w, Lr.board.h), 0.9, color, 14);
-    flare(p.x, p.y, cell * 4, cell * 1.4, color, 0.8);
+    groundRing(p.x, groundY(p), 10, Math.hypot(Lr.board.w, Lr.board.h), 0.9, color, 14);
+    flare(p.x, groundY(p), cell * 4, cell * 1.4, color, 0.8);
     debris(p.x, p.y, color, 22, cell);
     ring(p.x, p.y, 6, Math.hypot(Lr.board.w, Lr.board.h) * 0.7, 0.7, '#ffffff', 5, 0.08);
     P.burst(p.x, p.y, { n: 40, color, kind: 'shard', speed: [160, 620], size: [4, 9], life: [0.6, 1.3], drag: 1.5 });
@@ -481,20 +497,21 @@
   // fx-3 flame turret: a fire jet climbing the whole column (the burn statuses follow the head, see annotate)
   function flameJet(ev, u, color) {
     const Lr = L(), b = Lr.board, cell = b.cell;
-    const col = ev.cells[0].col, x = cc(col, 0).x, by = b.y + b.h;
-    const top = Math.min.apply(null, ev.cells.map(c => c.row));
-    const y1 = b.y + top * cell + 4;
+    const col = ev.cells[0].col, top = Math.min.apply(null, ev.cells.map(c => c.row));
+    // 3D 阶段 1: the column's foot (near edge) and the top cell's far edge, through the board camera
+    const foot = G.Layout.pt(Lr, col + 0.5, b.rows, 0), tip = G.Layout.pt(Lr, col + 0.5, top, 0);
+    const x = foot.x, by = foot.y, y1 = tip.y + 4;
     const sx = u ? u.x : Lr.player.x, sy = u ? u.y - 6 : Lr.player.y;
     fx({ k: 'muzzle', x0: sx, y0: sy, x1: x, y1: by, color, life: 0.16 });
     const head = Math.max(0.06, (by - y1) / BEAM_SPEED);
-    fx({ k: 'flame', x, y0: by, y1, w: cell * 0.46, color, head, life: head + 0.5, seed: Math.random() * 100 });
+    fx({ k: 'flame', x, x1: tip.x, y0: by, y1, w: cell * 0.46, color, head, life: head + 0.5, seed: Math.random() * 100 });
     P.burst(x, by - 6, { n: 8, color: '#ffcf4a', kind: 'spark', speed: [120, 320], life: [0.12, 0.3], angle: -Math.PI / 2, spread: 1.6 });
     P.burst(x, by, { n: 1, color, kind: 'glow', speed: [0, 0], life: [0.25, 0.3], size: [cell * 0.9, cell] });
     for (let i = 0; i < 7; i++) {
       const yy = rnd(y1, by);
       P.burst(x + rnd(-cell * 0.3, cell * 0.3), yy, { n: 1, color: i % 2 ? '#ff7a1a' : '#ffcf4a', kind: 'ember', speed: [10, 40], size: [5, 10], grav: -150, life: [0.4, 0.8], angle: -Math.PI / 2, spread: 1 });
     }
-    for (const c of ev.cells) { const m = FX.model; for (const e of m.enemies.values()) if (e.col === c.col && e.row === c.row && e.dying <= 0) { const q = enemyXY(e); stain(q.x, q.y, '#ff5a1a', cell * 0.5, 4); } }
+    for (const c of ev.cells) { const m = FX.model; for (const e of m.enemies.values()) if (e.col === c.col && e.row === c.row && e.dying <= 0) { const q = enemyXY(e); stain(q.x, groundY(q), '#ff5a1a', cell * 0.5, 4); } }
     shake(3.5, 0.14, 0, -1);
     G.Audio.play('flame');
   }
@@ -596,19 +613,22 @@
       if (k === 'lane' || k === 'pierce') {
         const col = cells[0].col;
         const top = k === 'pierce' ? Math.min.apply(null, cells.map(c => c.row)) : 0;
-        const x = cc(col, 0).x, by = b.y + b.h;
+        // 3D 阶段 1: the column's foot (near edge) and the far edge of its top cell, through the board camera
+        const foot = G.Layout.pt(Lr, col + 0.5, b.rows, 0), tip = G.Layout.pt(Lr, col + 0.5, top, 0);
+        const x = foot.x, by = foot.y;
         // muzzle: short slanted bolt from the player ring to the column foot, then the beam climbs the lane
         fx({ k: 'muzzle', x0: pl.x, y0: pl.y - pl.r, x1: x, y1: by, color, life: 0.18 });
         ring(pl.x, pl.y, 8, 40, 0.25, color, 3);
-        beam(x, by, x, b.y + top * b.cell - 6, b.cell * 0.72, color);
-        for (let i = 0; i < 8; i++) { const yy = rnd(b.y + top * b.cell, by), sx = x + (Math.random() < 0.5 ? -1 : 1) * b.cell * 0.45; P.burst(sx, yy, { n: 2, color, kind: 'spark', speed: [80, 200], life: [0.15, 0.35], angle: sx < x ? Math.PI : 0, spread: 1.2 }); }
+        beam(x, by, tip.x, tip.y - 6, b.cell * 0.72, color);
+        for (let i = 0; i < 8; i++) { const yy = rnd(tip.y, by), lx = x + (tip.x - x) * (by - yy) / Math.max(1, by - tip.y), sx = lx + (Math.random() < 0.5 ? -1 : 1) * b.cell * 0.45; P.burst(sx, yy, { n: 2, color, kind: 'spark', speed: [80, 200], life: [0.15, 0.35], angle: sx < lx ? Math.PI : 0, spread: 1.2 }); }
         G.Audio.play('beam'); shake(6, 0.18, 0, -1); hitstop(0.03);
         return;
       }
       if (k === 'row') {
-        const y = cc(0, cells[0].row).y;
+        // 3D 阶段 1: the row's left / right ends through the board camera
+        const ra = G.Layout.pt(Lr, 0, cells[0].row + 0.5, 0), rz = G.Layout.pt(Lr, b.cols, cells[0].row + 0.5, 0);
         const fromLeft = !action.target || action.target.col <= 2;
-        beam(fromLeft ? b.x - 10 : b.x + b.w + 10, y, fromLeft ? b.x + b.w + 10 : b.x - 10, y, b.cell * 0.66, color);
+        beam(fromLeft ? ra.x - 10 : rz.x + 10, fromLeft ? ra.y : rz.y, fromLeft ? rz.x + 10 : ra.x - 10, fromLeft ? rz.y : ra.y, b.cell * 0.66, color);
         G.Audio.play('beam'); shake(6, 0.18, fromLeft ? 1 : -1, 0); hitstop(0.03);
         return;
       }
@@ -775,11 +795,11 @@
       if (hi ? action.kills < 4 : !many) P.burst(p.x, p.y, { n: 1, color: FX.reduceFlash ? '#737373' : '#ffffff', kind: 'glow', speed: [0, 0], life: [0.1, 0.12], size: [36, 42] });
       schoolKill(p, color, cell, many, kdx, kdy);
       P.burst(p.x, p.y, { n: 1, color, kind: 'glow', speed: [0, 0], life: [0.28, 0.34], size: many && hi ? [30, 36] : [50, 58] });
-      groundRing(p.x, p.y, 6, cell * (hi ? 1.05 : 0.95), hi ? 0.3 : 0.26, color, 5);
+      groundRing(p.x, groundY(p), 6, cell * (hi ? 1.05 : 0.95), hi ? 0.3 : 0.26, color, 5);
       if (!many) ring(p.x, p.y, 4, cell * 0.6, 0.16, '#ffffff', 2.5);
-      if (!many) flare(p.x, p.y, cell * 1.25, cell * 0.42, color, 0.32);
+      if (!many) flare(p.x, groundY(p), cell * 1.25, cell * 0.42, color, 0.32);
       debris(p.x, p.y, color, many ? 2 : 5, cell);
-      stain(p.x, p.y, color, cell * 0.5, 6);
+      stain(p.x, groundY(p), color, cell * 0.5, 6);
       if (action.kills < 3) { hitstop(0.04); shake(5, 0.15, kdx, kdy); }
       m.combo++; m.comboT = 0;
       G.Audio.play('kill', { combo: m.combo });
@@ -1009,8 +1029,8 @@
     // ---- m5a gravity: gravity (vortex at the anchor) -> pull (slide + trail) -> collide (sparks) ----
     gravity(ev) {
       const p = cc(ev.col, ev.row), cell = L().board.cell;
-      fx({ k: 'swirl', x: p.x, y: p.y, r: cell * (ev.axis === 'col' ? 1.2 : 1.7), life: 0.45, color: GRAV, seed: Math.random() * 9 });
-      ring(p.x, p.y, cell * 1.5, cell * 0.2, 0.35, GRAV, 3);
+      onGround(fx({ k: 'swirl', x: p.x, y: p.y, r: cell * (ev.axis === 'col' ? 1.2 : 1.7), life: 0.45, color: GRAV, seed: Math.random() * 9 }), p);
+      onGround(ring(p.x, p.y, cell * 1.5, cell * 0.2, 0.35, GRAV, 3), p);
       G.Audio.play('select');
     },
     pull(ev) {
@@ -1037,8 +1057,8 @@
       const m = FX.model, p = cc(ev.col, ev.row), cell = L().board.cell, big = (ev.r || 1) >= 2;
       m.wells = m.wells.filter(w => w.uid !== ev.uid);
       m.wells.push({ uid: ev.uid, col: ev.col, row: ev.row, turns: ev.turns, r: ev.r || 1, absorbed: 0, t: 0, pulse: 1, big });
-      fx({ k: 'swirl', x: p.x, y: p.y, r: cell * (big ? 2.4 : 1.5), life: 0.6, color: GRAV, seed: Math.random() * 9 });
-      ring(p.x, p.y, cell * (big ? 2.4 : 1.5), cell * 0.25, 0.45, GRAV, 4);
+      onGround(fx({ k: 'swirl', x: p.x, y: p.y, r: cell * (big ? 2.4 : 1.5), life: 0.6, color: GRAV, seed: Math.random() * 9 }), p);
+      onGround(ring(p.x, p.y, cell * (big ? 2.4 : 1.5), cell * 0.25, 0.45, GRAV, 4), p);
       addText(p.x, p.y - cell * 0.62, big ? '黑洞' : '奇点', { size: big ? 17 : 14, color: '#e7c2ff', life: 0.9, arc: false, vy: -26 });
       shake(big ? 4 : 2, 0.2); if (big) zoomPunch(0.015);
       G.Audio.play(big ? 'nova' : 'zap');
@@ -1048,15 +1068,15 @@
       if (!w) return;
       w.turns = ev.turns; w.absorbed = ev.absorbed; w.pulse = 1;
       const p = cc(w.col, w.row), cell = L().board.cell;
-      ring(p.x, p.y, cell * (w.big ? 1.8 : 1.2), cell * 0.2, 0.35, GRAV, 3);
+      onGround(ring(p.x, p.y, cell * (w.big ? 1.8 : 1.2), cell * 0.2, 0.35, GRAV, 3), p);
     },
     wellCollapse(ev) {
       const m = FX.model, p = cc(ev.col, ev.row), cell = L().board.cell;
       const w = m.wells.find(x => x.uid === ev.uid), big = w ? w.big : ev.amount >= 12;
       m.wells = m.wells.filter(x => x.uid !== ev.uid);
-      fx({ k: 'implode', x: p.x, y: p.y, r: cell * (big ? 1.9 : 1.3), life: 0.5, color: GRAV });
-      ring(p.x, p.y, 4, cell * (big ? 2.2 : 1.6), 0.5, GRAV, big ? 9 : 6, 0.12);
-      ring(p.x, p.y, 2, cell * (big ? 1.6 : 1.1), 0.4, '#f2e0ff', 3, 0.14);
+      onGround(fx({ k: 'implode', x: p.x, y: p.y, r: cell * (big ? 1.9 : 1.3), life: 0.5, color: GRAV }), p);
+      onGround(ring(p.x, p.y, 4, cell * (big ? 2.2 : 1.6), 0.5, GRAV, big ? 9 : 6, 0.12), p);
+      onGround(ring(p.x, p.y, 2, cell * (big ? 1.6 : 1.1), 0.4, '#f2e0ff', 3, 0.14), p);
       if (ev.cells && effects.filter(f => f.boom).length < 3) fx({ k: 'cells', cells: ev.cells.map(c => ({ col: c.col, row: c.row })), color: GRAV, life: 0.4, delay: 0.12, boom: true });
       // matter falling in, then thrown out
       for (let i = 0; i < 14; i++) {
@@ -1077,12 +1097,12 @@
       const m = FX.model, Lr = L(), b = Lr.board, cell = b.cell, cT = ev.__cellT || CELL_T;
       const segs = ev.segs || [];
       if (!segs.length) return;
-      const px = (c, r) => ({ x: b.x + (c + 0.5) * cell, y: b.y + (r + 0.5) * cell });
+      // 3D 阶段 1: segment ends through the board camera (cc); the light's run time counts cell steps, not screen px
       const nRef = (ev.refracts || []).length, big = segs.length >= 6, charged = ev.charge > 0;
       const S = segs.map((s) => {
-        const a = px(s.c0, s.r0), z = px(s.c1, s.r1), len = Math.hypot(z.x - a.x, z.y - a.y);
-        const step = cell * (s.c0 !== s.c1 && s.r0 !== s.r1 ? Math.SQRT2 : 1);
-        return { x0: a.x, y0: a.y, ang: Math.atan2(z.y - a.y, z.x - a.x), len, t0: Math.max(0, s.at) * cT, dur: Math.max(0.03, len / step * cT), gen: s.gen || 0, edge: !s.gen && s.at === 0 };
+        const a = cc(s.c0, s.r0), z = cc(s.c1, s.r1), len = Math.hypot(z.x - a.x, z.y - a.y);
+        const steps = Math.hypot(s.c1 - s.c0, s.r1 - s.r0) / (s.c0 !== s.c1 && s.r0 !== s.r1 ? Math.SQRT2 : 1);
+        return { x0: a.x, y0: a.y, ang: Math.atan2(z.y - a.y, z.x - a.x), len, t0: Math.max(0, s.at) * cT, dur: Math.max(0.03, steps * cT), gen: s.gen || 0, edge: !s.gen && s.at === 0 };
       });
       let end = 0;
       for (const s of S) end = Math.max(end, s.t0 + s.dur);
@@ -1172,7 +1192,7 @@
     // mirror cell, where the copy resolves (its own area / hit events follow). 低: plane + ring only; 减少闪光: dimmer
     mirror(ev) {
       const Lr = L(), b = Lr.board, cell = b.cell;
-      const a = cc(ev.from.col, ev.from.row), z = cc(ev.to.col, ev.to.row), mx = b.x + b.w / 2;
+      const a = cc(ev.from.col, ev.from.row), z = cc(ev.to.col, ev.to.row), mx = G.Layout.pt(Lr, b.cols / 2, 0, 0).x;
       const y0 = ev.kind === 'lane' ? b.y : Math.max(b.y, a.y - cell * 1.1), y1 = ev.kind === 'lane' ? b.y + b.h : Math.min(b.y + b.h, a.y + cell * 1.1);
       fx({ k: 'holo', x: mx, y0, y1, w: cell * 0.5, color: HOLO, life: 0.55 });
       if (HI()) {
@@ -1626,17 +1646,17 @@
           const sw = f.sweep, cl = 0.36, amax = FX.reduceFlash ? 0.22 : 0.45;
           g.fillStyle = f.color;
           for (const c of f.cells) {
-            const cx = b.x + (c.col + 0.5) * b.cell, cy = b.y + (c.row + 0.5) * b.cell;
-            const lk = (f.t - Math.hypot(cx - sw.x, cy - sw.y) / sw.v) / cl;
+            const cp = cc(c.col, c.row);
+            const lk = (f.t - Math.hypot(cp.x - sw.x, cp.y - sw.y) / sw.v) / cl;
             if (lk <= 0 || lk >= 1) continue;
             g.globalAlpha = (lk < 0.15 ? lk / 0.15 : 1 - (lk - 0.15) / 0.85) * amax;
-            g.fillRect(b.x + c.col * b.cell + 2, b.y + c.row * b.cell + 2, b.cell - 4, b.cell - 4);
+            g.beginPath(); G.Layout.quadPath(g, G.Layout.cellQuad(Lr, c.col, c.row, 2)); g.fill();
           }
         } else if (f.k === 'cells') {
           g.globalAlpha = (1 - k) * (FX.reduceFlash ? 0.3 : 0.5);
           g.fillStyle = f.color;
           g.beginPath();
-          for (const c of f.cells) g.rect(b.x + c.col * b.cell + 2, b.y + c.row * b.cell + 2, b.cell - 4, b.cell - 4);
+          for (const c of f.cells) G.Layout.quadPath(g, G.Layout.cellQuad(Lr, c.col, c.row, 2));
           g.fill();
         } else if (f.k === 'ring') {
           const e = 1 - Math.pow(1 - k, 3);
@@ -1700,6 +1720,10 @@
           g.fillRect(f.x - 1, f.y0, 2, f.y1 - f.y0);
         } else if (f.k === 'flame') {
           // flame turret jet: licking blobs + hot core climbing the column, then burning down
+          // 3D 阶段 1: on the perspective board the column is slanted (foot f.x, top f.x1): the jet is drawn upright under
+          // a shear that carries it onto the column (the flat board's columns are upright: no shear)
+          const shx = f.x1 != null && Math.abs(f.x1 - f.x) >= 0.5;
+          if (shx) { const kx = (f.x1 - f.x) / (f.y1 - f.y0); g.save(); g.transform(1, 0, kx, 1, -kx * f.y0, 0); }
           const hp = Math.min(1, f.t / f.head);
           const hy = f.y0 + (f.y1 - f.y0) * hp;
           const after = Math.max(0, (f.t - f.head) / (f.life - f.head));
@@ -1723,9 +1747,11 @@
             if (h2 > 0.55) { const sx = f.x + (h2 > 0.78 ? 1 : -1) * f.w * (0.7 + h1 * 0.4), ss = s * 0.55; g.globalAlpha = 0.45 * fade; g.drawImage(outer, sx - ss, yy - ss * 1.6, ss * 2, ss * 3); }
           }
           if (hp < 1) { const s = f.w * 1.6; g.globalAlpha = 1; g.drawImage(G.Canvas.glow('#ffffff'), f.x - s / 2, hy - s / 2, s, s); g.drawImage(inner, f.x - s, hy - s, s * 2, s * 2); }
+          if (shx) g.restore();
         } else if (f.k === 'swirl') {
-          // m5a gravity vortex: spiral arms winding in toward the anchor
+          // m5a gravity vortex: spiral arms winding in toward the anchor (3D: lying on the floor, f.ga)
           const a = Math.sin(Math.min(1, k * 1.6) * Math.PI) * 0.8, rot = f.seed + k * 5;
+          if (f.ga) { g.save(); g.translate(f.x, f.y); g.scale(1, f.ga); g.translate(-f.x, -f.y); }
           g.globalAlpha = a; g.strokeStyle = f.color; g.lineWidth = 2.2; g.lineCap = 'round';
           for (let arm = 0; arm < 4; arm++) {
             g.beginPath();
@@ -1737,6 +1763,7 @@
             g.stroke();
           }
           g.globalAlpha = a * 0.6; g.drawImage(G.Canvas.glow(f.color), f.x - f.r * 0.5, f.y - f.r * 0.5, f.r, f.r);
+          if (f.ga) g.restore();
         } else if (f.k === 'trail') {
           // m5a gravity pull trail: a violet streak from the old cell to the new one, the tail shrinking toward the head
           const e = Math.min(1, k * 2.2), w = 1 - k;
@@ -1750,6 +1777,7 @@
         } else if (f.k === 'implode') {
           // m5a well collapse: the ring sucks in to a point (first 40%), then the core pops
           const inK = Math.min(1, k / 0.4), out = Math.max(0, (k - 0.4) / 0.6);
+          if (f.ga) { g.save(); g.translate(f.x, f.y); g.scale(1, f.ga); g.translate(-f.x, -f.y); }
           if (out <= 0) {
             const rr = f.r * (1 - inK * inK);
             g.globalAlpha = 0.9; g.strokeStyle = f.color; g.lineWidth = 3 + inK * 4;
@@ -1762,6 +1790,7 @@
             g.drawImage(G.Canvas.glow('#f2e0ff'), f.x - s * 0.5, f.y - s * 0.5, s, s);
             g.drawImage(G.Canvas.glow(f.color), f.x - s, f.y - s, s * 2, s * 2);
           }
+          if (f.ga) g.restore();
         } else if (f.k === 'holo') {
           // ns1a mirror plane: a vertical sheet of light on the middle column with scan lines; 减少闪光 halves it
           const a = (k < 0.2 ? k / 0.2 : 1 - (k - 0.2) / 0.8) * (FX.reduceFlash ? 0.45 : 0.9);
@@ -1791,7 +1820,11 @@
           const hx = f.x0 + (f.x1 - f.x0) * hp, hy = f.y0 + (f.y1 - f.y0) * hp;
           const after = Math.max(0, (f.t - f.head) / (f.life - f.head));
           const w = f.width * (hp < 1 ? 0.75 : Math.max(0.12, 1 - after * 1.4));
-          const vert = Math.abs(f.x1 - f.x0) < 1;
+          let vert = Math.abs(f.x1 - f.x0) < 1;
+          // 3D 阶段 1: a lane beam on the perspective board runs along the column's slanted projection - drawn as the
+          // vertical beam under a shear that carries x0 onto the slanted line (the flat board never takes this path)
+          const slant = !vert && Math.abs(f.y1 - f.y0) > Math.abs(f.x1 - f.x0);
+          if (slant) { const kx = (f.x1 - f.x0) / (f.y1 - f.y0); g.save(); g.transform(1, 0, kx, 1, -kx * f.y0, 0); vert = true; }
           g.globalAlpha = hp < 1 ? 1 : Math.max(0.25, 1 - after);
           let gr;
           if (vert) gr = g.createLinearGradient(f.x0 - w, 0, f.x0 + w, 0);
@@ -1801,6 +1834,7 @@
           g.fillStyle = gr;
           if (vert) g.fillRect(f.x0 - w, Math.min(f.y0, hy), w * 2, Math.abs(hy - f.y0));
           else g.fillRect(Math.min(f.x0, hx), f.y0 - w, Math.abs(hx - f.x0), w * 2);
+          if (slant) g.restore();
           if (hp < 1) { const s = f.width * 2.2; g.globalAlpha = 1; g.drawImage(G.Canvas.glow('#ffffff'), hx - s / 2, hy - s / 2, s, s); g.drawImage(G.Canvas.glow(f.color), hx - s, hy - s, s * 2, s * 2); }
           else { const s = f.width * 1.4; g.globalAlpha = 1 - after; g.drawImage(G.Canvas.glow(f.color), f.x1 - s, f.y1 - s, s * 2, s * 2); }
         } else if (f.k === 'laser') {
@@ -1879,7 +1913,7 @@
       if (FX.model.warnT > 0) {
         const a = FX.model.warnT / 0.7 * (0.5 + 0.5 * Math.sin(time * 30));
         g.globalAlpha = a; g.fillStyle = '#ff3b5c';
-        for (let c = 0; c < b.cols; c++) g.fillRect(b.x + c * b.cell + 6, b.y - 3, b.cell - 12, 3);
+        for (let c = 0; c < b.cols; c++) { const p0 = G.Layout.pt(Lr, c, 0, 0), p1 = G.Layout.pt(Lr, c + 1, 0, 0); g.fillRect(p0.x + 6, p0.y - 3, p1.x - p0.x - 12, 3); }
       }
       g.restore();
       P.draw(g);
@@ -1927,7 +1961,7 @@
       const Lr = L(), m = FX.model, b = Lr.board;
       if (flashA > 0.01) {
         g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = flashA * 0.35;
-        g.fillStyle = flashColor; g.fillRect(b.x, b.y, b.w, b.h); g.restore();
+        g.fillStyle = flashColor; g.beginPath(); G.Layout.quadPath(g, G.Layout.rectQuad(Lr, 0, 0, b.cols, b.rows, 0)); g.fill(); g.restore();
       }
       if (tintA > 0.01) {
         const vg = g.createRadialGradient(Lr.W / 2, Lr.H / 2, Lr.H * 0.3, Lr.W / 2, Lr.H / 2, Lr.H * 0.75);
@@ -1941,8 +1975,8 @@
       }
       if (borderA > 0.01) {
         g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = borderA;
-        g.strokeStyle = '#ffd84a'; g.lineWidth = 4; g.strokeRect(b.x - 2, b.y - 2, b.w + 4, b.h + 4);
-        g.globalAlpha = borderA * 0.4; g.lineWidth = 12; g.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
+        g.strokeStyle = '#ffd84a'; g.lineWidth = 4; g.beginPath(); G.Layout.quadPath(g, G.Layout.rectQuad(Lr, 0, 0, b.cols, b.rows, -2)); g.stroke();
+        g.globalAlpha = borderA * 0.4; g.lineWidth = 12; g.beginPath(); G.Layout.quadPath(g, G.Layout.rectQuad(Lr, 0, 0, b.cols, b.rows, -4)); g.stroke();
         g.restore();
       }
       // combo: orbs flying into the resident counter

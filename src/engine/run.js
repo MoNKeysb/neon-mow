@@ -41,7 +41,9 @@
     shatter: { pct: 0.2, min: 2 }, // base rule: a frozen enemy that dies deals round(maxHp x pct) to the 8 cells around it
     // ns1a 溢流: carries per line (6 = a whole column; nerf step 1 = 2, docs/design/ns1a.md §9.3); ovf1
     // (docs/design/overflow-stack.md): every hop x (1 + stackBonus x (stacks - 1)), at most maxMul, each hop at most hopCap
-    overflow: { maxCarries: 6, stackBonus: 0.5, maxMul: 2.5, hopCap: 999 },
+    // balance-2 round 2 (rule 2', docs/advisor/2026-12-07-balance2-round2.md §3): killShare = each carrying kill passes
+    // overkill + the victim's max hp x killShare (0 = the pre-bal2b carry: overkill only)
+    overflow: { maxCarries: 6, stackBonus: 0.5, maxMul: 2.5, hopCap: 999, killShare: 1.0 },
     plasmaCap: 20,                 // ns1a 等离子点火: each lightning hit deals at most this (advisor Q11)
     thawGuard: true,           // balance-3: a freeze that runs out leaves the enemy immune to freeze through its next enemy turn
     frostChill: true,          // balance-4: a freeze that can't land (thaw guard / freeze resist) gives weak instead...
@@ -82,7 +84,8 @@
       boss: {
         neon_eye: { pattern: 0.9 },
         fission_core: { hp: 1.1 },
-        void_carrier: { pattern: 0.9 },
+        // balance-2 round 2: hp 0.95 - after the gravity defence cut the carrier was the hardest endless boss (4-boss spread 6.1 > 5)
+        void_carrier: { hp: 0.95, pattern: 0.9 },
         // siege: no armour in endless (bossTune.endless.dropTraits, docs/decisions.md 引力无尽回落 B); hp 1.18 picked from the
         // 1.15 / 1.18 / 1.22 sweep (docs/reviews/bosses-1.md 第 5 轮: 1.15 lets fire reach median 7, 1.22 puts gravity fight-1 over 15%)
         siege_colossus: { hp: 1.18, pattern: 1.05 },

@@ -45,6 +45,8 @@
       }
       // 低 frees the art cache at once (it is rebuilt lazily when 高 comes back)
       if (was !== mode && mode === 'low' && G.EnemyArt && G.EnemyArt.purge) G.EnemyArt.purge();
+      // 3D 阶段 1: 高 draws the perspective board, 低 the flat one (G.Layout.camFor) - a new layout for the new camera
+      if (was !== mode && G.Canvas && G.Canvas.el) G.Canvas.resize();
       return mode;
     },
     toggle() { return Gfx.set(Gfx.high ? 'low' : 'high'); },

@@ -77,7 +77,7 @@
   function enemyAt(x, y) {
     const S = battle(), L = G.Canvas.L;
     if (!S || !L) return null;
-    const cell = G.Layout.cellAt(L, x, y);
+    const cell = G.BattleRender && G.BattleRender.pickAt ? G.BattleRender.pickAt(L, x, y) : G.Layout.cellAt(L, x, y);
     if (!cell) return null;
     for (const e of G.FX.model.enemies.values()) if (e.col === cell.col && e.row === cell.row && !(e.dying > 0)) return e.uid;
     return null;

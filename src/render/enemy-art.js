@@ -14,7 +14,7 @@
   // every 5 s anything unused for 30 s goes (the previous combat's enemies). Internal layers / tints are also shrunk to
   // 0x0 so iOS frees the backing store at once; the '#rest' icons may be held by UI code, so they are only dropped.
   const BUDGET = 32 * 1024 * 1024;
-  let bytes = 0, useT = 0;
+  let bytes = 0, useT = 0, COLLECT = null; // COLLECT: the keys made inside scratchIn (a Set) or null
   function drop(k) { const cv = cache[k]; bytes -= cv.__b || 0; delete cache[k]; if (k.indexOf('#rest') < 0) { cv.width = 0; cv.height = 0; } }
   function evict(force) {
     const ks = Object.keys(cache).filter((k) => useT - (cache[k].__u || 0) > (force ? 1800 : 120));
@@ -552,6 +552,7 @@
     const dim = Math.max(4, Math.ceil(logical * px));
     cv = C().makeCanvas(dim, dim);
     cv.__u = useT; cv.__b = dim * dim * 4; bytes += cv.__b;
+    if (COLLECT) COLLECT.add(full);
     if (bytes > BUDGET) evict(false);
     const g = cv.getContext('2d'), k = dim / 100;
     g.setTransform(k, 0, 0, k, dim / 2, dim / 2);
@@ -708,6 +709,16 @@
     ids: () => Object.keys(D), unitIds: () => Object.keys(U),
     cacheSize: () => Object.keys(cache).length,
     cacheBytes: () => bytes,
+    // 3D 阶段 1: run fn (one-off drawing, e.g. measuring an art's box at a size the board never uses), then drop the
+    // cache entries it created - what was cached before stays
+    scratch(fn) {
+      const had = new Set(Object.keys(cache));
+      try { return fn(); } finally { for (const k of Object.keys(cache)) if (!had.has(k)) drop(k); }
+    },
+    // the same over several calls (a measurement split across tasks: battle.js artBox): the entries made inside
+    // scratchIn(keys, fn) are added to keys; scratchDrop(keys) drops those still cached
+    scratchIn(keys, fn) { const was = COLLECT; COLLECT = keys; try { return fn(); } finally { COLLECT = was; } },
+    scratchDrop(keys) { for (const k of keys) if (cache[k]) drop(k); keys.clear(); },
     frame() { useT++; if (useT % 300 === 0) evict(true); },
     // 画质「低」(G.Gfx): drop the whole cache (the shadow sprite too); 高 rebuilds what it draws, lazily
     purge() { for (const k of Object.keys(cache)) drop(k); bytes = 0; SHADOW = null; },

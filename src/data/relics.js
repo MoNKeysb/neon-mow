@@ -408,8 +408,8 @@
     hooks: { onTurnStart(ctx) { ctx.run([{ op: 'pull', area: 'splash', blockedDamage: 1 }]); } },
   });
   relic({
-    id: 'impact_plating', name: '撞击装甲', rarity: 'common', school: 'gravity', text: '每次互撞获得 1 格挡（每回合最多 5）。',
-    hooks: { onCollide(ctx) { if (ctx.perTurn(5)) ctx.run([{ op: 'block', amount: 1 }]); } },
+    id: 'impact_plating', name: '撞击装甲', rarity: 'common', school: 'gravity', text: '每次互撞获得 1 格挡（每回合最多 3）。', // balance-2 round 2: cap 5 -> 3 (like 冰川铠甲)
+    hooks: { onCollide(ctx) { if (ctx.perTurn(3)) ctx.run([{ op: 'block', amount: 1 }]); } },
   });
   relic({
     id: 'accretion_disk', name: '吸积盘', rarity: 'uncommon', school: 'gravity', text: '奇点与黑洞的塌缩伤害 +50%。',
@@ -459,13 +459,19 @@
     },
   });
   power({
-    id: 'overflow', name: '溢流', text: '单体牌击杀：溢出伤害传同列后方，每多 1 层 +50%。',
+    id: 'overflow', name: '溢流', text: '单体牌击杀：溢出+其满血传后方，每多 1 层 +50%。',
     // only kills by a played point-cell card's single-target damage (info.single) or by a carry (info.overflow = depth);
     // ovf1: stacks multiply every hop (G.Effects.overflowMul: x1 / x1.5 / x2 / x2.5 cap, G.Balance.overflow)
     hooks: {
+      // balance-2 round 2 (rule 2'): the carry = overkill + the victim's max hp x G.Balance.overflow.killShare, also for a
+      // kill with no overkill; carry kills pass on the same way (their own overkill + their own max hp)
       onKill(ctx, e, info) {
-        if (!info || !(info.overkill > 0) || !(info.single || info.overflow)) return;
-        ctx.run([{ op: 'overflow', amount: info.overkill, depth: info.overflow || 0, stacks: ctx.stacks }], POS(e));
+        if (!info || !(info.single || info.overflow)) return;
+        const B = (G.Balance && G.Balance.overflow) || {};
+        const share = typeof B.killShare === 'number' ? B.killShare : 0;
+        const amount = Math.max(0, info.overkill || 0) + Math.floor((e.maxHp || 0) * share + 1e-9);
+        if (!(amount > 0)) return;
+        ctx.run([{ op: 'overflow', amount, depth: info.overflow || 0, stacks: ctx.stacks }], POS(e));
       },
     },
   });
