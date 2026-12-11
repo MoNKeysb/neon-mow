@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- 3D 量测页（第 2 轮）: 3D integration commit 2 `3d-probe2` (docs/advisor/3d-integration.md section 2). The player opens it on the iPhone
+     (home screen) from GitHub Pages and sends back the result text. Stand-alone like the stage-0 probe3d.html: not linked from
+     index.html, not in sw.js FILES, registers no service worker, links no manifest. It measures with the game's own kit
+     (src/render3d/style-frozen.js + src/vendor/three.module.min.js) on three fake screens (title -> map -> battle):
+     docs/design/3d-models/cold-start-plan.md "8 items", ios-ab-plan.md items 1-4 (path A only), queen build task, renderer memory.
+     URL params: auto=1 (start without a tap; window.__probe = result when done), lang=hans|hant, lost=1 (lose the WebGL
+     context after the pre-bake and time the rebuild). The script is src/render/probe3d2.js. -->
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="3D 量测">
+<meta name="theme-color" content="#05050f">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="icon" href="assets/icon-192.png">
+<title>3D 量测页（第 2 轮）</title>
+<style>
+  html, body { margin: 0; background: #05050f; color: #e8ecff; }
+  body {
+    font: 15px/1.4 "PingFang SC", "PingFang TC", "Microsoft YaHei", "Microsoft JhengHei", "Noto Sans SC", sans-serif;
+    padding: calc(env(safe-area-inset-top, 0px) + 10px) calc(env(safe-area-inset-right, 0px) + 12px)
+             calc(env(safe-area-inset-bottom, 0px) + 16px) calc(env(safe-area-inset-left, 0px) + 12px);
+    -webkit-text-size-adjust: 100%;
+  }
+  h1 { font-size: 21px; margin: 0 0 4px; color: #5ff0ff; letter-spacing: 1px; }
+  ol { margin: 4px 0 8px; padding-left: 22px; color: #c8ccf0; }
+  li { margin: 2px 0; }
+  .note { color: #8b8fbf; font-size: 13px; }
+  .status { color: #ffe14a; font-size: 16px; min-height: 22px; margin: 6px 0; }
+  .row { padding: 2px 0; border-bottom: 1px solid #15183a; font-size: 14px; }
+  .k { color: #9aa0d8; }
+  .v { color: #ffffff; font-weight: 600; }
+  .t { color: #6f74a8; font-size: 12px; }
+  .ok { color: #4dff88; }
+  .bad { color: #ff5a7a; }
+  .verdict { font-size: 18px; font-weight: 700; margin: 8px 0 4px; }
+  #screen { display: block; width: 100%; max-width: 440px; margin: 6px 0; border-radius: 8px; background: #07051a; }
+  button { font: inherit; font-size: 17px; color: #05050f; background: #5ff0ff; border: 0; border-radius: 10px; padding: 10px 22px; margin: 6px 8px 6px 0; }
+  button:disabled { background: #2a2f5a; color: #6f74a8; }
+  #start { font-size: 20px; padding: 12px 40px; background: #ffe14a; }
+  textarea { display: block; width: 100%; box-sizing: border-box; height: 140px; margin-top: 6px; font: 11px/1.3 ui-monospace, Menlo, Consolas, monospace;
+             color: #c8ccf0; background: #0b0b22; border: 1px solid #2a2f5a; border-radius: 6px; }
+  .hide { display: none !important; }
+</style>
+</head>
+<body>
+<h1 id="title" data-k="title">3D 量测页（第 2 轮）</h1>
+<ol id="steps">
+  <li data-k="step1">请先把本页加到主屏幕，再从主屏幕的图标打开。</li>
+  <li data-k="step2">点下面的「开始」。约 40 秒，期间请停在本页，不要切走、不要锁屏。</li>
+  <li data-k="step3">量完后点「复制结果」，把整段结果传给我们。</li>
+  <li data-k="step4">请在三种情况各量一次：刚加到主屏幕后第一次打开、手机重新开机后第一次打开、之后再打开一次。每次都传一段。</li>
+  <li data-k="step5">（可选）量完后切到别的程序停 30 秒再回来。如果「环境丢失」那一行变了，请再复制一次。</li>
+</ol>
+<button id="start" type="button" data-k="start">开始</button>
+<div class="status" id="status"></div>
+<canvas id="screen" width="1" height="1"></canvas>
+<div id="rows"></div>
+<div class="verdict" id="verdict"></div>
+<div id="out" class="hide">
+  <button id="copy" type="button" data-k="copy">复制结果</button><button id="again" type="button" data-k="again">再量一次</button>
+  <div class="note" id="copied"></div>
+  <textarea id="json" readonly></textarea>
+</div>
+<script src="src/render/probe3d2.js"></script>
+</body>
+</html>
