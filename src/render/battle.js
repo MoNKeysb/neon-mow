@@ -329,7 +329,8 @@
     g.save();
     g.translate(x, y); if (rot) g.rotate(rot);
     g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.3;
-    g.drawImage(def ? ART().tint(def, logical, '#6fd8ff') : enemySprite(shape, '#6fd8ff', logical, 'tint'), -dw / 2, -dw / 2, dw, dw);
+    if (def) ART().blit(g, ART().tint(def, logical, '#6fd8ff'), 0, 0, dw, dw); // 3D: a sprite tint spans dw x PAD
+    else g.drawImage(enemySprite(shape, '#6fd8ff', logical, 'tint'), -dw / 2, -dw / 2, dw, dw);
     g.globalCompositeOperation = 'source-over'; g.globalAlpha = 0.92;
     const sw = dw * 1.14;
     g.drawImage(enemySprite(shape, '#bff4ff', logical, 'ice'), -sw / 2, -sw / 2, sw, sw);
@@ -1112,7 +1113,22 @@
   // the opaque box of an enemy's art as fractions of its draw size (l / r / t / b from the centre), measured once per
   // art (phase forms included) from a 100 px drawing; the sprite stands with that bottom on its cell centre
   const artBoxes = {};
+  // 3D (integration commit 4): in a fight decided 3D the box is the baked sprite's - frame 0's alpha >= 128 box, .all the
+  // union over its frames (kit box units / 100: the same fractions of the draw size as the 2D box), once per sprite
+  const M3 = () => G.Model3D || null;
+  const spriteBoxes = new WeakMap();
+  function box3(s) {
+    let bx = spriteBoxes.get(s);
+    if (bx) return bx;
+    const f = (b) => ({ l: -b[0] / 100, r: b[2] / 100, t: -b[1] / 100, b: b[3] / 100 });
+    bx = f(s.box);
+    bx.all = s.all ? f(s.all) : bx;
+    spriteBoxes.set(s, bx);
+    return bx;
+  }
   function artBox(def) {
+    const s = M3() && M3().sprite ? M3().sprite(def) : null;
+    if (s && s.box) return box3(s);
     const id = (def && def.id) || '?';
     let bx = artBoxes[id];
     if (bx) return bx;
@@ -1146,7 +1162,7 @@
   }
   function boxStep(job) {
     const g = job.g, def = job.def;
-    if (job.step === 0) ART().draw(g, def, 100, 100, 100, 100, { t: 0.5, seed: 1 });
+    if (job.step === 0) ART().draw(g, def, 100, 100, 100, 100, { t: 0.5, seed: 1, d2: true }); // d2: the 2D art in a 3D fight too
     else if (job.step === 1) job.one = boxMeasure(g);
     else if (job.step === 2) {
       // .all is the box of every layer as drawn (its opaque rect through the layer's transform - a rattling part
@@ -1177,7 +1193,7 @@
         } catch (e) { /* measuring only */ }
         return draw.call(g, img, ...a);
       };
-      try { for (let k = 0; k < 8; k++) ART().draw(g, def, 100, 100, 100, 100, { t: 0.5 + k * 0.37, seed: 1 + k }); } finally { g.drawImage = draw; }
+      try { for (let k = 0; k < 8; k++) ART().draw(g, def, 100, 100, 100, 100, { t: 0.5 + k * 0.37, seed: 1 + k, d2: true }); } finally { g.drawImage = draw; }
     } else if (job.step === 3) {
       const one = job.one, all = boxMeasure(g), lay = job.lay;
       if (all && lay[2] > lay[0]) { all.l = Math.max(all.l, (100 - lay[0]) / 100); all.r = Math.max(all.r, (lay[2] - 100) / 100); all.t = Math.max(all.t, (100 - lay[1]) / 100); }
@@ -1213,6 +1229,8 @@
     boxTimer = 0;
     if (Date.now() < boxFrom) { boxTimer = setTimeout(boxTick, boxFrom - Date.now()); return; }
     if (G.Screens && G.Screens.transition < 1) { boxTimer = setTimeout(boxTick, 50); return; }
+    // nor while 3D shader programs compile in the background: its reads waited 50 to 575 ms for that GPU work
+    if (G.Model3D && G.Model3D.compiling && G.Model3D.compiling()) { boxTimer = setTimeout(boxTick, 50); return; }
     const A = ART();
     if (!A || !A.scratchIn || !C().L) { boxAbort(true); return; } // 画质 低: nothing to measure (resumes on the switch back)
     if (!boxAll) {
@@ -1258,9 +1276,27 @@
     boxWork.length = 0;
     if (boxKeys && ART() && ART().scratchDrop) ART().scratchDrop(boxKeys);
   }
-  // a fight starts (battle-ui enter): its board's arts (they show ~0.5 s later), then its queue's, go to the front
+  // the encounter of a fight as G.Model3D.bakeList reads it: its waves, the board and queue as they are now (a resumed
+  // fight, debug boards), its boss and boss tuning
+  function fightEnc(cs) {
+    const ids = [], add = (id) => { if (typeof id === 'string') ids.push(id); };
+    for (const w of cs.waves || []) for (const id of (w && w.enemies) || []) add(id);
+    if (cs.board && G.Board) for (const e of G.Board.enemies(cs.board)) add(e.def);
+    for (const q of cs.queue || []) add(typeof q === 'string' ? q : q && (q.id || q.def));
+    const enc = { waves: [{ enemies: ids }] };
+    if (cs.bossTune && cs.bossTune.id) { enc.boss = cs.bossTune.id; enc.bossTune = cs.bossTune; }
+    return enc;
+  }
+  // a fight starts (battle-ui enter): 3D integration - the whole fight is decided 2D or 3D here, once (G.Model3D: '3d'
+  // only when everything it can show is baked); then its board's arts (they show ~0.5 s later), then its queue's, go to
+  // the front of the 2D box measurer (not needed in a 3D fight: the boxes are the sprites')
   function boxFirst(cs) {
-    if (!cs || !ART()) return;
+    const M = M3();
+    let mode = null;
+    if (cs && M && M.beginFight) {
+      try { if (M.endFight) M.endFight(); mode = M.beginFight(fightEnc(cs)); } catch (e) { mode = null; }
+    }
+    if (!cs || !ART() || mode === '3d') return;
     boxFrom = 0;
     const ids = [];
     if (cs.board && G.Board) for (const e of G.Board.enemies(cs.board)) ids.push(e.def);
@@ -2004,7 +2040,7 @@
             g.rotate(-time * 1.8); g.setLineDash([2, 7]); g.globalAlpha = 0.6;
             g.beginPath(); g.arc(0, 0, r0 * 1.25, 0, Math.PI * 2); g.stroke();
             g.setLineDash([]);
-          } else {
+          } else if (!(M3() && M3().sprite && M3().sprite(def))) { // 3D: no thin 2D ring around an elite's baked sprite
             g.globalAlpha = 0.55; g.strokeStyle = color; g.lineWidth = 1.2;
             g.beginPath(); g.arc(0, 0, r0 * 1.05, 0, Math.PI * 2); g.stroke();
           }
@@ -2089,7 +2125,7 @@
               for (let j = 1; j <= 2; j++) {
                 g.globalAlpha = alpha * v * (j === 1 ? 0.3 : 0.14);
                 const tx = ax - mx * cellS * 0.17 * j, ty = ay - my * cellS * 0.17 * j, tw = dw2 * (1 - j * 0.06);
-                g.drawImage(tc, tx - tw / 2, ty - tw / 2, tw, tw);
+                A.blit(g, tc, tx, ty, tw, tw);
               }
               g.globalCompositeOperation = 'source-over'; g.globalAlpha = alpha;
             }
@@ -2114,7 +2150,7 @@
             else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw2, logical, shape, 0);
             if (chg > 0.02 && e.dying <= 0) {
               g.globalCompositeOperation = 'lighter'; g.globalAlpha = chg * 0.85;
-              g.drawImage(ART().tint(def, logical, '#ff2040'), x - dw2 / 2, y - dw2 / 2, dw2, dw2);
+              A.blit(g, A.tint(def, logical, '#ff2040'), x, y, dw2, dw2);
               g.globalCompositeOperation = 'source-over';
             }
             if (e.flash > 0.02 && e.dying <= 0) {
@@ -2122,7 +2158,7 @@
               const fw = dw2 * (1 + Math.min(1.8, e.flash) * 0.1);
               const rfk = rf ? 0.45 : 1; // acceptance suggestion 2: 减少闪光 dims the white-hot hit silhouette
               g.globalAlpha = fl * alpha * rfk;
-              g.drawImage(ART().tint(def, logical, e.flashColor || '#ffffff'), x - fw * (1 + fl * 0.14) / 2, y - fw * (1 - fl * 0.1) / 2, fw * (1 + fl * 0.14), fw * (1 - fl * 0.1));
+              A.blit(g, A.tint(def, logical, e.flashColor || '#ffffff'), x, y, fw * (1 + fl * 0.14), fw * (1 - fl * 0.1));
               if (e.flash > 1) { g.globalAlpha = Math.min(1, e.flash - 1) * 0.6 * alpha * rfk; g.drawImage(C().glow('#ffffff'), x - fw * 0.55, y - fw * 0.55, fw * 1.1, fw * 1.1); }
               g.globalCompositeOperation = 'source-over';
             }

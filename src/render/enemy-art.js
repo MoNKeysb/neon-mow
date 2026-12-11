@@ -8,7 +8,102 @@
   const rgba = (h, a) => G.Colors.rgba(h, a);
   const cache = {};
   let SHADOW = null;
-  G.Canvas.onResize(() => { for (const k in cache) delete cache[k]; bytes = 0; });
+  G.Canvas.onResize(() => { for (const k in cache) delete cache[k]; bytes = 0; t3clear(); });
+  // 3D enemies (integration commit 4): in a fight G.Model3D decided '3d', draw / tint / dissolve / materialize / prewarm
+  // use the baked sprite (G.Model3D.sprite(def): frames of px x px spanning the 100-box x PAD, 1 still or 8 looping)
+  // and build no 2D layer; rest() (icons) stays 2D. The tints of a sprite are made from its frame 0, carry __pad (the
+  // sprite's PAD) and live in T3 (per sprite, outside the 2D cache and its budget; sized at most the frame's px).
+  // t3Bytes counts them (tintBytes(): part of the 2D + 3D <= 64 MiB check); a sprite whose frames G.Model3D released
+  // (0 x 0) takes its tints with it at the next tint3 / frame() / tintBytes().
+  // blit(g, cv, cx, cy, w, h) draws any of them centred, w x h scaled by cv.__pad (a 2D canvas: the old drawImage).
+  let T3 = new Map(), t3Bytes = 0;
+  const cvBytes = (cv) => (cv ? (cv.width || 0) * (cv.height || 0) * 4 : 0);
+  function t3clear() { T3 = new Map(); t3Bytes = 0; }
+  function t3prune() {
+    for (const [s, m] of T3) {
+      const f0 = s.frames && s.frames[0];
+      if (f0 && f0.width) continue;
+      for (const cv of m.values()) t3Bytes -= cvBytes(cv);
+      T3.delete(s);
+    }
+  }
+  function spr(def) {
+    const M = G.Model3D;
+    if (!def || !M || typeof M.sprite !== 'function') return null;
+    const s = M.sprite(def);
+    return s && s.frames && s.frames.length && s.frames[0] && s.frames[0].width ? s : null;
+  }
+  const padOf = (s) => s.pad || 1.2;
+  function tint3(s, logical, color) {
+    let m = T3.get(s);
+    if (!m) { t3prune(); T3.set(s, (m = new Map())); }
+    const f0 = s.frames[0], dim = Math.max(4, Math.min(f0.width, Math.ceil(logical * padOf(s) * C().px()))), key = dim + '|' + color;
+    let cv = m.get(key);
+    if (cv && cv.width) return cv;
+    cv = C().makeCanvas(dim, dim);
+    const g = cv.getContext('2d');
+    g.drawImage(f0, 0, 0, dim, dim);
+    g.globalCompositeOperation = 'source-in'; g.fillStyle = color; g.fillRect(0, 0, dim, dim);
+    cv.__pad = padOf(s);
+    t3Bytes += cvBytes(cv) - cvBytes(m.get(key));
+    m.set(key, cv);
+    return cv;
+  }
+  // the frame of an animated sprite at time t: 8 frames, one loop in s.loop s (holds keep their slot), phase-shifted
+  // by the seed; frozen -> frame 0; 减少闪光 -> frame 0 for the two whose loop pulses brightness (s.rfStill), plain
+  // steps for the others.
+  // Returns [k, f]: frame k, and f (0..1) of the cross-fade to frame k + 1 (Q1 A: adjacent frames cross-fade)
+  function frameAt(s, o) {
+    const n = s.frames.length, rf = !!(G.FX && G.FX.reduceFlash);
+    if (n < 2 || o.frozen || (s.rfStill && rf)) return [0, 0];
+    const loop = s.loop || 2.4, ph = ((o.seed || 0) * 0.6180339887) % 1;
+    let u = ((o.t || 0) / loop + ph) * n;
+    u = ((u % n) + n) % n;
+    const k = Math.floor(u) % n;
+    // 减少闪光: no cross-fade (k drawn full with k + 1 rising over it brightens the glow towards the switch: a 3 Hz pulse)
+    return [k, rf ? 0 : u - Math.floor(u)];
+  }
+  function draw3D(g, s, x, y, dw, o) {
+    const a0 = o.alpha == null ? 1 : o.alpha, w = dw * padOf(s), [k, f] = frameAt(s, o);
+    g.save();
+    g.translate(x, y); if (o.rot) g.rotate(o.rot); g.scale(o.sx || 1, o.sy || 1);
+    g.globalAlpha = a0;
+    g.drawImage(s.frames[k], -w / 2, -w / 2, w, w);
+    if (f > 0.004) { g.globalAlpha = a0 * f; g.drawImage(s.frames[(k + 1) % s.frames.length], -w / 2, -w / 2, w, w); }
+    g.restore();
+  }
+  // death (dissolve) and spawn (materialize) of a sprite: the 2D motions on frame 0 and its tints, the square dw x PAD
+  function dissolve3D(g, s, x, y, dw, logical, k, seed, c) {
+    const cv = s.frames[0], wh = tint3(s, logical, light(c, 0.55)), D = dw * padOf(s);
+    const n = 6, sh = cv.height / n;
+    g.save(); g.translate(x, y);
+    g.globalAlpha = Math.max(0, 1 - k * 1.25);
+    for (let i = 0; i < n; i++) {
+      const h = Math.sin((i + 1) * 91.7 + (seed || 0) * 13.1); const off = h * k * D * 0.45;
+      g.drawImage(cv, 0, i * sh, cv.width, sh, -D / 2 + off, -D / 2 + i * D / n, D, D / n + 0.5);
+    }
+    g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = Math.max(0, 1 - k * 1.8) * 0.7;
+    const ww = D * (1 + k * 0.35); g.drawImage(wh, -ww / 2, -ww / 2, ww, ww);
+    g.globalCompositeOperation = 'source-over';
+    g.restore();
+  }
+  function materialize3D(g, s, x, y, dw, logical, k, c) {
+    const cv = s.frames[0], ho = tint3(s, logical, light(c, 0.35)), D = dw * padOf(s);
+    const kk = Math.max(0.001, Math.min(1, k * 1.15)), cw = cv.width, ch = cv.height, top = -D / 2, ey = top + D * kk;
+    g.save(); g.translate(x, y);
+    g.globalAlpha = 0.75 + 0.25 * k;
+    g.drawImage(cv, 0, 0, cw, ch * kk, -D / 2, top, D, D * kk);
+    g.globalCompositeOperation = 'lighter';
+    if (kk < 1) { g.globalAlpha = 0.28; g.drawImage(ho, 0, ho.height * kk, ho.width, ho.height * (1 - kk), -D / 2, ey, D, D * (1 - kk)); }
+    const la = Math.max(0, 1 - Math.max(0, kk - 0.85) / 0.15);
+    if (la > 0) {
+      g.globalAlpha = 0.85 * la; g.drawImage(C().glow(c), -dw * 0.62, ey - dw * 0.07, dw * 1.24, dw * 0.14);
+      g.fillStyle = light(c, 0.7); g.globalAlpha = 0.9 * la; g.fillRect(-dw * 0.46, ey - 0.75, dw * 0.92, 1.5);
+    }
+    g.globalCompositeOperation = 'source-over';
+    g.restore();
+  }
   // acceptance suggestion 3: the cache is bounded. Every entry remembers the frame it was last used (A.frame() ticks
   // once per drawn board); past BUDGET bytes the least recently used entries that have not been drawn for 2 s go, and
   // every 5 s anything unused for 30 s goes (the previous combat's enemies). Internal layers / tints are also shrunk to
@@ -619,12 +714,34 @@
     has(def) { return !!(def && D[def.id]); },
     hasUnit(id) { return !!U[id]; },
     // enemies
-    draw(g, def, x, y, dw, logical, o) { drawSpec(g, D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa', x, y, dw, o, G.Theme ? THEME_GLOW : null); },
+    // o.d2: the 2D art even in a 3D fight (battle.js measures the 2D box with it)
+    draw(g, def, x, y, dw, logical, o) {
+      const s = !(o && o.d2) && spr(def);
+      if (s) { draw3D(g, s, x, y, dw, o || {}); return; }
+      drawSpec(g, D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa', x, y, dw, o, G.Theme ? THEME_GLOW : null);
+    },
     rest(def, logical) { return rest(D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa'); },
-    tint(def, logical, color) { return tinted(D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa', color); },
-    prewarm(def, logical) { const sp = D[def.id]; if (!sp) return; const c = def.color || '#ff33aa'; for (let i = 0; i < sp.layers.length; i++) layer(sp, 'e:' + def.id, i, logical, c); tinted(sp, 'e:' + def.id, logical, c, '#ffffff'); },
+    tint(def, logical, color) {
+      const s = spr(def);
+      if (s) return tint3(s, logical, color);
+      return tinted(D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa', color);
+    },
+    // draw a tint / layer canvas centred on (cx, cy), w x h - scaled by cv.__pad (a 3D tint spans the box x PAD)
+    blit(g, cv, cx, cy, w, h) {
+      const p = cv && cv.__pad;
+      if (!p || p === 1) { g.drawImage(cv, cx - w / 2, cy - h / 2, w, h); return; }
+      const W = w * p, H = h * p;
+      g.drawImage(cv, cx - W / 2, cy - H / 2, W, H);
+    },
+    prewarm(def, logical) {
+      const s = spr(def);
+      if (s) { tint3(s, logical, '#ffffff'); return; }
+      const sp = D[def.id]; if (!sp) return; const c = def.color || '#ff33aa'; for (let i = 0; i < sp.layers.length; i++) layer(sp, 'e:' + def.id, i, logical, c); tinted(sp, 'e:' + def.id, logical, c, '#ffffff');
+    },
     // death: neon glitch-dissolve - the art splits into horizontal slices that slide apart and burn out to white
     dissolve(g, def, x, y, dw, logical, k, seed) {
+      const s = spr(def);
+      if (s) { dissolve3D(g, s, x, y, dw, logical, k, seed, s.color || def.color || '#ff33aa'); return; }
       const cv = A.rest(def, logical), wh = A.tint(def, logical, light(def.color || '#ff33aa', 0.55));
       const n = 6, sh = cv.height / n;
       g.save(); g.translate(x, y);
@@ -643,6 +760,7 @@
     // death v2: the design breaks into its parts - every layer flies off on its own arc, spinning and burning out,
     // over a hot silhouette flare (the shatter / debris particles in fx.js carry on from there). k: 0..1
     breakApart(g, def, x, y, dw, logical, k, seed) {
+      if (spr(def)) { A.dissolve(g, def, x, y, dw, logical, k, seed); return; } // a sprite has no parts: it dissolves
       const sp = D[def.id], sid = 'e:' + def.id, c = def.color || '#ff33aa';
       const e = 1 - (1 - k) * (1 - k), sc = dw / 100, s = seed || 0;
       g.save(); g.translate(x, y); g.scale(sc, sc);
@@ -668,6 +786,8 @@
     },
     // spawn v2: the design is printed top to bottom by a scanning beam; the unbuilt part shows as a faint hologram
     materialize(g, def, x, y, dw, logical, k) {
+      const s = spr(def);
+      if (s) { materialize3D(g, s, x, y, dw, logical, k, s.color || def.color || '#ff33aa'); return; }
       const cv = A.rest(def, logical), c = def.color || '#ff33aa', ho = A.tint(def, logical, light(c, 0.35));
       const kk = Math.max(0.001, Math.min(1, k * 1.15)), cw = cv.width, ch = cv.height, top = -dw / 2, ey = top + dw * kk;
       g.save(); g.translate(x, y);
@@ -709,6 +829,7 @@
     ids: () => Object.keys(D), unitIds: () => Object.keys(U),
     cacheSize: () => Object.keys(cache).length,
     cacheBytes: () => bytes,
+    tintBytes: () => { t3prune(); return t3Bytes; },
     // 3D 阶段 1: run fn (one-off drawing, e.g. measuring an art's box at a size the board never uses), then drop the
     // cache entries it created - what was cached before stays
     scratch(fn) {
@@ -719,9 +840,9 @@
     // scratchIn(keys, fn) are added to keys; scratchDrop(keys) drops those still cached
     scratchIn(keys, fn) { const was = COLLECT; COLLECT = keys; try { return fn(); } finally { COLLECT = was; } },
     scratchDrop(keys) { for (const k of keys) if (cache[k]) drop(k); keys.clear(); },
-    frame() { useT++; if (useT % 300 === 0) evict(true); },
+    frame() { useT++; if (useT % 300 === 0) { evict(true); t3prune(); } },
     // 画质「低」(G.Gfx): drop the whole cache (the shadow sprite too); 高 rebuilds what it draws, lazily
-    purge() { for (const k of Object.keys(cache)) drop(k); bytes = 0; SHADOW = null; },
+    purge() { for (const k of Object.keys(cache)) drop(k); bytes = 0; SHADOW = null; t3clear(); },
   };
   G.EnemyArt = A;
 })();

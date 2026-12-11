@@ -45,6 +45,10 @@
       }
       // 低 frees the art cache at once (it is rebuilt lazily when 高 comes back)
       if (was !== mode && mode === 'low' && G.EnemyArt && G.EnemyArt.purge) G.EnemyArt.purge();
+      // 3D enemies: 低 frees every baked 3D frame and the WebGL renderer at once (G.Model3D.bytes() = 0 within the frame)
+      if (was !== mode && mode === 'low' && G.Model3D && G.Model3D.purge) G.Model3D.purge();
+      // 低 -> 高: the 3D controller re-arms (on 低 it polls nothing)
+      if (was !== mode && mode === 'high' && G.Model3D && G.Model3D.wake) G.Model3D.wake();
       // 3D 阶段 1: 高 draws the perspective board, 低 the flat one (G.Layout.camFor) - a new layout for the new camera
       if (was !== mode && G.Canvas && G.Canvas.el) G.Canvas.resize();
       return mode;

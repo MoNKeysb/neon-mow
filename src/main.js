@@ -381,10 +381,14 @@
     if (G.Input && G.Input.diag) drawTapDiag(g);
     if (DEBUG && window.__debug) {
       G.Canvas.setScreen(g);
+      // 3D (commit 5): state, cold start ms, MB held - only while 3D is in play (low quality / flag off: the line as before)
       g.font = '10px monospace'; g.fillStyle = 'rgba(100,255,100,0.7)'; g.textAlign = 'left'; g.textBaseline = 'bottom';
-      g.fillText(window.__debug.fps + 'fps ' + (window.__debug.frameMs || 0) + 'ms p:' + G.Particles.count + ' q:' + G.FX.pending + ' a:' + G.Audio.state, 4, G.Canvas.cssH - 2);
+      g.fillText(window.__debug.fps + 'fps ' + (window.__debug.frameMs || 0) + 'ms p:' + G.Particles.count + ' q:' + G.FX.pending + ' a:' + G.Audio.state + (G.Model3D && !/^(off|file)$/.test(G.Model3D.state) ? ' 3d:' + G.Model3D.state + ' ' + Math.round(G.Model3D.stats().coldMs || 0) + 'ms ' + (G.Model3D.bytes() / 1048576).toFixed(1) + 'MB' : ''), 4, G.Canvas.cssH - 2);
     }
     workAcc += performance.now() - t0;
+    // 3D measurement mode (src/render/measure3d.js; opened from the menu): off = this one property read a frame
+    const M3D = G.Measure3D;
+    if (M3D && M3D.on) { try { M3D.frame(now, performance.now() - t0); } catch (e) { /* never break the loop */ } }
   }
   // tap diagnostics overlay (5 quick taps along the top edge toggle it): the green cross is where the game thinks you touched
   function drawTapDiag(g) {

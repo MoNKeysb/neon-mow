@@ -145,7 +145,10 @@
       drawLangToggle(g, L, st);
       if (M.rv && !M.rv.closed) { UI.layer = 2; G.EndReveal.draw(g, L, M.rv); UI.layer = 0; }
     },
-    onTap() { if (M.rv && !M.rv.closed) G.EndReveal.skip(M.rv, UI.L()); },
+    onTap(x, y) {
+      if (M.rv && !M.rv.closed) { G.EndReveal.skip(M.rv, UI.L()); return; }
+      versionTap(x, y);
+    },
     onButton(id, b) {
       if (id.startsWith('rv:')) { if (M.rv) G.EndReveal.button(M.rv, id, b); return; }
       if (id === 'continue') { G.Audio.play('pick'); G.Flow.resume(); }
@@ -154,6 +157,13 @@
         G.Audio.play('click');
       } else if (id === 'gfx') {
         if (G.Gfx) { G.Gfx.toggle(); M.settings = loadSettings(); }
+        G.Audio.play('click');
+      } else if (id === 'm3d') {
+        // 立体敌人 开 / 关 (commit 6 part A): only on 画质 高; on 低 the pill is dimmed and a tap does nothing
+        if (!G.Gfx || !G.Gfx.high || !G.Model3D || !G.Model3D.wake) { G.Audio.play('deny'); return; }
+        M.settings = Object.assign(loadSettings(), { model3d: !model3dOn() });
+        saveSettings(M.settings);
+        applyModel3d();
         G.Audio.play('click');
       } else if (id === 'new') {
         if (M.save) {
@@ -355,6 +365,8 @@
           }
           // 与其他音乐同时播放 likewise (src/render/audio.js; missing = off)
           if (G.Audio && G.Audio.setMix) G.Audio.setMix(!!(st && st.mixAudio === true), { noSave: true });
+          // 立体敌人 likewise (neon-settings-v1.model3d; src/render/model3d.js reads it on wake())
+          applyModel3d();
           // 画质 likewise (src/render/gfx.js)
           if (G.Gfx) {
             if (st && (st.gfx === 'high' || st.gfx === 'low')) { G.Gfx.set(st.gfx, { noSave: true }); G.Gfx.source = 'saved'; }
@@ -372,10 +384,56 @@
   };
   // 简 / 繁 switch: top left, mirroring the pause button (G.Audio.drawButton, top right); out of the thumb zone.
   // Drawn by G.UI.langPill (screens.js), the same pill as in the pause panel.
-  const LANG_BTN = { w: 88, h: 48 }, GFX_BTN = { w: 104 };  // >= 44 CSS px even at 360 px wide (scale 0.92)
+  const LANG_BTN = { w: 88, h: 48 }, GFX_BTN = { w: 104 }, M3D_BTN = { w: 116 };  // >= 44 CSS px even at 360 px wide (scale 0.92)
   function drawLangToggle(g, L, st) {
     UI.langPill(g, 'lang', 8, st + 4, LANG_BTN.w, LANG_BTN.h);
     UI.gfxPill(g, 'gfx', 8 + LANG_BTN.w + 4, st + 4, GFX_BTN.w, LANG_BTN.h); // 画质 高 / 低 right of it (src/render/gfx.js)
+    // 立体敌人 开 / 关 right of that (x 208..324; the pause button starts at 336)
+    drawModel3dPill(g, L, 'm3d', 8 + LANG_BTN.w + 4 + GFX_BTN.w + 4, st + 4, M3D_BTN.w, LANG_BTN.h);
+  }
+  // ---------------- 立体敌人 开 / 关 (3D integration commit 6 part A) ----------------
+  // Stored as neon-settings-v1.model3d (true / false; missing = off, the default), next to gfx / reduceFlash, so export /
+  // import carry it. Meaningful on 画质 高 only: on 低 the pill is dimmed (data.disabled) and a tap does nothing. Shows
+  // the flag in force (G.Model3D.flagged(): '#3d' / '#no3d' in the address win over the setting, for tests).
+  function model3dOn() { return !!(G.Model3D && G.Model3D.flagged ? G.Model3D.flagged() : (loadSettings().model3d === true)); }
+  // the saved setting -> G.Model3D: re-read the flag (on: arms the 3D controller); off: everything 3D released at once
+  // (only called off the battle screen: the menu, an import)
+  function applyModel3d() {
+    const M3 = G.Model3D;
+    if (!M3 || !M3.wake) return;
+    try { M3.wake(); if (!M3.flagged() && M3.purge) M3.purge(); } catch (e) { /* 3D never blocks the menu */ }
+  }
+  // the same glass pill as 画质: a small 「立体敌人」 label, then 开 / 关 with the active one bright. The tap area is at
+  // least 44 CSS px tall on every phone (54 logical at 320 px wide); the pill itself is drawn like its neighbours
+  function drawModel3dPill(g, L, id, x, y, w, h) {
+    const hit = Math.max(h, Math.ceil(44 / (L.scale || 1)));
+    const hi = !G.Gfx || G.Gfx.high, on = model3dOn();
+    UI.button(g, id, x, y, w, hit, '', { hidden: true, data: { model3d: on, disabled: !hi } });
+    const pt = UI.pops[id] != null ? UI.t - UI.pops[id] : 9, k = pt < 0.25 ? 1 - 0.08 * Math.sin(Math.min(1, pt / 0.25) * Math.PI) : 1;
+    const pw = Math.min(108, w - 8) * k, ph = (h - 6) * k, px = x + (w - pw) / 2, py = y + (h - ph) / 2;
+    g.save();
+    if (!hi) g.globalAlpha = 0.4;
+    g.save();
+    UI.rr(g, px, py, pw, ph, ph / 2);
+    g.globalAlpha *= 0.9; g.fillStyle = 'rgba(10,6,30,0.75)'; g.fill();
+    g.lineWidth = 1; g.strokeStyle = 'rgba(68,238,255,0.55)'; g.stroke();
+    g.restore();
+    const cx = x + w / 2 + 22, cy = y + h / 2 + 1, bright = '#ffffff', dim = 'rgba(160,175,220,0.45)', lit = on && hi;
+    UI.text(g, '立体敌人', x + w / 2 - 27, cy, 11, 'rgba(68,238,255,0.8)', 'center', '800');
+    UI.text(g, '开', cx - 14, cy, lit ? 17 : 14, lit ? bright : dim, 'center', '900');
+    UI.text(g, '/', cx, cy, 13, 'rgba(68,238,255,0.6)', 'center', '700');
+    UI.text(g, '关', cx + 14, cy, lit ? 14 : 17, lit ? dim : bright, 'center', '900');
+    g.restore();
+  }
+  // ---------------- 3D measurement panel (src/render/measure3d.js) ----------------
+  // hidden: 5 quick taps on the version label (bottom right corner), each within 0.8 s of the previous one
+  const VT = { n: 0, t: 0 };
+  function versionTap(x, y) {
+    const L = UI.L(), sb = L.safe ? L.safe.bottom : 0, now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!(x >= L.W - 120 && y >= L.H - sb - 56 && y <= L.H)) { VT.n = 0; return; }
+    VT.n = now - VT.t < 800 ? VT.n + 1 : 1;
+    VT.t = now;
+    if (VT.n >= 5 && G.Measure3D && G.Measure3D.openPanel) { VT.n = 0; G.Audio.play('select'); G.Measure3D.openPanel(); }
   }
   function newDrift(initial) {
     const L = UI.L();
