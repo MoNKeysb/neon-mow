@@ -111,5 +111,10 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const u = new URL(req.url);
   if (u.origin !== self.location.origin || u.pathname.endsWith('/sw.js')) return;
+  // only the game page itself is served from the cache; any other page of the site (e.g. probe3d2.html) goes to the network
+  if (req.mode === 'navigate') {
+    const scope = new URL(self.registration.scope).pathname;
+    if (u.pathname !== scope && u.pathname !== scope + 'index.html') return;
+  }
   e.respondWith(DEV ? networkFirst(req) : cacheFirst(req));
 });
