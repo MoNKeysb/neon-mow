@@ -56,16 +56,21 @@
     } finally { writing = false; }
   }
 
+  // daily-1 (docs/design/daily.md §3.3, §6.1): a run with run.daily lives in its own slot DAILY_KEY, same format. It
+  // never touches the normal slot nor the remote mirror (the cloud copy is the normal run's).
+  function isDaily(run) { return !!(run && run.daily); }
   G.Save = {
     KEY: 'neon-run-v1',
+    DAILY_KEY: 'neon-daily-run-v1',
     setStorage(s) { storage = s; },
     save(run) {
       const raw = JSON.stringify({ v: G.VERSION, run, at: Date.now() });
+      const key = isDaily(run) ? G.Save.DAILY_KEY : G.Save.KEY;
       let ok = false;
-      try { store().setItem(G.Save.KEY, raw); ok = true; } catch (e) {
-        try { memStore().setItem(G.Save.KEY, raw); ok = true; } catch (e2) {}
+      try { store().setItem(key, raw); ok = true; } catch (e) {
+        try { memStore().setItem(key, raw); ok = true; } catch (e2) {}
       }
-      pushRemote(raw);
+      if (!isDaily(run)) pushRemote(raw);
       return ok;
     },
     load() {
@@ -77,11 +82,28 @@
       G.Save.clear();
       return null;
     },
-    clear() {
+    // clear(): the normal slot (and its remote copy), as before. clear(run): the slot of that run (a daily run: the daily
+    // slot only, nothing remote).
+    clear(run) {
+      if (isDaily(run)) {
+        try { store().removeItem(G.Save.DAILY_KEY); } catch (e) {}
+        return;
+      }
       try { store().removeItem(G.Save.KEY); } catch (e) {}
       pushRemote(null);
     },
     has() { return G.Save.load() !== null; },
+    // the saved daily run (a corrupt / old-version one is dropped), or null
+    loadDaily() {
+      const st = store();
+      const raw = st.getItem(G.Save.DAILY_KEY);
+      if (raw == null) return null;
+      const obj = parse(raw);
+      if (obj && isDaily(obj.run)) return obj.run;
+      try { st.removeItem(G.Save.DAILY_KEY); } catch (e) {}
+      return null;
+    },
+    hasDaily() { return G.Save.loadDaily() !== null; },
     // remote = { get: async () => raw|null, set: async raw => void, del: async () => void }
     // Returns true when the remote copy was newer and has been restored locally.
     async attachRemote(r) {
@@ -109,7 +131,9 @@
   // import never takes unlocks away. Pure logic (no DOM): base64 / UTF-8 are done by hand so the harness can run it.
   const APP = 'neon-mower', FMT = 1, PREFIX = 'NEON1';
   // other small local keys worth carrying over: settings, run stats, audio mute / volume
-  const PREF_KEYS = ['neon-settings-v1', 'neon-runstats-v1', 'neon-muted', 'neon-volume'];
+  const PREF_KEYS = ['neon-settings-v1', 'neon-runstats-v1', 'neon-muted', 'neon-volume', 'neon-daily-v1'];
+  // daily record (docs/design/daily.md 6.1): 16384-char cap, exported with open = null, merged on import (never overwritten)
+  const DAILY_PREF = 'neon-daily-v1';
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   function utf8Bytes(s) {
     const enc = encodeURIComponent(s), out = [];
@@ -151,7 +175,7 @@
   }
   function plainObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
   function prefOk(key, raw) {
-    if (typeof raw !== 'string' || raw.length > 4096) return false;
+    if (typeof raw !== 'string' || raw.length > (key === DAILY_PREF ? 16384 : 4096)) return false;
     if (key === 'neon-muted') return raw === '0' || raw === '1';
     if (key === 'neon-volume') { const v = parseFloat(raw); return v >= 0 && v <= 1; }
     try { return plainObj(JSON.parse(raw)); } catch (e) { return false; }
@@ -168,7 +192,11 @@
       if (G.Meta) meta = JSON.parse(JSON.stringify(G.Meta.data));
       else { try { meta = JSON.parse(getRaw('neon-meta-v1')); } catch (e) { meta = null; } }
       const prefs = {};
-      for (const k of PREF_KEYS) { const raw = getRaw(k); if (raw != null && prefOk(k, raw)) prefs[k] = raw; }
+      for (const k of PREF_KEYS) {
+        let raw = getRaw(k);
+        if (k === DAILY_PREF && raw != null) raw = G.DailyStore ? G.DailyStore.exportRaw(raw) : null;
+        if (raw != null && prefOk(k, raw)) prefs[k] = raw;
+      }
       return { app: APP, fmt: FMT, at: Date.now(), ver: G.VERSION, run: run || null, meta: plainObj(meta) ? meta : null, prefs };
     },
     encode(payload) {
@@ -223,7 +251,10 @@
         try { G.Meta.catchUp(); } catch (e) { /* the import itself is done */ }
         G.Meta.sync();
       }
-      for (const k of PREF_KEYS) if (data.prefs && data.prefs[k] != null) setRaw(k, data.prefs[k]);
+      for (const k of PREF_KEYS) {
+        if (!data.prefs || data.prefs[k] == null) continue;
+        if (k === DAILY_PREF) { if (G.DailyStore) G.DailyStore.mergeImport(data.prefs[k]); } else setRaw(k, data.prefs[k]);
+      }
       return true;
     },
   };

@@ -89,7 +89,9 @@
     let mul = P(e, kind === 'atk' ? 'atkMul' : 'shieldMul');
     if (mul == null) mul = 1;
     mul *= (cs && cs.scale && cs.scale.pattern) || 1;
-    if (mul !== 1 && n > 0) n = Math.max(1, n * mul);
+    // daily-rules 凶暴: attack (never shield) x the daily scale.patternAtk; a normal fight has none (x 1)
+    const pa = (kind === 'atk' && cs && cs.scale && cs.scale.patternAtk) || 1;
+    if ((mul !== 1 || pa !== 1) && n > 0) n = Math.max(1, n * mul * pa);
     n = Math.round(n);
     return n > 0 ? n : 0;
   }

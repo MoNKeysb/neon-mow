@@ -11,8 +11,9 @@
     return Object.keys(weights)[0];
   }
 
-  function generate(rng, act) {
-    const M = G.Balance.map;
+  // over (daily-1, optional): keys that replace G.Balance.map's for this map only (G.Daily.MAP); none = the normal map
+  function generate(rng, act, over) {
+    const M = over ? Object.assign({}, G.Balance.map, over) : G.Balance.map;
     const floors = M.floors;
     const bossRow = floors - 1;
     const rows = [];

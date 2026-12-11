@@ -1,7 +1,9 @@
 // Hooks for relics and powers, plus enemy traits.
 // Relic/power: { hooks: { onKill(ctx, enemy, info) { ... } } }.
-// ctx = { cs, rng, emit(type,data), run(effects, target?), stacks, id, kind:'relic'|'power', relicState,
+// ctx = { cs, rng, emit(type,data), run(effects, target?), stacks, id, kind:'relic'|'power'|'daily', relicState,
 //         flash(), perTurn(max, key?), perTurnUid(uid, max?) }
+// daily-rules: a daily run's rules (cs.daily = rule ids, G.Data.dailyRules[id].hooks) fire after relics and powers, with
+// kind 'daily' and ctx.mod = the rule's mod; their run() / flash() emit dailyTrigger {rule} instead of relicTrigger.
 (function () {
   const MAX_DEPTH = 8; // hooks fired from inside hooks (e.g. onDamage -> damage -> onDamage) stop at this depth
   const NAMES = ['onCombatStart', 'onCombatReady', 'onTurnStart', 'onTurnEnd', 'onCardPlayed', 'onDamage', 'onKill',
@@ -22,6 +24,10 @@
 
   function makeCtx(cs, kind, id, stacks) {
     const owner = kind + ':' + id;
+    const flash = () => {
+      if (kind === 'relic') G.Combat.emit(cs, 'relicTrigger', { relic: id });
+      else if (kind === 'daily') G.Combat.emit(cs, 'dailyTrigger', { rule: id });
+    };
     return {
       cs,
       rng: cs.rng,
@@ -32,10 +38,10 @@
       emit(type, data) { G.Combat.emit(cs, type, data); },
       // Run effect primitives. A relic doing something flashes (relicTrigger event).
       run(effects, target) {
-        if (kind === 'relic') G.Combat.emit(cs, 'relicTrigger', { relic: id });
+        flash();
         G.Effects.run(cs, effects, { target: target || null, card: null, source: 'trigger', owner: id, ownerKind: kind });
       },
-      flash() { if (kind === 'relic') G.Combat.emit(cs, 'relicTrigger', { relic: id }); },
+      flash,
       // true at most `max` times per player turn (per key)
       perTurn(max, key) { return perTurn(cs, owner, key || 'default', max); },
       // true at most `max` (default 1) times per turn for this enemy uid
@@ -58,9 +64,21 @@
       if (h) fn(h, makeCtx(cs, 'power', id, stacks));
       if (cs.status === 'lost') return;
     }
+    if (!cs.daily || !cs.daily.length) return;
+    const R = G.Data.dailyRules || {};
+    for (const id of cs.daily) {
+      const def = R[id];
+      const h = def && def.hooks && def.hooks[name];
+      if (h) {
+        const ctx = makeCtx(cs, 'daily', id, 1);
+        ctx.mod = def.mod || {};
+        fn(h, ctx);
+      }
+      if (cs.status === 'lost') return;
+    }
   }
 
-  // fire(cs, name, ...args): relics (in cs.relics order), then powers (in acquisition order).
+  // fire(cs, name, ...args): relics (in cs.relics order), then powers (in acquisition order), then daily rules (cs.daily).
   function fire(cs, name, ...args) {
     if ((cs._hookDepth || 0) >= MAX_DEPTH) return;
     if (cs._budget && cs._budget.exhausted) return;

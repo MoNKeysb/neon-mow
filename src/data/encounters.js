@@ -95,7 +95,8 @@
     boss: bossTable(1),
   };
 
-  // ---------------- act 2 (hp x1.4, atk x1.25) ----------------
+  // ---------------- act 2 (hp x2.0, atk x2.0) ----------------
+  // (G.Balance.actScale; enemies that join mid-combat also get round(maxHp x 0.5) shield for one round: G.Balance.entryShield)
   // Act 2 is a conveyor: 20 on the board (4 rows), then 5 more join the queue every enemy turn (deploy 0 = straight
   // into the queue, random columns), so the board stays crowded with a mix of fresh and worn enemies.
   const C = (first, rest) => [W(first, 4, 1)].concat(rest.map((r, i) => W(r, 0, i < rest.length - 1 ? 1 : 0)));
@@ -122,7 +123,7 @@
     boss: bossTable(2),
   };
 
-  // ---------------- act 3 (hp x1.8, atk x1.5) ----------------
+  // ---------------- act 3 (hp x1.8, atk x2.6, G.Balance.actScale) ----------------
   G.Data.encounters[3] = {
     normal: [
       enc('a3_n1', '洪流', [W('m m m m m / m g m g m / m m m m m / m m g m m', 4, 2), W('m d m d m / m m m m m / d m m m d', 3, 2),

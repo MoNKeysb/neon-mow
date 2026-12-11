@@ -122,7 +122,8 @@
   //   death? (lost only): {enc, act, type, ef? (endless fight n), source:'attack'|'pattern'|'selfDestruct'|'self'|'unknown',
   //     def, name, boss?, tier? (elite), row (the enemy), step, move (pattern step index / name), card | relic (self cost),
   //     dmg (hp lost to the hit), amount (before block, when more), hp, block (just before it), turn},
-  //   fights?: [[enc, type, act, ef, won 1|0, turns, hpBefore, hpAfter]] (the last 5, oldest first)}
+  //   fights?: [[enc, type, act, ef, won 1|0, turns, hpBefore, hpAfter]] (the last 5, oldest first),
+  //   ovf?: [n, dmg] (polish-1, 溢流: carries that did damage and the damage they did, the whole run; left out when 0)}
   // Sanitized like the rest: unknown fields dropped, strings trimmed, lists capped; an entry without a key is dropped.
   function str(x, n) { return typeof x === 'string' ? x.slice(0, n || LOG_STR) : typeof x === 'number' && Number.isFinite(x) ? String(x).slice(0, n || LOG_STR) : ''; }
   function time(x) { x = Math.floor(Number(x)); return Number.isFinite(x) && x > 0 ? Math.min(x, 1e14) : 0; } // ms since 1970
@@ -173,6 +174,8 @@
     if (death) out.death = death;
     const fights = Array.isArray(e.fights) ? e.fights.map(cleanFight).filter(Boolean).slice(-LOG_FIGHTS) : [];
     if (fights.length) out.fights = fights;
+    const ovf = Array.isArray(e.ovf) ? [nat(e.ovf[0]), nat(e.ovf[1])] : null;
+    if (ovf && (ovf[0] || ovf[1])) out.ovf = ovf;
     return out;
   }
   // a list of entries -> clean, one per key (the first one wins), the newest LOG_CAP by `at` (stable: ties keep order)
@@ -193,6 +196,7 @@
       act: run.act || 1, floor: run.floor || 0, endless: run.endless ? run.endlessDepth || 0 : 0,
       turns: (run.turns || 0) + (live ? cs.turn || 0 : 0), hp: result === 'lost' ? 0 : run.hp, maxHp: run.maxHp, gold: run.gold,
       deck: deckTokens(run.deck), relics: run.relics || [], death, fights,
+      ovf: live && G.Run.addOverflow ? G.Run.addOverflow(run.ovf, cs) : run.ovf,
     });
   }
   // record a run's battle report once (by run key) -> true when it was added (the caller commits)
@@ -531,6 +535,7 @@
     // already owns stay out of the lists (they are the player's). -> true when run.locked / run.lockedRelics changed.
     relockRun(run) {
       if (!run || run.over) return false;
+      if (run.daily) return false; // daily-1: a daily run is always fully unlocked (docs/design/daily.md §2.4)
       const deck = new Set((run.deck || []).map((c) => c && c.id)), own = new Set(run.relics || []);
       const nl = Meta.lockedCards().filter((id) => !deck.has(id)), nr = Meta.lockedRelics().filter((id) => !own.has(id));
       const same = (a, b) => Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
@@ -552,7 +557,7 @@
     },
     // everything the player can see in a run right now: the deck + the cards on offer (reward / shop / starter pick)
     recordRun(run) {
-      if (!run) return [];
+      if (!run || run.daily) return []; // daily-1: daily runs never touch meta progress (docs/design/daily.md §3.3)
       const ids = (run.deck || []).map((c) => c && c.id);
       const p = run.pending;
       if (p && p.payload) {
@@ -570,7 +575,7 @@
     // goes on; its report comes when the endless run ends (a death, 结束本局), even though finishRun dedupes by then.
     finishRun(run, result, cs) {
       const none = { cards: [], relics: [], schools: [], groups: [] };
-      if (!run || run.seed == null) return none;
+      if (!run || run.seed == null || run.daily) return none; // daily-1: no counters, unlocks, battle report
       // dedupe key: run.uid (set at new game, acceptance-m4 S4: seeds alone can repeat); old saves fall back to the seed
       const st = S(), key = runKey(run);
       const ended = run.over === 'won' || run.over === 'lost' ? run.over : result === 'lost' ? 'lost' : null;
@@ -646,7 +651,7 @@
     // to the menu reveal. (Metas from 11857ec that counted abandons in runs can't be told apart: left as they are.)
     abandonRun(run) {
       const none = { cards: [], relics: [], schools: [], groups: [] };
-      if (!run || run.seed == null || run.over) return none;
+      if (!run || run.seed == null || run.over || run.daily) return none;
       const st = S(), key = runKey(run);
       // runlog: an abandoned run (an endless run too, already settled at 「继续 · 无尽」) is reported as 'quit'
       const logged = logRun(st, run, 'quit');
@@ -665,9 +670,10 @@
     // -> {depth, school, best, schoolBest, newBest, newSchoolBest}
     recordEndless(run) {
       const st = S();
-      const depth = run && run.endless ? nat(run.endlessDepth) : 0;
+      const depth = run && run.endless && !run.daily ? nat(run.endlessDepth) : 0;
       const school = run ? runSchool(run) : null;
       const out = { depth, school, best: st.endlessBest, schoolBest: (school && st.endlessBy[school]) || 0, newBest: false, newSchoolBest: false };
+      if (run && run.daily) return out; // daily-1: no endless record, no battle report
       // runlog: an ended endless run (end screen: a death or 结束本局) gets its battle report here too (once per run)
       if (run && (run.over === 'won' || run.over === 'lost') && logRun(st, run, run.over)) commit();
       if (!depth) return out;

@@ -33,11 +33,21 @@
   // route(): run.over -> end; pending kind -> its screen (combat restarts the fight from the saved encounter);
   // nothing pending on the boss node -> act transition; otherwise the map.
   const STATS_KEY = 'neon-runstats-v1';
+  // daily-ui (docs/design/daily.md §3.4, §6.1): a daily run keeps its own stats (same format + the run id), so the normal
+  // run's stats are never reset by a daily seed
+  const DAILY_STATS_KEY = 'neon-daily-stats-v1';
+  const statsKey = (run) => (run && run.daily ? DAILY_STATS_KEY : STATS_KEY);
   function loadStats(run) {
-    try { const s = JSON.parse(localStorage.getItem(STATS_KEY) || 'null'); if (s && run && s.seed === run.seed) return s; } catch (e) { /* ignore */ }
-    return { seed: run ? run.seed : 0, kills: 0, best: 0, fights: 0, elites: 0, bosses: 0, cards: 0 };
+    try {
+      const s = JSON.parse(localStorage.getItem(statsKey(run)) || 'null');
+      if (s && run && s.seed === run.seed && (!run.daily || s.id === run.daily.id)) return s;
+    } catch (e) { /* ignore */ }
+    const out = { seed: run ? run.seed : 0, kills: 0, best: 0, fights: 0, elites: 0, bosses: 0, cards: 0 };
+    if (run && run.daily) out.id = run.daily.id;
+    return out;
   }
-  function saveStats() { try { localStorage.setItem(STATS_KEY, JSON.stringify(Flow.stats)); } catch (e) { /* ignore */ } }
+  function saveStats() { try { localStorage.setItem(statsKey(Flow.run), JSON.stringify(Flow.stats)); } catch (e) { /* ignore */ } }
+  const todayKey = () => G.Daily.dateKey(Date.now());
   const Flow = G.Flow = {
     run: null, stats: null, last: null,
     metaSettled: true,  // false while the claude.ai cloud meta is still being merged in (initCloudSave)
@@ -53,6 +63,37 @@
       Flow.route();
       return Flow.run;
     },
+    // daily-ui (docs/design/daily.md §2.6, §3.4, §6.3): today's daily run. Official when today has no result yet (status
+    // 'new'; G.DailyStore.begin writes `open`), otherwise practice; a practice run plays the problem stored in days[today]
+    // (A32), or today's problem when there is none ('clock'). An unfinished official run of an earlier day ('stale') is
+    // settled at its progress first (the intro screen asked). The daily slot is overwritten (a saved practice run is gone,
+    // 重新练习). No run.uid: run.daily.id is the run's id (A3).
+    newDaily() {
+      const today = todayKey();
+      let st = G.DailyStore.status(today, G.Save.loadDaily());
+      if (st === 'stale' || st === 'running') { G.DailyStore.recover(today, null); st = G.DailyStore.status(today, null); }
+      const day = G.DailyStore.day(today);
+      let spec;
+      if (st === 'new') spec = Object.assign(G.Daily.spec(today), { practice: false });
+      else if (day && day.sc && day.r && day.bo) {
+        spec = G.Daily.spec(today, { school: day.sc, rules: day.r, boss: day.bo });
+        if (Number.isInteger(day.dh)) spec.Dh = day.dh;
+        spec.practice = true;
+      } else spec = Object.assign(G.Daily.spec(today), { practice: true });
+      Flow.run = G.Run.newRun(spec.seed, { daily: spec });
+      G.DailyStore.begin(Flow.run);
+      Flow.stats = loadStats(Flow.run); saveStats();
+      Flow.route();
+      return Flow.run;
+    },
+    // the saved daily run (继续挑战 / 继续练习 / 继续 {M}月{D}日的挑战)
+    resumeDaily() {
+      const run = G.Save.loadDaily();
+      if (!run) { G.Screens.go('menu'); return null; }
+      Flow.run = run; Flow.stats = loadStats(run);
+      Flow.route({ resumed: true });
+      return run;
+    },
     resume() {
       const run = G.Save.load();
       if (!run) { G.Screens.go('menu'); return null; }
@@ -66,7 +107,7 @@
       ctx = ctx || {};
       if (!run) return G.Screens.go('menu');
       // codex: the deck and whatever is on offer (reward / shop / starter pick) count as seen
-      if (G.Meta && !run.over) { try { G.Meta.recordRun(run); } catch (e) { /* never block the flow */ } }
+      if (G.Meta && !run.over && !run.daily) { try { G.Meta.recordRun(run); } catch (e) { /* never block the flow */ } }
       if (run.over) return G.Screens.go('end', Object.assign({ result: run.over }, ctx));
       const p = run.pending;
       if (!p) {
@@ -107,6 +148,9 @@
       saveStats();
       const res = G.Run.finishCombat(run, cs);
       Flow.last = res;
+      // daily-ui (§3.4): open.cur = the score if the run were quit now; the day's boss beaten ends the run (no reward)
+      if (run.daily && G.DailyStore) { try { G.DailyStore.checkpoint(run); } catch (e) { /* the record must never block the flow */ } }
+      if (res.daily && res.victory) return G.Screens.go('end', { result: 'won' });
       if (res.lost) return G.Screens.go('end', { result: 'lost' });
       return G.Screens.go('reward', { res, fresh: true });
     },

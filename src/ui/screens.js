@@ -394,8 +394,20 @@
   }
 
   // ---------- card drawing helpers ----------
+  // daily-ui (docs/design/daily.md §3.4, A29): on a 减费 day every card face out of combat (reward, shop, deck, card
+  // detail) resolves with the run's costCut, like the in-combat instances (combat.js makeCard)
+  let ccRun = null, ccCut = 0;
+  function runCostCut() {
+    const r = G.Flow && G.Flow.run;
+    if (r !== ccRun) { ccRun = r; ccCut = 0; try { if (r && r.daily && G.Daily) ccCut = G.Daily.mods(r).costCut || 0; } catch (e) { ccCut = 0; } }
+    return ccCut;
+  }
   function cardDef(card) {
-    try { return G.Cards && G.Cards.resolve ? G.Cards.resolve(card) : G.Data.cards[card.id]; } catch (e) { return null; }
+    try {
+      if (!(G.Cards && G.Cards.resolve)) return G.Data.cards[card.id];
+      const cut = card && card.costCut == null ? runCostCut() : 0;
+      return G.Cards.resolve(cut ? Object.assign({}, card, { costCut: cut }) : card);
+    } catch (e) { return null; }
   }
   function drawCardAt(g, card, cx, cy, w, h, o) {
     o = o || {};
@@ -583,7 +595,9 @@
       UI.text(g, String(o.gold != null ? o.gold : run.gold), hx + 18, gy + 0.5, 13 * gs, '#ffe14a', 'left', '900');
       // endless-1: an endless run reads 「无尽 · 第 N 战」 (the boss fight it is at) instead of act / floor
       const ef = run.endless && G.Run.endlessFight ? G.Run.endlessFight(run) : 0;
-      UI.text(g, ef ? UI.endlessLabel(run) : '第 ' + run.act + ' 幕 · ' + (run.floor || 0) + '/' + ((G.Balance && G.Balance.map && G.Balance.map.floors) || 12) + ' 层', hx + 70, gy + 0.5, 11, ef ? '#ff7ad0' : 'rgba(200,210,255,0.75)', 'left', ef ? '900' : '700');
+      // daily-ui (§7.3): a daily run reads 「每日 · n/10 层」, a practice run 「练习 · n/10 层」
+      if (run.daily) UI.text(g, (run.daily.practice ? '练习' : '每日') + ' · ' + (run.floor || 0) + '/' + ((G.Daily && G.Daily.MAP && G.Daily.MAP.floors) || 10) + ' 层', hx + 70, gy + 0.5, 11, run.daily.practice ? '#9aa3c8' : '#ff9a3c', 'left', '800');
+      else UI.text(g, ef ? UI.endlessLabel(run) : '第 ' + run.act + ' 幕 · ' + (run.floor || 0) + '/' + ((G.Balance && G.Balance.map && G.Balance.map.floors) || 12) + ' 层', hx + 70, gy + 0.5, 11, ef ? '#ff7ad0' : 'rgba(200,210,255,0.75)', 'left', ef ? '900' : '700');
       // deck button (left of the speaker toggle)
       const dp = UI.pops.deck != null ? UI.t - UI.pops.deck : 9;
       const dk = o.deckCount != null ? o.deckCount : run.deck.length;
@@ -1009,6 +1023,11 @@
       return !!(r && !r.over && G.Screens.currentName === 'act' && r.act >= ((G.Balance && G.Balance.acts) || 3));
     },
     canQuit() { return !!(G.Flow && G.Flow.run && RUN_SCREENS[G.Screens.currentName]); },
+    // 「今日规则：{好处名} ＋ {代价名}」
+    dailyRules(run) {
+      const R = (G.Data && G.Data.dailyRules) || {}, ids = (run.daily && run.daily.rules) || [];
+      return '今日规则：' + ids.map((id) => (R[id] ? R[id].name : id)).join(' ＋ ');
+    },
     update(dt) { Pause.t += dt || 0; UI.t += dt || 0; },
     draw(g) {
       const L = UI.L(), st = L.safe ? L.safe.top : 0;
@@ -1020,11 +1039,14 @@
       const quit = Pause.canQuit();
       // endless-1: a cleared run (endless) ends as a victory: 「结束本局」 instead of 放弃本局
       const won = quit && (!!(G.Flow.run && G.Flow.run.cleared && !G.Flow.run.over) || Pause.finalPrompt());
-      const pw = L.W - 48, ph = quit ? 482 : 418, px = 24, py = Math.max(st + 64, (L.H - ph) / 2 - 10);
+      // daily-ui (§7.3): a daily run shows the day's rules under the title
+      const dr = quit && G.Flow.run.daily ? Pause.dailyRules(G.Flow.run) : '';
+      const pw = L.W - 48, ph = (quit ? 482 : 418) + (dr ? 22 : 0), px = 24, py = Math.max(st + 64, (L.H - ph) / 2 - 10);
       g.translate(L.W / 2, py + ph / 2); g.scale(0.9 + 0.1 * k, 0.9 + 0.1 * k); g.translate(-L.W / 2, -(py + ph / 2));
       UI.panel(g, px, py, pw, ph, '#44eeff');
       UI.neonText(g, quit ? '暂 停' : '设 置', L.W / 2, py + 32, 24, '#44eeff');
       let y = py + 62;
+      if (dr) { UI.text(g, dr, L.W / 2, py + 60, 12, '#ffcf9a', 'center', '800'); y += 22; }
       UI.button(g, 'p:resume', px + 16, y, pw - 32, 52, '继续游戏', { primary: true, color: '#44eeff', size: 17 });
       y += 66;
       const A = G.Audio;
@@ -1058,7 +1080,11 @@
       y += 74;
       if (quit) {
         if (won) UI.button(g, 'p:quit', px + 16, y, pw - 32, 48, Pause.confirm ? '再点一次：确认结束本局' : '结束本局（算胜利）', { color: '#ffe14a', size: 15, primary: Pause.confirm });
-        else UI.button(g, 'p:quit', px + 16, y, pw - 32, 48, Pause.confirm ? '再点一次：确认放弃本局' : '放弃本局', { color: '#ff3b5c', size: 15, primary: Pause.confirm });
+        else {
+          // daily-ui (§7.3): an official daily run is scored at its progress when given up
+          const dq = G.Flow.run.daily && !G.Flow.run.daily.practice;
+          UI.button(g, 'p:quit', px + 16, y, pw - 32, 48, Pause.confirm ? '再点一次：确认放弃本局' : dq ? '放弃本局（按目前进度计分）' : '放弃本局', { color: '#ff3b5c', size: dq && !Pause.confirm ? 14 : 15, primary: Pause.confirm });
+        }
         y += 56;
       }
       const footS = '若没有声音：关闭手机侧边的静音开关';
@@ -1103,6 +1129,16 @@
         if (fr && fr.cleared && !fr.over && G.Run.endRun && G.Run.endRun(fr).ok) {
           A.play('victory');
           G.Flow.route({ result: 'won', ended: true });
+          return;
+        }
+        // daily-ui (§3.4, A11): a daily run never reaches meta. Official: scored at the fights finished so far (the fight
+        // in progress does not count); practice: 练习 · 不计分. Either way the end screen shows the result.
+        if (fr && fr.daily) {
+          try { if (G.DailyStore) G.DailyStore.settle(fr, 'quit'); } catch (e) { /* never block quitting */ }
+          try { G.Save.clear(fr); } catch (e) { /* ignore */ }
+          fr.over = 'lost'; fr.dailyQuit = true; fr.pending = null;
+          A.play('defeat');
+          G.Flow.route({ result: 'lost', dailyQuit: true });
           return;
         }
         // an abandoned run counts as a quit (G.Meta.abandonRun, acceptance-m5a-2 S2-1): st.quits + 1, never st.runs, never

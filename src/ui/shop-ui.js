@@ -42,7 +42,7 @@
 
   UI.screen('shop', {
     run,
-    enter() { S.t = 0; S.flash = {}; const r = run(); if (G.Meta && r) { try { G.Meta.recordRun(r); } catch (e) { /* codex only */ } } },
+    enter() { S.t = 0; S.flash = {}; const r = run(); if (G.Meta && r && !r.daily) { try { G.Meta.recordRun(r); } catch (e) { /* codex only */ } } },
     update(dt) { S.t += dt; },
     draw(g, L) {
       const r = run(), sh = shop();

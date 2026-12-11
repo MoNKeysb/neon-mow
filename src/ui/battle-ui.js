@@ -347,7 +347,7 @@
     const px = G.Canvas.px();
     const hk = hl ? '|h' + (hl.cost ? 'c' : '') + (hl.parts || []).map(b => (b ? 1 : 0)).join('') : '';
     // ns1a: an evolving card's face changes with its level (name suffix, text, range icon)
-    const key = def.id + '|' + (def.upgraded ? 1 : 0) + '|' + w + '|' + px.toFixed(3) + hk + (def.level ? '|L' + def.level : '') + (def.powerStacks ? '|S' + def.powerStacks : ''); // ovf1: stack-dependent key line
+    const key = def.id + '|' + (def.upgraded ? 1 : 0) + '|' + w + '|' + px.toFixed(3) + hk + (def.level ? '|L' + def.level : '') + (def.powerStacks ? '|S' + def.powerStacks : '') + '|c' + def.cost; // ovf1: stack-dependent key line; daily-ui: the cost (减费 cuts it, A29)
     if (faceCache[key]) return faceCache[key];
     const pad = 8;
     const cv = G.Canvas.makeCanvas((w + pad * 2) * px, (h + pad * 2) * px);
@@ -1026,7 +1026,7 @@
   // One pip per point of energy, in the strip canvas.js reserves for them (L.pips: top of the player row, over the
   // end-turn button, PIP_CLEAR below the board; no other display is drawn there, tests/e2e/energy-pips.e2e.js). The
   // top-bar orb stays as it is.
-  //   base pips  = G.ENERGY_PER_TURN (energy refills to it each turn; there is no max-energy field)
+  //   base pips  = cs.energyPerTurn (G.ENERGY_PER_TURN; a daily 超频 day 4): energy refills to it each turn
   //   lit        = the shown energy (the orb's number, FX model); spent pips stay as dim outlines
   //   extra      = energy above the per-turn amount (energy cards / relics): additional, brighter pips (warm rim)
   //   selected / dragged card: the pips it would spend pulse with a white ring; 减少闪光: no pulse, they are dimmed
@@ -1050,7 +1050,7 @@
     const r0 = Lr.pips;
     if (!r0 || !S.cs) return null;
     const r = { x: r0.x + TRAY_PAD, y: r0.y + TRAY_PAD, w: r0.w - TRAY_PAD * 2, h: r0.h - TRAY_PAD * 2 }; // room for the tray rim
-    const base = Math.max(0, G.ENERGY_PER_TURN | 0);
+    const base = Math.max(0, (S.cs.energyPerTurn != null ? S.cs.energyPerTurn : G.ENERGY_PER_TURN) | 0); // daily-ui: 超频 4 (A30)
     const m = FX().model;
     const e = Math.max(0, Math.floor(m.energy || 0)); // same number as the top-bar orb
     const sv = S.selected != null ? viewOf(S.selected) : null;

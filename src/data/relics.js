@@ -459,7 +459,7 @@
     },
   });
   power({
-    id: 'overflow', name: '溢流', text: '单体牌击杀：溢出+其满血传后方，每多 1 层 +50%。',
+    id: 'overflow', name: '溢流', text: '单体牌击杀：溢出+满血同列后传，每多 1 层 +50%。',
     // only kills by a played point-cell card's single-target damage (info.single) or by a carry (info.overflow = depth);
     // ovf1: stacks multiply every hop (G.Effects.overflowMul: x1 / x1.5 / x2 / x2.5 cap, G.Balance.overflow)
     hooks: {

@@ -194,7 +194,12 @@
     let t = null;
     for (let r = at.row - 1; r >= 0 && !t; r--) t = G.Board.get(cs.board, at.col, r);
     G.Combat.emit(cs, 'overflow', { from: { col: at.col, row: at.row }, to: t ? { col: t.col, row: t.row } : null, uid: t ? t.uid : null, amount });
-    if (t) G.Combat.dealDamage(cs, t, amount, Object.assign(hitCtx(ctx), { overflow: n }));
+    if (!t) return;
+    // polish-1 runlog (战报 溢流): a record only, nothing reads it in the rules. n = carries that did damage, dmg = shield +
+    // hp the target really lost (the overkill passes on and is counted on the next hop, not twice).
+    const before = Math.max(0, t.shield || 0) + Math.max(0, t.hp);
+    const done = Math.min(G.Combat.dealDamage(cs, t, amount, Object.assign(hitCtx(ctx), { overflow: n })), before);
+    if (done > 0 && cs.stats) { const o = cs.stats.ovf || (cs.stats.ovf = { n: 0, dmg: 0 }); o.n++; o.dmg += done; }
   };
   // ovf1: carry multiplier for n stacks of 溢流 = 1 + stackBonus x (n - 1), at most maxMul (1 / 1.5 / 2 / 2.5 / 2.5 ...)
   function overflowMul(stacks) {
@@ -823,9 +828,15 @@
     obj[parts[parts.length - 1]] = deepClone(v);
   }
 
-  // resolve({id, upgraded}) -> card data merged with its `upgrade` block. Never mutates G.Data.
+  // resolve({id, upgraded, costCut?}) -> card data merged with its `upgrade` block. Never mutates G.Data.
+  // daily-rules 减费: an instance with costCut costs that much less when its (upgraded) cost is >= the rule's costMin
+  // (G.Data.dailyRules.b_discount.mod, 2): 2 -> 1, 3 -> 2; 0 / 1 cost unchanged.
   // upgrade = { cost?, text?, name?, exhaust?, ..., effects? (full replacement), patch?: {'0.amount': 9, '1.jumps': 3} }
   const ROMAN = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ', 'Ⅷ'];
+  function costCutMin() {
+    const r = G.Data.dailyRules && G.Data.dailyRules.b_discount;
+    return (r && r.mod && r.mod.costMin) || 2;
+  }
   G.Cards = {
     ROMAN,
     resolve(card) {
@@ -859,6 +870,7 @@
           out.name = out.name + ROMAN[lvl - 1];
         }
       }
+      if (card.costCut && typeof out.cost === 'number' && out.cost >= costCutMin()) out.cost -= card.costCut;
       out.upgraded = !!card.upgraded;
       return out;
     },

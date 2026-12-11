@@ -20,6 +20,10 @@
   };
   const S = { scroll: 0, target: null, drag: null, t: 0, entering: null, intro: 0, tip: null };
   const PAD_TOP = 132, PAD_BOT = 96, BOSS_GAP = 30, MIN_DX = 54;
+  // a daily run pins a 50 px title band (「每日挑战 · 第 n 层」 + rules) over the top of the map: give the content that
+  // much more room above the boss so the band never covers the boss node or its 「首领」 sign (release review N1)
+  const DAILY_BAND = 50;
+  function padTop(r) { return PAD_TOP + (r && r.daily ? DAILY_BAND : 0); }
 
   function region(L) {
     const r = run();
@@ -31,8 +35,8 @@
   // row spacing: fit the whole act on tall screens, never below 60: the type label under a reachable node
   // (node centre + 22..34) must clear the dashed ring of the node one row below (ring top = rowH - 22) - playtest-2 N-a
   const ROW_MIN = 60;
-  function rowH(L, r) { return Math.max(ROW_MIN, Math.min(70, Math.floor((region(L).h - PAD_TOP - PAD_BOT) / maxRow(r)))); }
-  function contentH(r) { const L = UI.L(); return PAD_TOP + maxRow(r) * rowH(L, r) + PAD_BOT + BOSS_GAP; }
+  function rowH(L, r) { return Math.max(ROW_MIN, Math.min(70, Math.floor((region(L).h - padTop(r) - PAD_BOT) / maxRow(r)))); }
+  function contentH(r) { const L = UI.L(); return padTop(r) + maxRow(r) * rowH(L, r) + PAD_BOT + BOSS_GAP; }
   // x per node: slot position + small jitter, then pushed apart inside its row so two node centres are >= MIN_DX
   // apart (48px hit boxes never overlap; order inside the row is kept, so edges don't start crossing)
   let xCache = null, xKey = '';
@@ -155,7 +159,8 @@
       dg.addColorStop(0, 'rgba(120,0,30,0.38)'); dg.addColorStop(0.45, 'rgba(60,0,40,0.14)'); dg.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = dg; g.fillRect(0, rg.top, L.W, rg.h);
       // act watermark at the top of the content
-      UI.neonText(g, '第 ' + r.act + ' 幕 · ' + ['霓虹外环', '数据深层', '核心塔'][(r.act - 1) % 3], L.W / 2, topP.y - 94, 15, '#ff5ad8');
+      // (a daily run has no watermark: its pinned title band already says 每日挑战, and the two overlapped - N1)
+      if (!r.daily) UI.neonText(g, '第 ' + r.act + ' 幕 · ' + ['霓虹外环', '数据深层', '核心塔'][(r.act - 1) % 3], L.W / 2, topP.y - 94, 15, '#ff5ad8');
       // edges
       const pos = {};
       for (const n of r.map.nodes) pos[n.id] = nodePos(L, r, n, S.scroll);
@@ -240,6 +245,22 @@
       fg.addColorStop(0, 'rgba(8,6,24,0.9)'); fg.addColorStop(1, 'rgba(8,6,24,0)');
       g.fillStyle = fg; g.fillRect(0, rg.top, L.W, 24);
       UI.header(g, L, r);
+      // daily-ui (§7.3): 「每日挑战 · 第 n 层」 (n = run.floor, as the header / the menu count floors) + the day's rules;
+      // a practice run carries a 练习 tag
+      if (r.daily) {
+        const y0 = rg.top, tg = g.createLinearGradient(0, y0, 0, y0 + 50);
+        tg.addColorStop(0, 'rgba(8,6,24,0.92)'); tg.addColorStop(0.75, 'rgba(8,6,24,0.75)'); tg.addColorStop(1, 'rgba(8,6,24,0)');
+        g.fillStyle = tg; g.fillRect(0, y0, L.W, 50);
+        const title = '每日挑战 · 第 ' + (r.floor || 0) + ' 层';
+        UI.text(g, title, L.W / 2, y0 + 14, 14, '#ff9a3c', 'center', '900');
+        UI.text(g, G.DailyUI.ruleNames(r.daily.rules), L.W / 2, y0 + 32, 12, 'rgba(225,230,255,0.85)', 'center', '700');
+        if (r.daily.practice) {
+          g.font = G.font(14, '900');
+          const tx = L.W / 2 + g.measureText(title).width / 2 + 10;
+          UI.rr(g, tx, y0 + 5, 40, 18, 9); g.fillStyle = 'rgba(154,163,200,0.25)'; g.fill(); g.strokeStyle = '#9aa3c8'; g.lineWidth = 1; g.stroke();
+          UI.text(g, '练习', tx + 20, y0 + 14.5, 11, '#e0e4ff', 'center', '900');
+        }
+      }
       // legend (bottom strip): icon + name for every node type
       {
         const ly = rg.bot - 24, n = LEGEND.length, w = (L.W - 16) / n;
@@ -271,8 +292,8 @@
         const k = S.intro > 1.3 ? (1.6 - S.intro) / 0.3 : Math.min(1, S.intro / 0.4);
         g.save(); g.globalAlpha = Math.max(0, k);
         g.fillStyle = 'rgba(8,4,20,0.75)'; g.fillRect(0, L.H * 0.4 - 40, L.W, 80);
-        UI.neonText(g, '第 ' + r.act + ' 幕', L.W / 2, L.H * 0.4 - 6, 30, '#ff33aa');
-        UI.text(g, ['霓虹外环', '数据深层', '核心塔'][(r.act - 1) % 3], L.W / 2, L.H * 0.4 + 24, 13, 'rgba(220,228,255,0.85)');
+        UI.neonText(g, r.daily ? '每日挑战' : '第 ' + r.act + ' 幕', L.W / 2, L.H * 0.4 - 6, 30, r.daily ? '#ff9a3c' : '#ff33aa');
+        UI.text(g, r.daily ? G.DailyUI.ruleNames(r.daily.rules) : ['霓虹外环', '数据深层', '核心塔'][(r.act - 1) % 3], L.W / 2, L.H * 0.4 + 24, 13, 'rgba(220,228,255,0.85)');
         g.restore();
       }
     },

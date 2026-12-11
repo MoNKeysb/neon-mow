@@ -21,6 +21,7 @@
     const c = { uid: nextUid(cs), id, upgraded: !!upgraded };
     const d = G.Data.cards[id];
     if (d && d.evolve) c.evo = (cs.evo && cs.evo[id]) || 1; // ns1a 演化弹头: the battle's shared level for this id
+    if (cs.costCut) c.costCut = cs.costCut; // daily-rules 减费: G.Cards.resolve takes it off cards costing >= 2
     return c;
   }
   function enemies(cs) { return G.Board.enemies(cs.board); }
@@ -646,14 +647,16 @@
     resetBudget(cs);
     cs.turn++;
     if (cs.turn > 1) cs.block = 0; // block from onCombatStart survives into turn 1
-    cs.energy = G.ENERGY_PER_TURN;
+    if (cs.energyTurns && cs.turn > cs.energyTurns) { cs.energyPerTurn = G.ENERGY_PER_TURN; cs.energyTurns = 0; } // daily-sim: 超频 ends after turn 3
+    cs.energy = cs.energyPerTurn != null ? cs.energyPerTurn : G.ENERGY_PER_TURN; // daily-rules: 超频 4
     cs.combo = 0;
     cs.turnCardsPlayed = 0; // N16 per:'cardsPlayed'
     cs.lock = null;         // N17: lock and temporary unit atk last until the next player turn
     cs.unitTempAtk = 0;
     emit(cs, 'turnStart', { turn: cs.turn, block: cs.block });
     emit(cs, 'energy', { value: cs.energy });
-    drawCards(cs, cs.turn === 1 ? Math.max(G.DRAW_PER_TURN, cs._innate || 0) : G.DRAW_PER_TURN);
+    const per = cs.drawPerTurn != null ? cs.drawPerTurn : G.DRAW_PER_TURN; // daily-rules: 灵感 6 / 手紧 4
+    drawCards(cs, cs.turn === 1 ? Math.max(per, cs._innate || 0) : per);
     // balance-4 "顺延": energy / draw earned outside the player phase (effects.js ops.energy / ops.draw) land now
     const co = cs.carry;
     if (co && (co.energy > 0 || co.draw > 0)) {
@@ -792,6 +795,17 @@
       },
       _uid: 0, _killQueue: [], _resolving: false, _hookDepth: 0, _round: null, _pendingWaveStart: 0,
     };
+    // daily-rules (docs/design/daily.md §3.2): energy / draw per turn, the rule hooks (hooks.js), 减费 on every card
+    // instance (makeCard). A normal run: the G constants, no daily hooks, no costCut.
+    const dm = run.daily && G.Daily ? G.Daily.mods(run) : null;
+    cs.energyPerTurn = G.ENERGY_PER_TURN + ((dm && dm.energy) || 0);
+    // daily-sim (docs/design/daily.md §4.1 实作调整): 超频's +energy lasts the first energyTurns turns of the fight only
+    if (dm && dm.energy && dm.energyTurns) cs.energyTurns = dm.energyTurns;
+    cs.drawPerTurn = G.DRAW_PER_TURN + ((dm && dm.draw) || 0);
+    if (dm) {
+      cs.daily = dm.hooks.slice();
+      if (dm.costCut) cs.costCut = dm.costCut;
+    }
     resetBudget(cs);
     begin(cs, run);
     // playtest-1 S3: the run's own pending combat is journaled (see journal below); a saved journal is replayed now.
@@ -845,7 +859,7 @@
   // ---------- journal: mid-combat reload (playtest-1 S3) ----------
   // Bump RULES_VERSION whenever a change can make the same (run, encounter, log) play out differently (cards, enemies,
   // relics, combat rules): saved journals from other versions are dropped and the fight restarts (acceptance-m4 M1).
-  const RULES_VERSION = 'bal2b'; // bal2b: balance-2 round 2 (docs/advisor/2026-12-07-balance2-round2.md) - gravity defence (引力屏障 4/6, 撞击装甲 cap 3), 溢流 carry + victim max hp (G.Balance.overflow.killShare 1); bal2: school balance round 2 (docs/design/balance-2.md) - laser L-b (蓄能 7 格挡, 镜面护盾 10/13, 虹光炮 28), endless 攻城巨像 stagger 10%, 溢流 1 cost (upgraded 0) + innate; ovf1-g: 溢流 stacks (ovf1, docs/design/overflow-stack.md) merged with boss1-g; ovf1: 溢流 stacks multiply every carry, on top of boss1-r; boss1-g: endless 攻城巨像 without armour (bossTune.endless.dropTraits) and its endless constant (docs/decisions.md 2026-12-07 引力无尽回落); boss1-r: endless growth back to the live hp 1.15 / atk 1.08 with recalibrated per-boss constants (docs/decisions.md 2026-12-07); boss1-n: bosses (boss1-e) merged with ns1a (ns1a-e1: 5 novel cards); boss1-e: bosses-1 merged with endless-1 (endless pool from G.Bosses), advisor package F; boss1: boss pool for acts 1-2 with per-act tuning, 霓虹君王 (act 3), 攻城巨像; end1: endless boss chain; m5c: harvest stacks, lightning
+  const RULES_VERSION = 'daily1'; // daily1: daily challenge rule effects (docs/design/daily.md §3.2: cs.energyPerTurn / drawPerTurn, costCut, daily rule hooks, boss patternAtk); normal fights play as in bal2b; bal2b: balance-2 round 2 (docs/advisor/2026-12-07-balance2-round2.md) - gravity defence (引力屏障 4/6, 撞击装甲 cap 3), 溢流 carry + victim max hp (G.Balance.overflow.killShare 1); bal2: school balance round 2 (docs/design/balance-2.md) - laser L-b (蓄能 7 格挡, 镜面护盾 10/13, 虹光炮 28), endless 攻城巨像 stagger 10%, 溢流 1 cost (upgraded 0) + innate; ovf1-g: 溢流 stacks (ovf1, docs/design/overflow-stack.md) merged with boss1-g; ovf1: 溢流 stacks multiply every carry, on top of boss1-r; boss1-g: endless 攻城巨像 without armour (bossTune.endless.dropTraits) and its endless constant (docs/decisions.md 2026-12-07 引力无尽回落); boss1-r: endless growth back to the live hp 1.15 / atk 1.08 with recalibrated per-boss constants (docs/decisions.md 2026-12-07); boss1-n: bosses (boss1-e) merged with ns1a (ns1a-e1: 5 novel cards); boss1-e: bosses-1 merged with endless-1 (endless pool from G.Bosses), advisor package F; boss1: boss pool for acts 1-2 with per-act tuning, 霓虹君王 (act 3), 攻城巨像; end1: endless boss chain; m5c: harvest stacks, lightning
   // A combat started from the run's own pending combat (G.Combat.start(run, run.pending.payload.encounter)) appends every
   // accepted action to run.pending.payload.log and saves the run right away:
   //   ['p', handIndex] / ['p', handIndex, col, row]   playCard        ['e'] endTurn        ['w'] debugWin
@@ -869,8 +883,12 @@
     const j = cs._journal;
     if (!j || !j.run.pending || j.run.pending.payload !== j.payload) return; // combat already finished
     j.payload.check = checkOf(cs);
-    if (cs.status === 'lost') {
-      G.Save.clear();
+    if (cs.status === 'lost' && j.run.daily) {
+      // daily-1: only the daily slot; a daily run never reaches meta. Settled by G.DailyStore (when it is there).
+      G.Save.clear(j.run);
+      if (G.DailyStore && G.DailyStore.settle) { try { G.DailyStore.settle(j.run, 'lost', cs); } catch (e) { /* the record must never break combat */ } }
+    } else if (cs.status === 'lost') {
+      G.Save.clear(j.run);
       // acceptance-m4 S6: settle the run's meta progress now, not only when the results screen shows up 2 s later
       // (the app may be closed during the defeat animation). finishRun dedupes, so the results screen call is safe.
       // runlog: cs goes along so the battle report has the killing hit and this last fight (finishCombat has not run yet)

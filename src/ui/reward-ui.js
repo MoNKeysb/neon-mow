@@ -35,7 +35,7 @@
       S.p = p; S.rsel = -1; S.relicSkipped = false; S.phaseT = 0; S.taken = -1;
       S.gold0 = r && p && S.fresh ? r.gold - (p.gold || 0) : (r ? r.gold : 0);
       S.goldT = 0; S.goldStep = 0;
-      if (G.Meta && r) { try { G.Meta.recordRun(r); } catch (e) { /* codex only */ } }  // the offered cards count as seen
+      if (G.Meta && r && !r.daily) { try { G.Meta.recordRun(r); } catch (e) { /* codex only */ } }  // the offered cards count as seen
       if (p && p.relic && S.fresh) setTimeout(() => G.Audio.play('relic'), 350);
     },
     update(dt) {
@@ -224,7 +224,7 @@
     S.p = p;  // keep drawing it after takeCard clears run.pending
     const res = G.Run.takeCard(r, id);
     if (!res.ok) return;
-    if (G.Meta) G.Meta.recordSeen([id]);
+    if (G.Meta && !r.daily) G.Meta.recordSeen([id]);  // daily-ui: a daily run never touches the codex
     G.Audio.play('pick');
     const x = lay.cx(i), y = lay.cy - 10;
     UI.flyCard(card, x, y, lay.cw, lay.ch);

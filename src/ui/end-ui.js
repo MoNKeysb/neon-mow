@@ -321,6 +321,10 @@
     run,
     enter(ctx) {
       const r = run();
+      // daily-ui (docs/design/daily.md §3.4, §7.4): a daily run never reaches meta (no finishRun, no unlock reveal, no
+      // 下一批解锁); its own results screen settles it in G.DailyStore (src/ui/daily-ui.js)
+      S.daily = !!(r && r.daily && G.DailyUI);
+      if (S.daily) return G.DailyUI.end.enter(r, ctx || {});
       S.t = 0; S.confT = 0; S.stamped = false; S.ticks = 0; S.rated = false;
       // endless-1: a cleared run is a victory however it ended (dying in endless, 结束, 结束本局)
       S.won = (ctx && ctx.result === 'won') || (r && r.over === 'won') || !!(r && r.cleared);
@@ -346,6 +350,7 @@
       if (S.nUnlocks) S.rv = Reveal.create(S.unlocks);
     },
     update(dt) {
+      if (S.daily) return G.DailyUI.end.update(dt);
       S.t += dt;
       const L = UI.L(), st = L.safe ? L.safe.top : 0, ty = st + Math.max(90, L.H * 0.14);
       if (!S.stamped && S.t >= STAMP) {
@@ -364,6 +369,7 @@
       if (S.complete && !S.completeStamped && S.t >= REVEAL_AT - 0.4) { S.completeStamped = true; G.Audio.play('stamp'); }
     },
     draw(g, L) {
+      if (S.daily) { const dr = run(); if (dr && dr.daily) G.DailyUI.end.draw(g, L, dr); return; }
       const r = run(), st0 = G.Flow && G.Flow.stats || {};
       UI.backdrop(g, L, S.won ? '#ffe14a' : '#ff3b5c', UI.t);
       const st = L.safe ? L.safe.top : 0, sb = L.safe ? L.safe.bottom : 0;
@@ -463,9 +469,10 @@
       }
       if (S.rv && !S.rv.closed && S.t >= REVEAL_AT) { UI.layer = 2; Reveal.draw(g, L, S.rv); UI.layer = 0; }
     },
-    onTap(x, y) { if (S.rv && !S.rv.closed && S.t >= REVEAL_AT) Reveal.skip(S.rv, L0()); },
+    onTap(x, y) { if (S.daily) return; if (S.rv && !S.rv.closed && S.t >= REVEAL_AT) Reveal.skip(S.rv, L0()); },
     onButton(id, b) {
       const r = run();
+      if (S.daily) return G.DailyUI.end.onButton(id, r);
       if (id.startsWith('rv:')) return Reveal.button(S.rv, id, b);
       if (id === 'again') { G.Audio.play('pick'); G.Flow.newGame(); }
       else if (id === 'menu') { G.Audio.play('click'); G.Flow.run = null; G.Screens.go('menu'); }

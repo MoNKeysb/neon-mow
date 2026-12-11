@@ -21,6 +21,17 @@
       for (let i = 0; i < 14; i++) M.drift.push(newDrift(true));
       M.settings = loadSettings();
       M.rv = null; M.rvKey = null;
+      // daily-ui (docs/design/daily.md §3.4, §6.4, §7.1): settle an official daily run whose save is gone, remember the
+      // largest date seen (clock state), then the 每日挑战 button's subtitle for today's state
+      M.recovered = null; M.dailySub = '';
+      if (G.DailyStore && G.Daily) {
+        try {
+          const today = G.Daily.dateKey(Date.now());
+          M.recovered = G.DailyStore.recover(today, G.Save.loadDaily());
+          G.DailyStore.touchMaxKey(today);
+          M.dailySub = dailySub(today);
+        } catch (e) { M.dailySub = ''; }
+      }
     },
     update(dt) {
       M.t += dt;
@@ -84,14 +95,19 @@
       UI.neonText(g, '荣耀的传说', 0, 0, 54, '#ff33aa');
       g.globalAlpha = 1;
       g.restore();
-      UI.text(g, 'LEGEND  OF  GLORY', L.W / 2, ty + 40, 13, Col.rgba('#44eeff', 0.9), 'center', '900');
-      UI.text(g, '成群敌人压下来，用范围牌一口气割掉', L.W / 2, ty + 66, 13, 'rgba(210,220,255,0.75)', 'center', '600');
+      // daily-ui (§3.6): game text is 简 / 繁 only - the English subtitle is gone, the tagline moves up
+      UI.text(g, '成群敌人压下来，用范围牌一口气割掉', L.W / 2, ty + 44, 13, 'rgba(210,220,255,0.75)', 'center', '600');
       // endless-1: the endless record (most endless bosses one run beat)
       const eb = G.Meta && G.Meta.stats ? G.Meta.stats().endlessBest || 0 : 0;
-      if (eb > 0) UI.text(g, '无尽纪录：击败 ' + eb + ' 个首领', L.W / 2, ty + 88, 12, '#ffe14a', 'center', '800');
-      // buttons
-      const bw = 250, bx = (L.W - bw) / 2;
-      let by = Math.max(ty + 110, L.H - sb - 304);
+      if (eb > 0) UI.text(g, '无尽纪录：击败 ' + eb + ' 个首领', L.W / 2, ty + 66, 12, '#ffe14a', 'center', '800');
+      // daily-ui (§6.4): an official daily run settled on the way in (its save was gone)
+      if (M.recovered && M.t < 10) UI.text(g, '上次的正式挑战已按进度结算：' + M.recovered.s + ' 分', L.W / 2, ty + 88, 12, '#ff9a3c', 'center', '800');
+      // buttons (§7.1: the 每日挑战 row is 52 + 10, 46 + 10 when L.H < 720; the bottom margin stays 56)
+      // daily-ui: on a small frame the button is 46 tall, but never under the 44 CSS px touch minimum when 48 or less
+      // reaches it (a 360-wide phone: 48); on frames where even 48 cannot (320 wide) it stays 46 like §7.1 says
+      const bw = 250, bx = (L.W - bw) / 2, small = L.H < 720, minTap = 44 / (L.scale || 1);
+      const dh = !small ? 52 : minTap <= 48 ? Math.max(46, Math.ceil(minTap - 0.01)) : 46;
+      let by = Math.max(ty + 110, L.H - sb - (304 + dh + 10));
       const s = M.save;
       if (s) {
         UI.button(g, 'continue', bx, by, bw, 62, '继续', { primary: true, color: '#44eeff', size: 20, sub: (s.endless ? UI.endlessLabel(s) : '第 ' + s.act + ' 幕 · 第 ' + (s.floor || 0) + ' 层') + ' · 生命 ' + s.hp + '/' + s.maxHp });
@@ -101,6 +117,8 @@
         UI.button(g, 'new', bx, by, bw, 62, '新游戏', { primary: true, color: '#ff33aa', size: 20, sub: '9 张初始牌 + 1 张流派牌' });
       }
       by += s ? 66 : 76;
+      UI.button(g, 'daily', bx, by, bw, dh, '每日挑战', { color: '#ff9a3c', size: small ? 16 : 17, sub: M.dailySub || '' });
+      by += dh + 10;
       const rf = G.FX && G.FX.reduceFlash != null ? !!G.FX.reduceFlash : !!(M.settings && M.settings.reduceFlash);  // the pause menu can change it too
       // bottom row (thumb zone): codex (with a red dot for unseen unlocks) + reduce flash
       const cw = 146, fw = bw - cw - 10;
@@ -123,7 +141,7 @@
       const hw = (bw - 10) / 2;
       UI.button(g, 'export', bx, by, hw, 48, '导出存档', { color: '#7dff8a', size: 14 });
       UI.button(g, 'import', bx + hw + 10, by, hw, 48, '导入存档', { color: '#ffe14a', size: 14 });
-      UI.text(g, 'v' + (G.VERSION || '1'), L.W - 10, L.H - sb - 10, 10, 'rgba(150,160,200,0.4)', 'right', '600');
+      UI.text(g, '版本 ' + (G.VERSION || 1), L.W - 10, L.H - sb - 10, 10, 'rgba(150,160,200,0.4)', 'right', '600');
       drawLangToggle(g, L, st);
       if (M.rv && !M.rv.closed) { UI.layer = 2; G.EndReveal.draw(g, L, M.rv); UI.layer = 0; }
     },
@@ -149,6 +167,7 @@
               G.Flow.newGame();
             } });
         } else { G.Audio.play('pick'); G.Flow.newGame(); }
+      } else if (id === 'daily') { G.Audio.play('select'); G.Screens.go('daily', {});
       } else if (id === 'codex') { G.Audio.play('select'); G.Screens.go('codex', { from: 'menu' });
       } else if (id === 'flash') {
         M.settings = Object.assign(loadSettings(), { reduceFlash: !(G.FX && G.FX.reduceFlash != null ? G.FX.reduceFlash : M.settings && M.settings.reduceFlash) });
@@ -157,6 +176,17 @@
       } else if (id === 'import') { G.Audio.play('select'); Backup.openImport(); }
     },
   });
+
+  // daily-ui (§7.1): the 每日挑战 subtitle of a §6.3 state
+  function dailySub(today) {
+    const slot = G.Save.loadDaily();
+    const st = G.DailyStore.status(today, slot);
+    if (st === 'clock') return '今天只能练习';
+    if (st === 'running') return '进行中 · 第 ' + ((slot && slot.floor) || 0) + ' 层';
+    if (st === 'stale') { const o = G.DailyStore.data.open; return G.DailyUI.md(o ? o.d : slot.daily.date) + '的挑战未完成'; }
+    if (st === 'done' || st === 'practice') { const d = G.DailyStore.day(today); return '今日 ' + (d ? d.s : 0) + ' 分'; }
+    return G.DailyUI.ruleNames(G.Daily.spec(today).rules);
+  }
 
   // ---------------- save backup dialog (DOM: the code must be selectable / pasteable) ----------------
   // Export: the code (G.Save.Backup) goes to the clipboard; when the clipboard is refused (e.g. inside the claude.ai
@@ -369,7 +399,7 @@
   }
   UI.screen('starter', {
     run,
-    enter() { S.sel = -1; S.done = 0; S.enterT = 0; const r = run(); if (G.Meta && r) { try { G.Meta.recordRun(r); } catch (e) { /* codex only */ } } },
+    enter() { S.sel = -1; S.done = 0; S.enterT = 0; const r = run(); if (G.Meta && r && !r.daily) { try { G.Meta.recordRun(r); } catch (e) { /* codex only */ } } },
     update(dt) {
       S.enterT += dt;
       if (S.done > 0) { S.done -= dt; if (S.done <= 0) G.Flow.route(); }

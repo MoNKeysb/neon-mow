@@ -188,7 +188,11 @@
   // opts (m5a, optional): {locked, lockedRelics, ensure} from G.Meta.runOpts(): locked starters are not offered (a school
   // that is not unlocked yet), run.locked / run.lockedRelics are written, `ensure` is put among the choices
   // (ensureStarter). Without opts every starter of G.Balance.starterPool can be offered (sim, tests).
+  // daily-1 (docs/design/daily.md §3.2): opts.daily = G.Daily.spec(key) (+ practice) makes a daily run: run.daily is in
+  // the run from the start (so its first save goes to the daily slot), the daily map (G.Daily.MAP), no meta locks (other
+  // opts ignored), no starter choice: the day's school starter is in the deck at once.
   function newRun(seed, opts) {
+    if (opts && opts.daily) return newDailyRun(seed, opts.daily);
     const B = G.Balance;
     const rng = G.RNG.create(seed);
     const run = {
@@ -207,6 +211,39 @@
     if (opts && opts.ensure && !lockedStart.has(opts.ensure)) ensureStarter(run, opts.ensure);
     run.rngState = rng.getState();
     for (const id of B.startRelics) addRelic(run, id);
+    G.Save.save(run);
+    return run;
+  }
+  // run.daily = {date, seed, school, rules: [boon, bane], boss, half, pBoss, Dh, practice, id, log}; id = seed:Date.now()
+  // (settle dedupe), log = one [type, won, turns, kills, roster] per finished combat (finishCombat)
+  function newDailyRun(seed, sp) {
+    const B = G.Balance;
+    const rng = G.RNG.create(seed);
+    const run = {
+      seed, rngState: 0, act: 1, floor: 0,
+      hp: B.startHp, maxHp: B.startHp, gold: B.startGold,
+      deck: B.startDeck.map((id) => ({ id, upgraded: false })),
+      relics: [], relicState: {},
+      map: G.Map.generate(rng, 1, G.Daily.MAP), nodeId: null, visited: [], pending: null,
+      removals: 0, seenEvents: [], seenCards: {}, over: null, actFights: 0,
+      locked: [], lockedRelics: [],
+      daily: {
+        date: sp.date, seed, school: sp.school, rules: (sp.rules || []).slice(), boss: sp.boss, half: sp.half,
+        pBoss: sp.pBoss, Dh: sp.Dh, practice: !!sp.practice, id: seed + ':' + Date.now(), log: [],
+      },
+    };
+    const starter = (B.starterPool || []).find((id) => G.Data.cards[id] && G.Data.cards[id].school === sp.school);
+    if (starter) run.deck.push({ id: starter, upgraded: false });
+    run.starterSchool = sp.school;
+    run.rngState = rng.getState();
+    for (const id of B.startRelics) addRelic(run, id);
+    // daily-rules: start rules (no rng). 玻璃大炮: max hp x maxHpMul rounded up, full hp; 馈赠: the school's relic
+    const m = G.Daily.mods(run);
+    if (m.maxHpMul != null) { run.maxHp = Math.max(1, Math.ceil(run.maxHp * m.maxHpMul)); run.hp = run.maxHp; }
+    if (m.startRelic) {
+      const R = G.Data.dailyRules || {};
+      for (const id of m.rules) if (R[id] && R[id].relicBySchool) addRelic(run, R[id].relicBySchool[sp.school]);
+    }
     G.Save.save(run);
     return run;
   }
@@ -263,8 +300,29 @@
       const fresh = pool.filter((e) => !e.boss || !run.bossesSeen.includes(e.boss));
       if (fresh.length) pool = fresh;
     }
+    // daily-1: the day's boss only (every player meets the same boss, whatever the path)
+    if (type === 'boss' && run.daily && run.daily.boss) {
+      const day = pool.filter((e) => e.boss === run.daily.boss);
+      if (day.length) pool = day;
+    }
     const enc = clone(rng.pick(pool));
     enc.scale = clone(G.Balance.actScale[run.act] || { hp: 1, atk: 1 });
+    if (run.daily) {
+      // daily-1: the daily base hp (G.Daily.BASE); roster = the kill score cap of normal / elite fights (G.Daily.score)
+      // daily-rules: 硬皮 enemyHp, 凶暴 enemyAtk (+ boss pattern attacks, never shields: scale.patternAtk, bosses.js value),
+      // 蜂拥 hordeMotes x hordeId at the end of the first wave of every combat (counted in the roster)
+      const m = G.Daily.mods(run);
+      enc.scale.hp = enc.scale.hp * G.Daily.baseHp(run.daily.school) * m.enemyHp;
+      const ba = G.Daily.baseAtk(run.daily.school);
+      enc.scale.atk = (enc.scale.atk || 1) * ba * m.enemyAtk;
+      enc.scale.patternAtk = ba * m.enemyAtk;
+      if (m.hordeMotes > 0 && enc.waves && enc.waves[0]) {
+        const w0 = enc.waves[0];
+        w0.enemies = (w0.enemies || []).slice();
+        for (let i = 0; i < m.hordeMotes; i++) w0.enemies.push(m.hordeId || 'mote');
+      }
+      enc.roster = G.Daily.roster(enc);
+    }
     return enc;
   }
 
@@ -357,6 +415,15 @@
     return Object.assign({ enc: f.enc, act: f.act, type: f.type, ef: f.ef }, cs.death ? clone(cs.death) : { source: 'unknown', turn: cs.turn || 0 });
   }
 
+  // polish-1 (战报 溢流): run.ovf [carries, damage] plus this fight's cs.stats.ovf (G.Effects ops.overflow) -> a new pair,
+  // or the old value when the fight had no carry (undefined stays undefined: runs without 溢流 carry no field)
+  function addOverflow(ovf, cs) {
+    const o = cs && cs.stats && cs.stats.ovf;
+    if (!o || !(o.n > 0)) return ovf;
+    const a = Array.isArray(ovf) ? ovf : [0, 0];
+    return [(a[0] || 0) + o.n, (a[1] || 0) + (o.dmg || 0)];
+  }
+
   // After a combat (needs pending combat and a finished cs): writes hp/relicState back.
   // Won -> {ok, gold, cardChoices, upgraded:[bool], relic?, boss?, victory?}; gold and relic are granted now, the card
   // via takeCard. Lost -> run.over = 'lost', save cleared. Invalid call -> {ok:false, gold:0, cardChoices:[]}.
@@ -369,17 +436,33 @@
     const fight = fightInfo(run, cs);
     run.fights = (Array.isArray(run.fights) ? run.fights : []).concat([fight]).slice(-FIGHTS_KEPT);
     run.turns = (run.turns || 0) + (cs.turn || 0);
+    const ovf = addOverflow(run.ovf, cs);
+    if (ovf) run.ovf = ovf;
     run.hp = Math.max(0, Math.min(run.maxHp, cs.hp));
     run.relicState = clone(cs.relicState || {});
+    const type = run.pending.payload.type || 'fight';
+    // daily-1: every finished combat goes into the score log: [type 'f' | 'e' | 'b', won, turns, kills, roster]
+    if (run.daily) {
+      const enc = run.pending.payload.encounter || {};
+      (run.daily.log || (run.daily.log = [])).push([type[0], cs.status === 'won' ? 1 : 0, cs.turn || 0,
+        (cs.stats && cs.stats.kills) || 0, enc.roster != null ? enc.roster : G.Daily.roster(enc)]);
+    }
     if (cs.status !== 'won') {
       run.death = deathInfo(run, cs);
       run.hp = 0;
       run.over = 'lost';
       run.pending = null;
-      G.Save.clear();
+      G.Save.clear(run);
       return { ok: true, gold: 0, cardChoices: [], lost: true };
     }
-    const type = run.pending.payload.type || 'fight';
+    // daily-1: the day's boss beaten ends the run (no boss reward, no boss relic, no next act); the daily slot is cleared
+    if (run.daily && type === 'boss') {
+      run.over = 'won';
+      run.cleared = true;
+      run.pending = null;
+      G.Save.clear(run);
+      return { ok: true, victory: true, daily: true, gold: 0, cardChoices: [] };
+    }
     const B = G.Balance;
     const res = useRng(run, (rng) => {
       const cr = G.Rewards.cardReward(run, rng, type);
@@ -601,6 +684,7 @@
     const B = G.Balance;
     const cur = currentNode(run);
     const pk = pendingKind(run);
+    if (run.daily) return { ok: false }; // daily-1: one act, the boss win already ended the run
     if (run.over || !cur || cur.type !== 'boss' || (pk && pk !== 'reward')) return { ok: false };
     if (run.act >= B.acts && opts && opts.endless) {
       run.cleared = true;
@@ -622,7 +706,7 @@
       run.over = 'won';
       run.cleared = true;
       run.pending = null;
-      G.Save.clear();
+      G.Save.clear(run);
       return { ok: true, victory: true };
     }
     run.act++;
@@ -639,17 +723,17 @@
 
   // endless-1: end a cleared run here (pause 「结束本局」 in endless, mid-fight too): a victory, save cleared.
   function endRun(run) {
-    if (!run || run.over || !run.cleared) return { ok: false };
+    if (!run || run.daily || run.over || !run.cleared) return { ok: false };
     run.over = 'won';
     run.pending = null;
-    G.Save.clear();
+    G.Save.clear(run);
     return { ok: true, victory: true };
   }
 
   G.Run = {
     newRun, chooseStarter, ensureStarter, availableNodes, enterNode, finishCombat, takeCard, takeRelic, leaveNode, rest, resolveEvent, nextAct,
     openChest, addRelic, useRng, currentNode, pickEvent, pickEncounter, eventOps, runOps,
-    endlessScale, endlessPool, endlessBosses, pickEndlessBoss, endlessFight, endRun, bossKey, fightInfo, deathInfo, FIGHTS_KEPT,
+    endlessScale, endlessPool, endlessBosses, pickEndlessBoss, endlessFight, endRun, bossKey, fightInfo, deathInfo, addOverflow, FIGHTS_KEPT,
     registerEventOp(op, fn) { eventOps[op] = fn; },
   };
 })();

@@ -35,7 +35,7 @@
   // ---- elite (§2.2) ----
   add({ id: 'hive_queen', name: '母巢女王', tier: 'elite', hp: 55, atk: 4, traits: ['slow', 'spawner', 'split'],
     spawnId: 'mote', spawnCount: 2, spawnMax: 10, splitInto: 'shard', splitCount: 4,
-    shape: 'hex', color: '#b6ff00', size: 1.5, hint: '下个敌方回合会生成时显示"+2"；长按显示剩余次数',
+    shape: 'hex', color: '#5dff7a', size: 1.5, hint: '下个敌方回合会生成时显示"+2"；长按显示剩余次数',
     text: '每 2 回合前进 1 格；每回合结束时在身边生成 2 个光点（最多 10 个）；死亡时裂成 4 个碎片。' });
   add({ id: 'juggernaut', name: '推土机', tier: 'elite', hp: 60, atk: 9, traits: ['armored', 'freezeResist', 'pushImmune', 'crusher'],
     armor: 1, freezeResist: 1, shape: 'square', color: '#ff6a00', size: 1.5, hint: '长按：会碾碎前方普通怪',

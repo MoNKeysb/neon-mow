@@ -38,7 +38,7 @@
   const GRAV = SCHOOL.gravity || '#c46bff'; // m5a gravity violet
   const LASER = SCHOOL.laser || '#ff3d9a'; // m5b laser neon pink
   const CELL_T = 0.035; // m5b laser: seconds the light needs per cell step (hits land when the light reaches them)
-  const BEAM_TAIL = { kill: 1, combo: 1, relicTrigger: 1, prism: 1, prismFade: 1, power: 1, energy: 1, draw: 1, block: 1, heal: 1, shuffle: 1, handFull: 1, discard: 1 };
+  const BEAM_TAIL = { kill: 1, combo: 1, relicTrigger: 1, dailyTrigger: 1, prism: 1, prismFade: 1, power: 1, energy: 1, draw: 1, block: 1, heal: 1, shuffle: 1, handFull: 1, discard: 1 };
   function newAction(source, target, color, school) { return { source, target, color, school: school || '', hits: 0, kills: 0, dmg: 0, tier: -1, big: false, hs: 0 }; }
   const HITSTOP_PER_ACTION = 0.2; // total freeze-frame budget for one card / enemy turn (keeps plays <= ~1.5s)
   function emptyModel() {
@@ -286,7 +286,7 @@
   const BASE = {
     waveStart: 0.45, push: 0.03, cardPlayed: 0.1, status: 0, burnTick: 0.02, kill: 0, combo: 0, explode: 0, shatter: 0,
     enemyAttack: 0.13, playerHit: 0.12, block: 0.08, heal: 0.06, shuffle: 0.04, power: 0.12, summon: 0.12, unitFire: 0.12,
-    turnStart: 0.25, enemyTurn: 0.35, won: 0.3, lost: 0.3, relicTrigger: 0.05, draw: 0, discard: 0, energy: 0, combatStart: 0,
+    turnStart: 0.25, enemyTurn: 0.35, won: 0.3, lost: 0.3, relicTrigger: 0.05, dailyTrigger: 0.05, draw: 0, discard: 0, energy: 0, combatStart: 0,
     gravity: 0.08, collide: 0.02, wellSpawn: 0.25, wellTick: 0.12, wellCollapse: 0.3, // m5a gravity
     prism: 0.04, prismFade: 0.02, // m5b laser (beam timing comes from annotate)
     mirror: 0.16, overflow: 0.12, evolve: 0.08, // ns1a 全息投影 / 溢流 / 演化弹头
@@ -1358,6 +1358,19 @@
       if (same) { same.n = (same.n || 1) + 1; same.str = name + ' ×' + same.n; same.t = Math.min(same.t, 0.2); return; }
       const t = addText(Lr.player.x, Lr.player.y - 50 - live.length * 16, name, { size: 12, color: '#ffe14a', life: 1.1 });
       if (t) { t.relic = ev.relic; t.x = Lr.player.x; }
+    },
+    // daily-ui: a daily rule doing something (汲取 heal, 失血 loss): the relic trigger's light text, in the rule's colour
+    // (boon green, bane red); no flash
+    dailyTrigger(ev) {
+      const d = G.Data && G.Data.dailyRules && G.Data.dailyRules[ev.rule];
+      const Lr = L(), key = 'daily:' + ev.rule;
+      G.Audio.play('relicPing');
+      const name = (d ? d.name : ev.rule) + ' 触发';
+      const live = texts.filter((t) => t.relic && t.t < t.life * 0.7);
+      const same = live.find((t) => t.relic === key);
+      if (same) { same.n = (same.n || 1) + 1; same.str = name + ' ×' + same.n; same.t = Math.min(same.t, 0.2); return; }
+      const t = addText(Lr.player.x, Lr.player.y - 50 - live.length * 16, name, { size: 12, color: d && d.kind === 'bane' ? '#ff7a9a' : '#7dff8a', life: 1.1 });
+      if (t) { t.relic = key; t.x = Lr.player.x; }
     },
     won() {
       FX.model.status = 'won';

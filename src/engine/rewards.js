@@ -205,7 +205,9 @@
       cardChoices.push(id); skip.add(id);
     }
     markSeen(run, cardChoices);
-    const p = type === 'boss' ? 0 : (B.rewardUpgrade[run.act] || 0);
+    // daily-rules 淬炼: a daily run's mods.rewardUpgrade replaces the act's chance
+    const dm = run.daily && G.Daily ? G.Daily.mods(run) : null;
+    const p = type === 'boss' ? 0 : dm && dm.rewardUpgrade != null ? dm.rewardUpgrade : (B.rewardUpgrade[run.act] || 0);
     const upgraded = cardChoices.map((id) => p > 0 && !!G.Data.cards[id].upgrade && rng.chance(p));
     return { cardChoices, upgraded };
   }
