@@ -138,9 +138,9 @@
   if (!browser) { G.Measure3D = api; return; }
 
   // ---------- in the page ----------
-  function load() { try { const d = JSON.parse(localStorage.getItem(KEY) || 'null'); return d && d.v === 1 && d.b ? d : null; } catch (e) { return null; } }
+  function load() { try { const d = JSON.parse(G.LocalStore.getItem(KEY) || 'null'); return d && d.v === 1 && d.b ? d : null; } catch (e) { return null; } }
   let data = load();
-  function save() { try { if (data) localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { /* storage full / blocked */ } }
+  function save() { try { if (data) G.LocalStore.setItem(KEY, JSON.stringify(data)); } catch (e) { /* storage full / blocked */ } }
   const M3 = () => G.Model3D || null;
   const safe = (f, d) => { try { return f(); } catch (e) { return d; } };
   let installed = false, obs = null, cur = null, lastNow = null, frameNo = 0, launchRec = null, prebakeSynced = 0;
@@ -306,7 +306,7 @@
       uninstall();
       save();
     },
-    clear() { uninstall(); data = null; Measure.on = false; try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } },
+    clear() { uninstall(); data = null; Measure.on = false; try { G.LocalStore.removeItem(KEY); } catch (e) { /* ignore */ } },
     // 「测预烤」 on the title, as model3d-prebake.e2e's KIT_TIMING does on the desktop: every 3D frame and the renderer
     // released, the cold start again (warm shader cache), then the 14 normal + elite models (35 frames) from prebake() to
     // all of them baked (wall), the sum of their build / frame task ms (busy), the longest task. The act plan is held

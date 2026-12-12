@@ -2,16 +2,19 @@
 // Rules: docs/content/balance.md §2.2, §2.5, §2.6. Numbers live in G.Balance (run.js).
 (function () {
   const RARITIES = ['common', 'uncommon', 'rare'];
-  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser'];
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser', 'time']; // time1: + time (E27)
   const TEST_ID = /^t[0-9]*_/; // engine-test fixtures (t_ / t2_ / t6_ ...) never show up in rewards or shops
 
   // Cards that can show up as rewards / in shops: not starter, not flagged noReward, and (when `act` is given) not
   // before the card's minAct. Optional rarity / school filters.
+  // time1: content of a set that is switched off (G.Balance.newSkills = false: the new-skills cards / relics) stays out
+  // of every pool; the sim uses it to compare against the old pools
+  function setOff(d) { return !!(d && d.set === 'time1' && G.Balance && G.Balance.newSkills === false); }
   function cardPool(rarity, school, act) {
     const out = [];
     for (const id of Object.keys(G.Data.cards)) {
       const c = G.Data.cards[id];
-      if (c.rarity === 'starter' || c.noReward || TEST_ID.test(id)) continue;
+      if (c.rarity === 'starter' || c.noReward || TEST_ID.test(id) || setOff(c)) continue;
       if (rarity && c.rarity !== rarity) continue;
       if (school && c.school !== school) continue;
       if (act != null && c.minAct && act < c.minAct) continue;
@@ -186,6 +189,22 @@
     return pool.length ? rng.pick(pool) : null;
   }
 
+  // 平衡调整第 1 轮 (docs/design/new-skills.md): the new-skills cards made the old schools' pools 20-33% bigger, so each
+  // of a school's own cards came up that much less often in the main-school slot (sim: locking a school's new cards
+  // gave it +7 to +14 points). The slot's chance grows with the pool: mainSchoolSlot x (cards of the main school on
+  // offer now / those of them that are not new-skills cards), at most 1. A school with no new card on offer (the
+  // content switched off or locked) and a school that is all new (时间) keep mainSchoolSlot: the rng stream of a run
+  // with that content locked is the old one (one rng.chance either way).
+  function mainSlotChance(run, main) {
+    const B = G.Balance;
+    if (!B.poolGrowth || !main) return B.mainSchoolSlot;
+    const skip = lockedCards(run);
+    const pool = cardPool(null, main, null).filter((id) => !skip.has(id));
+    const old = pool.filter((id) => G.Data.cards[id].set !== 'time1').length;
+    if (!old || old === pool.length) return B.mainSchoolSlot;
+    return Math.min(1, B.mainSchoolSlot * pool.length / old);
+  }
+
   function cardReward(run, rng, type) {
     const B = G.Balance;
     const w = rarityWeights(type, run.act);
@@ -198,7 +217,7 @@
     if (first) { cardChoices.push(first); skip.add(first); }
     for (let i = cardChoices.length; i < B.cardChoices; i++) {
       let school = null;
-      if (i === 0 && main && rng.chance(B.mainSchoolSlot)) school = main;
+      if (i === 0 && main && rng.chance(mainSlotChance(run, main))) school = main;
       else if (i === 1 && second && rng.chance(B.secondSchoolSlot || 0)) school = second; // slot 2 leans to the mix-in school
       const id = pickCard(rng, w, school, skip, run.act, run.seenCards, bias);
       if (!id) break;
@@ -213,12 +232,32 @@
   }
   function cardChoices(run, rng, type) { return cardReward(run, rng, type).cardChoices; }
 
+  // 平衡调整第 1 轮 (docs/design/new-skills.md): a style relic (def.needs, src/data/relics.js) is only offered once the deck
+  // holds G.Balance.relicFeedMin cards that feed it; without it ~2.5 of a run's ~8 relics were dead slots. needs entries:
+  // an effect op, '#id' = that card, '@school' = a card of that school, 'retain' = a card with 保留. No rng is used, and
+  // only new-skills relics carry needs, so runs with that content locked roll exactly as before.
+  function relicFed(run, id) {
+    const def = G.Data.relics[id];
+    const need = def && def.needs;
+    const min = G.Balance.relicFeedMin || 0;
+    if (!need || !need.length || min <= 0) return true;
+    let n = 0;
+    for (const c of (run && run.deck) || []) {
+      const d = G.Data.cards[c.id];
+      if (!d) continue;
+      const ok = need.some((x) => (x[0] === '#' ? c.id === x.slice(1) : x[0] === '@' ? d.school === x.slice(1)
+        : x === 'retain' ? !!(d.retain || (c.upgraded && d.upgrade && d.upgrade.retain)) : (d.effects || []).some((e) => e.op === x)));
+      if (ok && ++n >= min) return true;
+    }
+    return false;
+  }
+
   // Unowned relic. rarity: fixed ('boss', ...) or null to roll G.Balance.relicRarity. opts.tilt: chance to restrict the
   // pool to the main school + neutral. Falls back to any unowned non-boss relic (any relic when asking for 'boss').
   function randomRelic(run, rng, rarity, opts) {
     const owned = new Set(run.relics);
     const lockedR = new Set(run.lockedRelics || []);
-    const all = Object.keys(G.Data.relics).filter((id) => !owned.has(id) && !lockedR.has(id) && !TEST_ID.test(id));
+    const all = Object.keys(G.Data.relics).filter((id) => !owned.has(id) && !lockedR.has(id) && !TEST_ID.test(id) && !setOff(G.Data.relics[id]) && relicFed(run, id));
     const r = rarity || G.Map.weightedPick(rng, G.Balance.relicRarity);
     const main = opts && opts.tilt ? mainSchool(run) : null;
     const tilt = main && rng.chance(opts.tilt);
@@ -246,8 +285,8 @@
     const count = schoolCounts(run);
     const start = starterSchool(run);
     const lockedR = new Set(run.lockedRelics || []);
-    const all = Object.keys(G.Data.relics).filter((id) => G.Data.relics[id].rarity === 'boss' && !run.relics.includes(id) && !lockedR.has(id) && !TEST_ID.test(id));
-    const fits = (id) => { const s = G.Data.relics[id].school; return !s || s === 'neutral' || s === start || count[s] > 0; };
+    const all = Object.keys(G.Data.relics).filter((id) => G.Data.relics[id].rarity === 'boss' && !run.relics.includes(id) && !lockedR.has(id) && !TEST_ID.test(id) && !setOff(G.Data.relics[id]));
+    const fits = (id) => { const s = G.Data.relics[id].school; return (!s || s === 'neutral' || s === start || count[s] > 0) && relicFed(run, id); };
     const pool = all.filter(fits);
     const rest = all.filter((id) => !fits(id));
     const picks = [];
@@ -263,5 +302,5 @@
     return rng.int(range[0], range[1]);
   }
 
-  G.Rewards = { RARITIES, SCHOOLS, cardPool, openSchools, schoolBias, lockedCards, mainSchool, secondSchool, starterSchool, schoolCounts, bossRelics, pickCard, pickCards, freshWeight, markSeen, rarityWeights, cardReward, cardChoices, randomRelic, gold };
+  G.Rewards = { RARITIES, SCHOOLS, cardPool, openSchools, schoolBias, lockedCards, mainSchool, secondSchool, starterSchool, schoolCounts, bossRelics, pickCard, pickCards, freshWeight, markSeen, rarityWeights, cardReward, cardChoices, mainSlotChance, randomRelic, relicFed, gold };
 })();

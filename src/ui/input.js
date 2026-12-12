@@ -1,6 +1,8 @@
 // Unified pointer input (touch + mouse). Converts to logical coordinates and dispatches to the current screen:
 //   onDown/onMove/onUp (raw), then exactly one of: onLongPress (held 400ms without moving),
 //   onSwipe(dx,dy,x0,y0,x1,y1) (moved > 12px), onTap(x,y).
+// fixes2 #2: a long press replaces the tap only when the screen's onLongPress returned a truthy value (it really opened a
+// card / enemy / map node / codex card info). A hold of any length on an ordinary button still taps on release.
 (function () {
   const LONG_MS = 400, MOVE_TOL = 12;
   let active = null; // {id, x0, y0, x, y, t0, timer, long, moved}
@@ -81,8 +83,8 @@
     a.timer = setTimeout(() => {
       if (active !== a || a.moved) return;
       a.long = true;
-      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (err) { /* ignore */ } }
-      G.Screens.call('onLongPress', a.x, a.y);
+      a.handled = !!G.Screens.call('onLongPress', a.x, a.y);
+      if (a.handled && navigator.vibrate) { try { navigator.vibrate(12); } catch (err) { /* ignore */ } }
     }, LONG_MS);
     G.Screens.call('onDown', p.x, p.y);
   }
@@ -117,7 +119,7 @@
     if (a.swallow) return;
     I.lastInputAt = performance.now();
     G.Screens.call('onUp', p.x, p.y);
-    if (a.long) return;
+    if (a.long && a.handled) return;
     if (a.moved) G.Screens.call('onSwipe', p.x - a.x0, p.y - a.y0, a.x0, a.y0, p.x, p.y);
     else G.Screens.call('onTap', p.x, p.y);
   }

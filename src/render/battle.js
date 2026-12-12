@@ -318,11 +318,24 @@
       case 'heart': g.moveTo(0, s * 0.5); g.bezierCurveTo(-s * 0.9, -s * 0.1, -s * 0.35, -s * 0.75, 0, -s * 0.25); g.bezierCurveTo(s * 0.35, -s * 0.75, s * 0.9, -s * 0.1, 0, s * 0.5); g.fill(); break;
       case 'gold': g.moveTo(0, -s * 0.55); g.lineTo(s * 0.45, 0); g.lineTo(0, s * 0.55); g.lineTo(-s * 0.45, 0); g.closePath(); g.fill(); break;
       case 'sword': g.moveTo(-s * 0.45, s * 0.45); g.lineTo(s * 0.45, -s * 0.45); g.moveTo(-s * 0.45, s * 0.05); g.lineTo(-s * 0.05, s * 0.45); g.stroke(); break;
+      // time1 (new-skills v2.1 §6): 引信 bomb, 停摆 pause bars, 时间免疫 / 末日钟 clock, 封雷 caged bolt, 延后 / 倒带 ◀◀
+      case 'fuse': g.arc(-s * 0.08, s * 0.1, s * 0.4, 0, Math.PI * 2); g.fill(); g.beginPath(); g.moveTo(s * 0.18, -s * 0.2); g.quadraticCurveTo(s * 0.3, -s * 0.55, s * 0.55, -s * 0.5); g.stroke(); break;
+      case 'halt': g.fillRect(-s * 0.38, -s * 0.45, s * 0.26, s * 0.9); g.fillRect(s * 0.12, -s * 0.45, s * 0.26, s * 0.9); break;
+      case 'tguard': case 'clock': g.arc(0, 0, s * 0.46, 0, Math.PI * 2); g.moveTo(0, 0); g.lineTo(0, -s * 0.3); g.moveTo(0, 0); g.lineTo(s * 0.22, s * 0.08); g.stroke(); break;
+      case 'sealed': g.rect(-s * 0.45, -s * 0.5, s * 0.9, s); g.stroke(); g.beginPath(); g.moveTo(s * 0.1, -s * 0.36); g.lineTo(-s * 0.18, s * 0.04); g.lineTo(s * 0.04, s * 0.04); g.lineTo(-s * 0.1, s * 0.36); g.lineTo(s * 0.2, -s * 0.06); g.lineTo(0, -s * 0.06); g.closePath(); g.fill(); break;
+      case 'rewind': g.moveTo(-s * 0.55, 0); g.lineTo(-s * 0.05, -s * 0.42); g.lineTo(-s * 0.05, s * 0.42); g.closePath(); g.moveTo(0, 0); g.lineTo(s * 0.5, -s * 0.42); g.lineTo(s * 0.5, s * 0.42); g.closePath(); g.fill(); break;
     }
     g.restore();
   }
   const STATUS_COLOR = { burn: '#ff7a2a', freeze: '#9fe6ff', shock: '#c58bff', weak: '#a0a0c0' };
   const STATUS_KEYS = ['burn', 'freeze', 'shock', 'weak'];
+  // time1 (new-skills v2.1 §6): display-only states FX keeps in the status map (src/render/fx.js enemyTime, from cs on
+  // load): 引信 = turns left, 封雷 = stored lightning, 停摆 / 时间免疫 = no number (the faded clock = immune)
+  const TIME_COL = '#f6e3b4';
+  Object.assign(STATUS_COLOR, { fuse: '#ffb347', halt: TIME_COL, tguard: 'rgba(246,227,180,0.5)', sealed: '#b98cff' });
+  STATUS_KEYS.push('fuse', 'halt', 'tguard', 'sealed');
+  const STATUS_NONUM = { halt: 1, tguard: 1 };
+  const snum = (e, k) => (STATUS_NONUM[k] ? '' : String(e.status[k]));
   // polish-2: frozen = encased in ice. Blue cast on the sprite, a shape-matching ice shell slightly larger than it,
   // a sparkle running around the rim. (The cell keeps its frost outline + corners.)
   function drawIce(g, e, x, y, dw, logical, shape, rot, time, def) {
@@ -547,9 +560,10 @@
     g.restore();
   }
   // boss intent plate (pattern step): [name] [sword N] [summon xN] [shield N]
-  function intentPlate(g, L, x, y, it, color, time) {
+  function intentPlate(g, L, x, y, it, color, time, delayed) {
     const a = it.action || {};
     const parts = [];
+    if (delayed) parts.push({ k: 'rewind', v: '延后', c: TIME_COL }); // time1 E5: this move comes a turn late
     if (a.attack) parts.push({ k: 'sword', v: a.attack, c: '#ff5a78' });
     if (a.summon && a.summon.length) parts.push({ k: 'summon', v: '×' + a.summon.length, c: '#ff8af0' });
     if (a.shieldSelf) parts.push({ k: 'shield', v: a.shieldSelf, c: '#9fd4ff' });
@@ -567,7 +581,7 @@
     g.save();
     g.fillStyle = 'rgba(14,4,22,0.92)';
     g.beginPath(); g.roundRect ? g.roundRect(bx, by, w, h, 6) : g.rect(bx, by, w, h); g.fill();
-    g.strokeStyle = parts.length && parts[0].k === 'sword' ? '#ff3b5c' : color; g.lineWidth = 1.2 + fresh * 2; g.stroke();
+    g.strokeStyle = parts.some(p => p.k === 'sword') ? '#ff3b5c' : color; g.lineWidth = 1.2 + fresh * 2; g.stroke();
     let cy = by + h - 9;
     if (name) { outlined(g, name, bx + w / 2, by + 8, 10, '#ffe0f0', 'center'); }
     let cx = bx + (w - widths.reduce((a, b) => a + b, 0)) / 2 + 4;
@@ -651,7 +665,7 @@
     // status icons: [key, drawn width] (glyph + number: the rect the probe records), 18 px apart
     const stats = [];
     g.font = G.font(10, '800');
-    for (const k of STATUS_KEYS.concat(Object.keys(e.status).filter(k => !STATUS_COLOR[k]))) if (e.status[k] > 0) stats.push([k, 10.5 + g.measureText(String(e.status[k])).width + 1.5]);
+    for (const k of STATUS_KEYS.concat(Object.keys(e.status).filter(k => !STATUS_COLOR[k]))) if (e.status[k] > 0) stats.push([k, 10.5 + g.measureText(snum(e, k)).width + 1.5]);
     const dotsW = g.measureText('…').width;
     const pl = { cw, x, xs, xr, it, thr, warn, spawnN, atk, chipW, rightW, boss, tier, slotY, ext, rows: [] };
     const F = { rel: [] }, H = { rel: [] };
@@ -969,8 +983,8 @@
       const v = e.status[k];
       if (STATUS_COLOR[k]) glyph(g, k, ix + 5, ys, 10, STATUS_COLOR[k]);
       else glyph(g, 'gold', ix + 5, ys, 9, '#d8deff');
-      outlined(g, v, ix + 10.5, ys + 1, 10, '#ffffff', 'left');
-      if ((HP() && HP().on) || occ) { const tw = g.measureText(String(v)).width; lab(g, 'status-' + k, e.uid, ix, ys - 6, 10.5 + tw + 1.5, 12); }
+      if (!STATUS_NONUM[k]) outlined(g, v, ix + 10.5, ys + 1, 10, '#ffffff', 'left');
+      if ((HP() && HP().on) || occ) { g.font = G.font(10, '800'); const tw = g.measureText(snum(e, k)).width; lab(g, 'status-' + k, e.uid, ix, ys - 6, 10.5 + tw + 1.5, 12); }
     };
     if (boss) {
       for (const row of pl.rows) {
@@ -1026,7 +1040,7 @@
     }
     if (pl.it) {
       const iy = (pl.itRel.g === 'H' ? Ha : Fa) + pl.itRel.y;
-      const ib = intentPlate(g, L, x0, iy, pl.it, color, time);
+      const ib = intentPlate(g, L, x0, iy, pl.it, color, time, e.delayed || !!(R.previewDelay && R.previewDelay.has(e.uid)));
       lab(g, 'intent', e.uid, ib.x, ib.y, ib.w, ib.h);
     }
     if (model.lockUid === e.uid) {
@@ -1384,8 +1398,49 @@
     return { col: e.col, row: e.row, uid: e.uid, x: cx - w / 2, y: top, w, h: Math.max(4, bot - top) };
   }
 
+  // time1 E30 时间轨 (new-skills v2.1 §3.4): a capsule at the right end of the queue strip - 末日钟's face with its
+  // countdown on the left, then one ghost card per queued 重演 (at most 6). Only while either exists; dimmed while the
+  // combo counter (same corner, FX overlay) is up. Returns its rect (or null): R.timeTrack, for tests
+  function drawTimeTrack(g, L, model, time) {
+    R.timeTrack = null;
+    const q = L.queue, k = model.clock, rr = model.reruns || [];
+    if (!k && !rr.length) return null;
+    const n = Math.min(6, rr.length), h = 18, cy = q.y + q.h / 2;
+    g.font = G.font(10, '900');
+    const numW = k ? g.measureText(String(k.n)).width : 0;
+    const w = 6 + (k ? 16 + numW + (n ? 5 : 0) : 0) + (n ? n * 8 + 2 : 0) + 4;
+    const x = q.x + q.w - w - 2, y = cy - h / 2;
+    const comboUp = G.FX && G.FX.model && G.FX.model.combo >= 5 && G.FX.model.comboT < 2.5;
+    g.save();
+    g.globalAlpha = comboUp ? 0.25 : 1;
+    g.fillStyle = 'rgba(24,18,8,0.88)'; g.strokeStyle = 'rgba(246,227,180,0.7)'; g.lineWidth = 1;
+    g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, 8) : g.rect(x, y, w, h); g.fill(); g.stroke();
+    let cx = x + 6;
+    if (k) {
+      const pulse = Math.max(0, k.pulse || 0), r = 6.5 + pulse * 1.2, ccx = cx + 7;
+      g.strokeStyle = TIME_COL; g.lineWidth = 1.4;
+      g.beginPath(); g.arc(ccx, cy, r, 0, Math.PI * 2); g.stroke();
+      // the remaining time as a filled wedge, the hand at "now"
+      const frac = k.max > 0 ? Math.max(0, Math.min(1, k.n / k.max)) : 0, a0 = -Math.PI / 2;
+      g.fillStyle = 'rgba(246,227,180,0.35)';
+      g.beginPath(); g.moveTo(ccx, cy); g.arc(ccx, cy, r - 1.5, a0, a0 + frac * Math.PI * 2); g.closePath(); g.fill();
+      g.beginPath(); g.moveTo(ccx, cy); g.lineTo(ccx + Math.cos(a0 + frac * Math.PI * 2) * (r - 1.5), cy + Math.sin(a0 + frac * Math.PI * 2) * (r - 1.5)); g.stroke();
+      g.fillStyle = k.n <= 2 ? '#ffb0a0' : '#fff4dc'; g.textAlign = 'left'; g.textBaseline = 'middle';
+      g.fillText(String(k.n), cx + 16, cy + 0.5);
+      cx += 16 + numW + (n ? 5 : 0);
+    }
+    for (let i = 0; i < n; i++) {
+      const bob = Math.sin(time * 3 + i) * 0.6;
+      g.fillStyle = 'rgba(246,227,180,' + (0.35 + 0.1 * Math.sin(time * 4 + i)) + ')'; g.strokeStyle = TIME_COL; g.lineWidth = 0.8;
+      g.beginPath(); g.rect(cx + i * 8, cy - 5 + bob, 6, 10); g.fill(); g.stroke();
+    }
+    g.restore();
+    R.timeTrack = { x, y, w, h };
+    return R.timeTrack;
+  }
   const R = {
-    resolveEnemy, patternOf, prewarm, enemySprite, glyph, enemyPos, bodyPos, shapePath, STATUS_COLOR, unitSlot, crown, spriteBox, artBox, boxFirst,
+    timeTrack: null,
+    resolveEnemy, patternOf, prewarm, enemySprite, glyph, enemyPos, bodyPos, shapePath, STATUS_COLOR, STATUS_NONUM, unitSlot, crown, spriteBox, artBox, boxFirst,
     relicRect: null, powerRect: null, gridBuilds: 0,
     // the sprite boxes G.Layout.pickAt tries before the ground cell, nearest row first (null on the identity camera:
     // there every enemy is drawn on its own cell)
@@ -1905,7 +1960,7 @@
         if (it) {
           let iy = p.y + grow - r0 - (tier === 'boss' ? 18 : 10);
           if (iy - 30 < L.board.y) iy = by + (tier === 'boss' ? 50 : 34); // bosses-1: never over the queue strip (tests/e2e/bosses); boss1-n: the phase pips sit in the name plate, so 50 clears it
-          const ib = intentPlate(g, L, x, iy, it, color, time);
+          const ib = intentPlate(g, L, x, iy, it, color, time, e.delayed || !!(R.previewDelay && R.previewDelay.has(e.uid)));
           lab(g, 'intent', e.uid, ib.x, ib.y, ib.w, ib.h);
         }
         // lock-on reticle
@@ -1925,8 +1980,8 @@
           if (!(v > 0) || ix > x + cell * 0.3 || ix + 18 > x + cell * 0.62) continue;
           if (STATUS_COLOR[st]) glyph(g, st, ix + 5, iy, 10, STATUS_COLOR[st]);
           else glyph(g, 'gold', ix + 5, iy, 9, '#d8deff'); // status the renderer doesn't know yet: neutral diamond + count
-          outlined(g, v, ix + 10.5, iy + 1, 10, '#ffffff', 'left');
-          if ((HP() && HP().on) || occ) { const tw = g.measureText(String(v)).width; lab(g, 'status-' + st, e.uid, ix, iy - 6, 10.5 + tw + 1.5, 12); }
+          if (!STATUS_NONUM[st]) outlined(g, v, ix + 10.5, iy + 1, 10, '#ffffff', 'left');
+          if ((HP() && HP().on) || occ) { g.font = G.font(10, '800'); const tw = g.measureText(snum(e, st)).width; lab(g, 'status-' + st, e.uid, ix, iy - 6, 10.5 + tw + 1.5, 12); }
           ix += 18;
         }
         // visual-2 A 战况 open (R.threats, set by battle-ui from src/ui/intel.js): an enemy that hits you next turn shows a
@@ -2299,7 +2354,7 @@
         if (it) {
           let iy = p.y + grow - r0 - (tier === 'boss' ? 18 : 10);
           if (iy - 30 < L.board.y) iy = by + (tier === 'boss' ? 50 : 34); // bosses-1: never over the queue strip (tests/e2e/bosses); boss1-n: the phase pips sit in the name plate, so 50 clears it
-          const ib = intentPlate(g, L, x, iy, it, color, time);
+          const ib = intentPlate(g, L, x, iy, it, color, time, e.delayed || !!(R.previewDelay && R.previewDelay.has(e.uid)));
           lab(g, 'intent', e.uid, ib.x, ib.y, ib.w, ib.h);
         }
         // lock-on reticle
@@ -2319,8 +2374,8 @@
           if (!(v > 0) || ix > x + cell * 0.3 || ix + 18 > x + cell * 0.62) continue;
           if (STATUS_COLOR[st]) glyph(g, st, ix + 5, iy, 10, STATUS_COLOR[st]);
           else glyph(g, 'gold', ix + 5, iy, 9, '#d8deff'); // status the renderer doesn't know yet: neutral diamond + count
-          outlined(g, v, ix + 10.5, iy + 1, 10, '#ffffff', 'left');
-          if ((HP() && HP().on) || occ) { const tw = g.measureText(String(v)).width; lab(g, 'status-' + st, e.uid, ix, iy - 6, 10.5 + tw + 1.5, 12); }
+          if (!STATUS_NONUM[st]) outlined(g, v, ix + 10.5, iy + 1, 10, '#ffffff', 'left');
+          if ((HP() && HP().on) || occ) { g.font = G.font(10, '800'); const tw = g.measureText(snum(e, st)).width; lab(g, 'status-' + st, e.uid, ix, iy - 6, 10.5 + tw + 1.5, 12); }
           ix += 18;
         }
         // visual-2 A 战况 open (R.threats, set by battle-ui from src/ui/intel.js): an enemy that hits you next turn shows a
@@ -2561,6 +2616,12 @@
           const id = pids[i], ft = model.powerFlash && model.powerFlash[id] != null ? Math.max(0, 1 - (time - model.powerFlash[id]) / 0.6) : 0;
           G.UI.powerIcon(g, id, px0 + 8, hy + 27, 16, { flash: ft });
           outlined(g, model.powers[id], px0 + 15, hy + 32, 9, '#ffe0f8', 'center');
+          // time1 E30 热量条: heat against 炉心's threshold, a thin bar under the badge (orange -> white when full)
+          if (id === 'heat' && model.heatCap > 0) {
+            const k = Math.min(1, model.powers.heat / model.heatCap);
+            g.fillStyle = 'rgba(40,16,8,0.9)'; g.fillRect(px0 + 1, hy + 35, 14, 2.5);
+            g.fillStyle = k >= 1 ? '#fff4e0' : '#ff8a2a'; g.fillRect(px0 + 1, hy + 35, 14 * k, 2.5);
+          }
           if (probe) { const cw = g.measureText(String(model.powers[id])).width; HP().rec(g, 'top:power:' + i, 'top', null, px0, hy + 19, Math.max(16, 15 + cw / 2), 18.5); }
           px0 += 22;
         }
@@ -2639,6 +2700,7 @@
         g.font = G.font(10, '600'); g.textAlign = 'center';
         g.fillStyle = 'rgba(150,160,200,0.85)'; // visual-2 B-1: was 0.4 (WCAG 2.1:1); 0.85 >= 4.5:1 in every act theme
         g.fillText('— 队列已空 —', q.x + q.w / 2, q.y + q.h / 2);
+        drawTimeTrack(g, L, model, time);
         return;
       }
       // chevrons pulsing toward the board
@@ -2667,6 +2729,7 @@
       }
       g.fillStyle = '#ffd0ee'; g.textAlign = 'left';
       g.fillText(label, px0 + 9 + shown * 13, py0 + ph / 2 + 0.5);
+      drawTimeTrack(g, L, model, time); // over the strip's chevrons
     },
   };
   G.BattleRender = R;

@@ -11,30 +11,10 @@
 (function () {
   const KEY = 'neon-daily-v1';
   const KEEP_DAYS = 60, KEEP_SETTLED = 8, MAX_SCORE = 99999;
-  let storage = null, memory = null, state = null;
+  let storage = null, state = null;
 
-  function memStore() {
-    if (!memory) {
-      const m = {};
-      memory = {
-        getItem: (k) => (Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null),
-        setItem: (k, v) => { m[k] = String(v); },
-        removeItem: (k) => { delete m[k]; },
-      };
-    }
-    return memory;
-  }
-  function store() {
-    if (storage) return storage;
-    try {
-      if (typeof localStorage !== 'undefined' && localStorage) {
-        localStorage.setItem('__neon_probe', '1');
-        localStorage.removeItem('__neon_probe');
-        return localStorage;
-      }
-    } catch (e) {}
-    return memStore();
-  }
+  // fixes2 #1: the shared G.LocalStore (src/core/local-store.js); setStorage(s) injects another store (tests)
+  function store() { return storage || G.LocalStore; }
 
   // ---- cleaning (6.2 "读取时清洗") ----
   const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -119,7 +99,7 @@
   }
   function write() {
     const raw = JSON.stringify(S());
-    try { store().setItem(KEY, raw); } catch (e) { try { memStore().setItem(KEY, raw); } catch (e2) {} }
+    store().setItem(KEY, raw);
   }
   const copy = (x) => (x == null ? null : JSON.parse(JSON.stringify(x)));
 
@@ -221,7 +201,7 @@
 
   G.DailyStore = {
     KEY, KEEP_DAYS, KEEP_SETTLED,
-    setStorage(s) { storage = s; state = null; },
+    setStorage(s) { storage = G.LocalStore.wrap(s); state = null; },
     reload() { state = null; return copy(S()); },
     sanitize, parseRaw,
     // a copy of the whole record (UI)

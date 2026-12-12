@@ -106,6 +106,8 @@
   // the caller has already left out the enemies the burn tick kills
   function hitsOf(cs, e) {
     if (e.status.freeze > 0) return [];
+    // 平衡调整第 1 轮: a 停摆 enemy (not a boss) does not attack in the coming enemy turn (combat.js enemyTurn step 3)
+    if (e.halt != null && e.halt === cs.turn && G.Balance && G.Balance.haltNoAttack && e.tier !== 'boss') return [];
     const out = [];
     let handled = false;
     if (hasPattern(e)) {

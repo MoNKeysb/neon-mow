@@ -143,7 +143,7 @@
       return 'hans';
     },
     saved() {
-      try { const st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); return st && (st.lang === 'hant' || st.lang === 'hans') ? st.lang : null; } catch (e) { return null; }
+      try { const st = JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || 'null'); return st && (st.lang === 'hant' || st.lang === 'hans') ? st.lang : null; } catch (e) { return null; }
     },
     // decide on launch (and again after a save import, which may bring settings)
     load() {
@@ -159,9 +159,9 @@
       if (!(opts && opts.noSave)) {
         try {
           let st = {};
-          try { st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
+          try { st = JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
           st.lang = lang;
-          localStorage.setItem(SETTINGS_KEY, JSON.stringify(st));
+          G.LocalStore.setItem(SETTINGS_KEY, JSON.stringify(st));
         } catch (e) { /* storage blocked: still switch for this session */ }
         I.source = 'user';
       }

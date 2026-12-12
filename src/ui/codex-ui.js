@@ -6,7 +6,7 @@
 // Tap an unlocked card -> card detail with the upgrade comparison (UI.openCard {compare:true}).
 (function () {
   const UI = G.UI, Col = G.Colors;
-  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser', 'neutral'];
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser', 'time', 'neutral']; // time1: + time (E27)
   const RANK = { starter: 0, common: 1, uncommon: 2, rare: 3, boss: 4, special: 5 };
   const COLS = 4, CW = 78, CH = Math.round(CW * 1.4), GY = 12, SEC_H = 40, RH = 96;
   const now = () => performance.now() / 1000;
@@ -248,7 +248,8 @@
         UI.openCard({ id: b.data.codexCard, upgraded: false }, { compare: true });
       }
     },
-    onLongPress(x, y) { const b = UI.hit(x, y); if (b && b.data && b.data.codexCard) UI.openCard({ id: b.data.codexCard, upgraded: false }, { compare: true }); },
+    // fixes2 #2: true = the card info opened (no tap on release)
+    onLongPress(x, y) { const b = UI.hit(x, y); if (b && b.data && b.data.codexCard) { UI.openCard({ id: b.data.codexCard, upgraded: false }, { compare: true }); return true; } return false; },
     // drag to scroll, with a fling (velocity from real time between pointer moves)
     onDown(x, y) { S.drag = { y0: y, s0: S.scroll, ly: y, lt: now() }; S.vel = 0; S.target = null; },
     onMove(x, y) {

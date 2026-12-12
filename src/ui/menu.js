@@ -3,8 +3,8 @@
   const UI = G.UI, Col = G.Colors;
   const run = () => G.Flow && G.Flow.run;
   const SETTINGS_KEY = 'neon-settings-v1';
-  function loadSettings() { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { return {}; } }
-  function saveSettings(s) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (e) { /* ignore */ } }
+  function loadSettings() { try { return JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function saveSettings(s) { try { G.LocalStore.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch (e) { /* ignore */ } }
 
   // ---------------- main menu ----------------
   const M = { save: null, drift: [], t: 0, zapT: 1.2 };
@@ -359,7 +359,7 @@
         if (!done) { d.setStatus('导入失败。', '#ff3b5c'); return; }
         // settings that are live in memory
         try {
-          const st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+          const st = JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || 'null');
           if (st && G.FX) G.FX.reduceFlash = !!st.reduceFlash;
           // 简 / 繁 travels with the settings; an older code without it keeps the choice made here
           if (G.I18n) {

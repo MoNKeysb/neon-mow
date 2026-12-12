@@ -651,7 +651,7 @@
   function flagOn() {
     const u = urlFlag();
     if (u !== null) return u;
-    try { const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); return !(s && s.model3d === false); } catch (e) { return true; }
+    try { const s = JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || 'null'); return !(s && s.model3d === false); } catch (e) { return true; }
   }
   // only a success is kept: a failure (maybe transient) is probed again by inst.reprobe() on wake() / back to the page
   let gl2 = false;

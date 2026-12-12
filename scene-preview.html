@@ -75,13 +75,7 @@
   if (!/(^|[#&])demo\b/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search + '#demo&seed=7&3d&lang=hant');
 
   // ---- the game's scripts, same list and order as index.html
-  var FILES = ['core/ns', 'core/rng', 'core/events', 'core/save', 'core/meta', 'core/daily-store',
-    'engine/board', 'engine/targeting', 'engine/hooks', 'engine/effects', 'engine/combat', 'engine/map', 'engine/rewards', 'engine/shop', 'engine/run', 'engine/daily', 'engine/bosses',
-    'data/cards', 'data/enemies', 'data/relics', 'data/encounters', 'data/events', 'data/daily', 'data/daily-allowed',
-    'render/theme', 'render/canvas', 'render/hud-probe', 'ui/zh-hant-table', 'ui/i18n', 'render/gfx', 'render/particles', 'render/fx', 'render/audio',
-    'render/enemy-art', 'render/model3d', 'render/measure3d', 'render/battle',
-    'ui/screens', 'ui/input', 'ui/forecast', 'ui/battle-ui', 'ui/intel', 'ui/side-panels', 'ui/demo', 'ui/menu', 'ui/map-ui', 'ui/reward-ui', 'ui/shop-ui',
-    'ui/rest-ui', 'ui/event-ui', 'ui/end-ui', 'ui/daily-ui', 'ui/codex-ui', 'main'];
+  var FILES = ['core/ns', 'core/rng', 'core/events', 'core/local-store', 'core/save', 'core/meta', 'core/daily-store', 'engine/board', 'engine/targeting', 'engine/hooks', 'engine/effects', 'engine/combat', 'engine/time', 'engine/map', 'engine/rewards', 'engine/shop', 'engine/run', 'engine/daily', 'engine/bosses', 'data/cards', 'data/enemies', 'data/relics', 'data/encounters', 'data/events', 'data/daily', 'data/daily-allowed', 'render/theme', 'render/canvas', 'render/hud-probe', 'ui/zh-hant-table', 'ui/i18n', 'render/gfx', 'render/particles', 'render/fx', 'render/audio', 'render/enemy-art', 'render/model3d', 'render/measure3d', 'render/battle', 'ui/screens', 'ui/input', 'ui/forecast', 'ui/battle-ui', 'ui/intel', 'ui/side-panels', 'ui/demo', 'ui/menu', 'ui/map-ui', 'ui/reward-ui', 'ui/shop-ui', 'ui/rest-ui', 'ui/event-ui', 'ui/end-ui', 'ui/daily-ui', 'ui/codex-ui', 'main'];
   var left = FILES.length;
   FILES.forEach(function (f) {
     var s = document.createElement('script'); s.src = 'src/' + f + '.js'; s.async = false;

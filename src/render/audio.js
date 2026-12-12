@@ -17,21 +17,21 @@
   const last = {};               // per-sound throttle timestamps
   const MIN_GAP = { tier: 0.15, clear: 0.5, hit: 0.03, crit: 0.05, kill: 0.035, explode: 0.06, zap: 0.06, burn: 0.08, freeze: 0.1, shatter: 0.06, iceBurst: 0.25, flame: 0.1, thaw: 0.2, click: 0.03, enemyAtk: 0.06, playerHit: 0.08 };
   const KEY = 'neon-muted', VKEY = 'neon-volume';
-  function loadVolume() { try { const v = parseFloat(localStorage.getItem(VKEY)); return v >= 0 && v <= 1 ? v : 0.9; } catch (e) { return 0.9; } }
-  function loadMuted() { try { return typeof localStorage !== 'undefined' && localStorage.getItem(KEY) === '1'; } catch (e) { return false; } }
+  function loadVolume() { try { const v = parseFloat(G.LocalStore.getItem(VKEY)); return v >= 0 && v <= 1 ? v : 0.9; } catch (e) { return 0.9; } }
+  function loadMuted() { try { return G.LocalStore.getItem(KEY) === '1'; } catch (e) { return false; } }
   const SETTINGS_KEY = 'neon-settings-v1';
-  function loadMix() { try { const st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); return !!(st && st.mixAudio === true); } catch (e) { return false; } }
+  function loadMix() { try { const st = JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || 'null'); return !!(st && st.mixAudio === true); } catch (e) { return false; } }
   function saveMix(v) {
     try {
-      let st = {}; try { st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
-      st.mixAudio = !!v; localStorage.setItem(SETTINGS_KEY, JSON.stringify(st));
+      let st = {}; try { st = JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
+      st.mixAudio = !!v; G.LocalStore.setItem(SETTINGS_KEY, JSON.stringify(st));
     } catch (e) { /* storage blocked: the switch still holds for this session */ }
   }
   // navigator.audioSession (Safari 17+); every access guarded: absent / throwing -> nothing happens
   function setSession(type) {
     try { const s = typeof navigator !== 'undefined' ? navigator.audioSession : null; if (s && s.type !== type) s.type = type; } catch (e) { /* ignore */ }
   }
-  function saveMuted(v) { try { if (typeof localStorage !== 'undefined') localStorage.setItem(KEY, v ? '1' : '0'); } catch (e) { /* storage blocked */ } }
+  function saveMuted(v) { try { G.LocalStore.setItem(KEY, v ? '1' : '0'); } catch (e) { /* storage blocked */ } }
   function silentWav() {
     // 0.05s of 8-bit mono silence as a data: URI (no network, no blob: needed)
     const n = 400, len = 44 + n;
@@ -111,7 +111,7 @@
     },
     setVolume(v) {
       A.volume = Math.max(0, Math.min(1, Math.round(v * 10) / 10));
-      try { if (typeof localStorage !== 'undefined') localStorage.setItem(VKEY, String(A.volume)); } catch (e) { /* ignore */ }
+      try { G.LocalStore.setItem(VKEY, String(A.volume)); } catch (e) { /* ignore */ }
       if (A.volume > 0 && A.muted) A.muted = false, saveMuted(false);
       if (master && ac) { try { master.gain.setTargetAtTime(A.muted ? 0 : A.volume, ac.currentTime, 0.02); } catch (e) { master.gain.value = A.muted ? 0 : A.volume; } }
     },

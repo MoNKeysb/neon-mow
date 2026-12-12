@@ -517,4 +517,276 @@
     id: 'prism_heart', name: '棱镜之心', rarity: 'boss', school: 'laser', text: '折射出的光束伤害翻倍。',
     hooks: { modifyBeam(ctx, info, amount) { return info.gen > 0 ? amount * 2 : amount; } },
   });
+
+  // ================= time1: new-skills v2.1 (docs/design/new-skills.md §3-§5); engine in src/engine/time.js =================
+  const T = G.Time;
+  // ---- powers: 时间 ----
+  power({
+    id: 'time_tear', name: '时间撕裂', text: '牌的倒带每 1 格造成层数点伤害，推不动也算。',
+    hooks: {
+      // 平衡调整第 1 轮: a card's 倒带 counts the rows on the card for every enemy it reaches (blocked, immune and bosses
+      // too); 怀表 / 钟摆 (no card) still count the cells really moved
+      onRewind(ctx, e, moved, passed, info) { if (!(info && info.card) && e.alive && moved > 0) ctx.run([{ op: 'damage', area: 'single', amount: moved * ctx.stacks, fx: 'none' }], POS(e)); },
+      onCardRewind(ctx, e, rows) { if (e.alive && rows > 0) ctx.run([{ op: 'damage', area: 'single', amount: rows * ctx.stacks, fx: 'none' }], POS(e)); },
+    },
+  });
+  // the stack is paid by the engine (G.Time.afterHooks), after every other 重演 source had its turn
+  power({ id: 'time_capsule', name: '时光胶囊', text: '下一张能重演的牌获得重演。', hooks: {} });
+  power({
+    id: 'eternal_corridor', name: '永恒回廊', text: '每回合第 1 张能重演的攻击牌获得重演。',
+    // the slot goes to the first attack that CAN have a 重演 (a 3-cost / exhaust attack does not use it)
+    hooks: { onCardPlayed(ctx, card, target) { if (card.type === 'attack' && T.eligible(card) && ctx.perTurn(ctx.stacks)) T.queueRerun(ctx.cs, card, target, 'power'); } },
+  });
+  power({
+    id: 'doomsday_clock', name: '末日时钟', text: '倒数：每回合、每格倒带 -1；归零全场受伤。',
+    hooks: {
+      onTurnEnd(ctx) { T.clockDown(ctx, 1); },
+      onRewind(ctx, e, moved) { let n = 0; while (n < moved && ctx.perTurn(3, 'rewind')) n++; if (n) T.clockDown(ctx, n); },
+      onBossDelay(ctx) { if (ctx.perTurn(3, 'rewind')) T.clockDown(ctx, 1); },
+    },
+  });
+  power({
+    id: 'backburn', name: '逆燃', text: '被倒带的敌人，燃烧立刻再结算一次。',
+    hooks: {
+      onRewind(ctx, e, moved) {
+        if (!(moved > 0) || !e.alive || !(e.status.burn > 0) || !ctx.perTurn(10)) return;
+        ctx.emit('burnTick', { uid: e.uid, amount: e.status.burn });
+        G.Combat.dealDamage(ctx.cs, e, e.status.burn, { source: 'burn' });
+      },
+    },
+  });
+  // ---- powers: 蓄电 / 封雷 ----
+  power({
+    id: 'accumulator', name: '蓄电池', text: '回合结束，手里每张保留牌放一道闪电。',
+    hooks: {
+      onTurnEnd(ctx) { // before the discard: the retain cards still in hand, at most 4 bolts
+        const n = Math.min(4, ctx.cs.hand.filter((c) => G.Cards.resolve(c).retain).length);
+        for (let i = 0; i < n && ctx.cs.status === 'playing'; i++) ctx.run([{ op: 'chain', jumps: ctx.stacks, amount: 4 }]); // 平衡调整第 1 轮: 3 -> 4
+      },
+    },
+  });
+  power({
+    id: 'sealed_thunder', name: '封雷', text: '闪电打中冻结敌人时也存入冰里；冰碎或融化时放出。',
+    // the released bolt (owner sealed_thunder) is not stored again
+    hooks: { onDamage(ctx, e, dmg, info) { if (info.chain && info.owner !== 'sealed_thunder' && e.status.freeze > 0) T.sealIn(ctx.cs, e, dmg); } },
+  });
+  // ---- powers: 过热 ----
+  power({ id: 'heat', name: '热量', text: '出牌累积；释放时清零。', hooks: {} });
+  power({
+    id: 'furnace_core', name: '炉心', text: '出牌热量 +1；满额时全场受伤、自损，热量清零。',
+    hooks: {
+      onCardPlayed(ctx) {
+        const cs = ctx.cs;
+        T.addHeat(cs, 1);
+        if ((cs.powers.heat || 0) < (cs.heatCap || 8) || !ctx.perTurn(2)) return;
+        ctx.emit('overheat', { heat: cs.powers.heat });
+        ctx.run([{ op: 'damage', area: 'all', amount: 6 * ctx.stacks, bossMul: 3 }, { op: 'selfDamage', amount: 2, nonLethal: true }, { op: 'ventHeat' }]);
+      },
+    },
+  });
+  // ---- powers: 冰壶 / 反射 ----
+  power({
+    id: 'anvil', name: '铁砧', text: '冻结的敌人撞人或被撞时，额外受层数点伤。',
+    hooks: { modifyDamage(ctx, e, dmg, info) { return (info.collide || info.bump) && e.status.freeze > 0 ? dmg + ctx.stacks : dmg; } },
+  });
+  power({
+    id: 'reflection', name: '镜面反射', text: '挡住的攻击沿攻击者那列反射成双倍光束。',
+    hooks: {
+      onBlocked(ctx, e, blocked) {
+        if (!e || !e.alive || !(blocked > 0) || !ctx.perTurn(4)) return;
+        const dirs = ctx.cs.relics.indexOf('two_way_mirror') >= 0 ? ['col', 'row'] : ['col'];
+        ctx.run([{ op: 'beam', dirs, amount: Math.min(30, blocked * 2), reflect: true }], POS(e)); // 平衡调整第 1 轮: x2 (the cap stays 30)
+      },
+    },
+  });
+  power({
+    id: 'grating_counter', name: '光栅反击', text: '回合开始：上回合挡下的伤害化作等量充能。',
+    hooks: { onTurnStart(ctx) { const n = Math.min(30, ctx.cs.blockedLast || 0); if (n > 0) ctx.run([{ op: 'charge', n }]); } },
+  });
+
+  // set:'time1': see cards.js (G.Balance.newSkills)
+  // needs (平衡调整第 1 轮): style relics are only offered (elite / chest / event / shop / boss rolls, G.Rewards.relicFed) once
+  // the deck holds G.Balance.relicFeedMin cards that feed them. Entries: an effect op, '#id' = that card, '@school' =
+  // a card of that school, 'retain' = a card with 保留. Relics without needs are offered as always.
+  const NEEDS = {
+    hourglass: ['rewind'], old_film: ['@time'], end_of_time: ['rewind'], heart_of_time: ['@time'],
+    battery_pack: ['retain'], faraday_cage: ['chain'],
+    matchbox: ['heat', 'ventHeat'], insulation: ['heat', 'ventHeat'], bellows: ['ventHeat', 'heat'], ember_vortex: ['pull', 'well', 'repel', 'launch'],
+    ice_broom: ['slide'], frost_bracer: ['slide'], ice_chain: ['slide'],
+    black_box: ['scrapUnit'], scrap_forge: ['scrapUnit'], recycler: ['scrapUnit'], scope_lens: ['lockOn'], timed_circuit: ['summon'],
+    recoil_boots: ['repel', 'launch'], inertia_damper: ['repel'], angular_momentum: ['repel', 'launch', 'rotate'], spacetime_drag: ['rewind'],
+    short_circuit: ['pull', 'well'], polished_mirror: ['#reflection'], two_way_mirror: ['#reflection'],
+  };
+  function relicNew(r) { r.set = 'time1'; if (NEEDS[r.id]) r.needs = NEEDS[r.id]; relic(r); }
+  // ---- relics: 时间 ----
+  relicNew({
+    id: 'pocket_watch', name: '怀表', rarity: 'common', school: 'time', text: '每回合开始，最近的敌人倒带 1 格。',
+    hooks: { onTurnStart(ctx) { const e = T.frontFree(ctx.cs); if (e) ctx.run([{ op: 'rewind', area: 'single', rows: 1 }], POS(e)); } },
+  });
+  relicNew({
+    id: 'hourglass', name: '沙漏', rarity: 'common', school: 'time', text: '每倒带 1 个敌人，获得 2 点格挡（每回合 4 次）。',
+    hooks: { onRewind(ctx, e, moved) { if (moved > 0 && ctx.perTurn(4)) ctx.run([{ op: 'block', amount: 2 }]); } },
+  });
+  relicNew({
+    id: 'old_film', name: '旧胶片', rarity: 'uncommon', school: 'time', text: '每回合第 1 张能重演的时间攻击牌获得重演。',
+    hooks: { onCardPlayed(ctx, card, target) { if (card.school === 'time' && card.type === 'attack' && T.eligible(card) && ctx.perTurn(1)) { ctx.flash(); T.queueRerun(ctx.cs, card, target, 'relic'); } } },
+  });
+  relicNew({
+    id: 'pendulum', name: '钟摆', rarity: 'uncommon', school: 'time', text: '每回合第 3 张牌打出时，随机 2 个敌人倒带 1 格。',
+    hooks: {
+      onCardPlayed(ctx) { // cs.turnCardsPlayed counts the cards before this one
+        if ((ctx.cs.turnCardsPlayed || 0) !== 2) return;
+        const pool = G.Combat.enemies(ctx.cs).filter((e) => e.tier !== 'boss');
+        for (let i = 0; i < 2 && pool.length; i++) {
+          const e = ctx.rng.pick(pool);
+          pool.splice(pool.indexOf(e), 1);
+          if (e.alive) ctx.run([{ op: 'rewind', area: 'single', rows: 1 }], POS(e));
+        }
+      },
+    },
+  });
+  relicNew({
+    id: 'end_of_time', name: '时间尽头', rarity: 'rare', school: 'time', text: '卡牌倒带时无处可退的敌人受 8 伤（每张至多 2 只）。',
+    hooks: {
+      onRewindFail(ctx, e, info) { // cards only (plays, 重演, 回放); 2 per resolution, 6 per turn
+        if (!info.card || !e.alive || (info.vars.endHits || 0) >= 2 || !ctx.perTurn(6)) return;
+        info.vars.endHits = (info.vars.endHits || 0) + 1;
+        ctx.run([{ op: 'damage', area: 'single', amount: 8, fx: 'none' }], POS(e));
+      },
+    },
+  });
+  // read by the engine (G.Time.rerunBonus)
+  relicNew({ id: 'heart_of_time', name: '时之心', rarity: 'boss', school: 'time', text: '重演造成的伤害 +100%。', hooks: {} });
+  // ---- relics: 雷电 ----
+  relicNew({
+    id: 'lightning_rod', name: '避雷针', rarity: 'common', school: 'lightning', text: '回合开始：上回合攻击过你的敌人各 3 层感电。',
+    hooks: {
+      onTurnStart(ctx) {
+        const uids = (ctx.cs.lastAttackers || []).slice();
+        const es = G.Combat.enemies(ctx.cs).filter((e) => uids.indexOf(e.uid) >= 0);
+        if (es.length) ctx.flash();
+        for (const e of es) G.Combat.applyStatus(ctx.cs, e, 'shock', 3, { source: 'trigger', owner: ctx.id });
+      },
+    },
+  });
+  relicNew({
+    id: 'battery_pack', name: '电池组', rarity: 'common', school: 'lightning', text: '回合开始，手里每张保留的牌给你 3 点格挡（至多 9）。',
+    hooks: { onTurnStart(ctx) { const n = Math.min(9, 3 * (ctx.cs.kept || 0)); if (n > 0) ctx.run([{ op: 'block', amount: n }]); } },
+  });
+  relicNew({
+    id: 'faraday_cage', name: '法拉第笼', rarity: 'uncommon', school: 'lightning', text: '手牌不少于 4 张时，闪电多命中 2 个。',
+    hooks: { modifyChain(ctx, info, jumps) { return ctx.cs.hand.length >= 4 ? jumps + 2 : jumps; } }, // 平衡调整第 1 轮: 6 -> 4
+  });
+  // ---- relics: 火焰 ----
+  relicNew({
+    id: 'matchbox', name: '火柴盒', rarity: 'common', school: 'fire', text: '每场战斗开始热量 +4。',
+    hooks: { onCombatStart(ctx) { ctx.flash(); T.addHeat(ctx.cs, 4); } },
+  });
+  relicNew({
+    id: 'insulation', name: '隔热层', rarity: 'common', school: 'fire', text: '释放热量时获得 8 点格挡。',
+    hooks: { onVent(ctx) { ctx.run([{ op: 'block', amount: 8 }]); } },
+  });
+  relicNew({
+    id: 'bellows', name: '风箱', rarity: 'uncommon', school: 'fire', text: '释放热量时，所有燃烧的敌人燃烧 +2。',
+    hooks: { onVent(ctx) { ctx.run([{ op: 'status', area: { type: 'marked', status: 'burn' }, status: 'burn', stacks: 2 }]); } },
+  });
+  relicNew({
+    id: 'ember_vortex', name: '余烬漩涡', rarity: 'uncommon', school: 'fire', text: '敌人互撞时，燃烧较多的一方分一半给另一方。',
+    hooks: {
+      onCollide(ctx, mover, blocker) {
+        const a = mover.status.burn || 0, b = blocker.status.burn || 0;
+        if (a === b) return;
+        const to = a > b ? blocker : mover;
+        if (!to.alive || !ctx.perTurn(8)) return;
+        ctx.run([{ op: 'status', area: 'single', status: 'burn', stacks: Math.ceil(Math.max(a, b) / 2) }], POS(to));
+      },
+    },
+  });
+  // ---- relics: 冰霜 ----
+  relicNew({
+    id: 'ice_broom', name: '冰刷', rarity: 'common', school: 'frost', text: '滑行每多滑 1 格，撞停伤害 +2。',
+    hooks: { modifySlide(ctx, info, dmg) { return dmg + 2 * (info.cells || 0); } },
+  });
+  relicNew({
+    id: 'frost_bracer', name: '寒铁护腕', rarity: 'common', school: 'frost', text: '滑行撞停时获得 2 点格挡（每回合最多 6）。',
+    hooks: { onSlideHit(ctx) { if (ctx.perTurn(3)) ctx.run([{ op: 'block', amount: 2 }]); } },
+  });
+  relicNew({
+    id: 'ice_chain', name: '冰链', rarity: 'uncommon', school: 'frost', text: '滑行撞上的敌人若没冻结，冻结 1 层。',
+    hooks: { onSlideHit(ctx, mover, blocker) { if (blocker.alive && !(blocker.status.freeze > 0)) ctx.run([{ op: 'status', area: 'single', status: 'freeze', stacks: 1 }], POS(blocker)); } },
+  });
+  // ---- relics: 机械 ----
+  relicNew({
+    id: 'black_box', name: '黑匣子', rarity: 'common', school: 'mech', text: '单位被摧毁时获得 5 点格挡（每回合 3 次）。',
+    hooks: { onUnitScrapped(ctx) { if (ctx.perTurn(3)) ctx.run([{ op: 'block', amount: 5 }]); } },
+  });
+  relicNew({
+    id: 'scrap_forge', name: '废铁熔炉', rarity: 'common', school: 'mech', text: '每摧毁 2 个单位，单位攻击 +1（本场至多 +3）。',
+    hooks: {
+      onUnitScrapped(ctx) { // cs.forged = the +1s already given this fight
+        const cs = ctx.cs, due = Math.min(3, Math.floor((cs.scrapped || 0) / 2));
+        while ((cs.forged || 0) < due && cs.units.length) { cs.forged = (cs.forged || 0) + 1; ctx.flash(); G.Combat.buffUnits(cs, 1); }
+      },
+    },
+  });
+  relicNew({
+    id: 'recycler', name: '回收站', rarity: 'uncommon', school: 'mech', text: '每回合首个被摧毁的单位，回合结束重建为无人机。',
+    hooks: {
+      onUnitScrapped(ctx) { if (ctx.perTurn(1)) ctx.cs.recycle = (ctx.cs.recycle || 0) + 1; },
+      onTurnEnd(ctx) {
+        const n = ctx.cs.recycle || 0;
+        if (!n) return;
+        ctx.cs.recycle = 0;
+        ctx.run([{ op: 'summon', unit: 'spark_drone', n }]);
+      },
+    },
+  });
+  // read by the engine (effects.js prismMap)
+  relicNew({ id: 'scope_lens', name: '瞄准镜片', rarity: 'uncommon', school: 'mech', text: '被锁定的敌人视为棱镜：光束经过时分岔。', hooks: {} });
+  relicNew({
+    id: 'timed_circuit', name: '定时回路', rarity: 'uncommon', school: 'mech', text: '单位每回合第 1 次命中，给目标挂引信 4。',
+    hooks: { onDamage(ctx, e, dmg, info) { if (info.source === 'unit' && e.alive && ctx.perTurn(1)) ctx.run([{ op: 'fuse', amount: 4 }], POS(e)); } },
+  });
+  // ---- relics: 引力 ----
+  relicNew({
+    id: 'recoil_boots', name: '反冲靴', rarity: 'common', school: 'gravity', text: '每回合第 1 次推开或击飞敌人后，抽 1 张。',
+    hooks: { onKnock(ctx, info) { if (info.kind !== 'rotate' && ctx.perTurn(1)) ctx.run([{ op: 'draw', n: 1 }]); } },
+  });
+  relicNew({
+    id: 'inertia_damper', name: '惯性阻尼', rarity: 'common', school: 'gravity', text: '被推开撞停的敌人获得 1 层虚弱。',
+    hooks: { onRepelHit(ctx, mover) { if (mover.alive) ctx.run([{ op: 'status', area: 'single', status: 'weak', stacks: 1 }], POS(mover)); } },
+  });
+  // read by the engine (G.Time.knockExtra)
+  relicNew({ id: 'angular_momentum', name: '角动量', rarity: 'uncommon', school: 'gravity', text: '击飞、旋转、推开都多走 1 格。', hooks: {} });
+  relicNew({
+    id: 'spacetime_drag', name: '时空拖拽', rarity: 'uncommon', school: 'gravity', text: '倒带越过敌人时，两者互撞（互撞伤害照算）。',
+    hooks: {
+      onRewind(ctx, e, moved, passed, info) { // one `hurt` set per rewind effect: an enemy is hurt once
+        const cs = ctx.cs;
+        const hurt = info.vars.dragHurt || (info.vars.dragHurt = new Set());
+        for (const o of passed || []) {
+          if (!e.alive || !o.alive || !ctx.perTurn(8)) continue;
+          const cinfo = { source: 'trigger', collide: true };
+          const dmg = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyCollide', 1, cinfo)));
+          ctx.flash();
+          G.Gravity.collide(cs, e, o, dmg, {}, { source: 'trigger', owner: ctx.id }, hurt);
+        }
+      },
+    },
+  });
+  relicNew({
+    id: 'short_circuit', name: '短路', rarity: 'common', school: 'gravity', text: '两只感电的敌人互撞时放电：4 伤命中 3 个。',
+    hooks: { onCollide(ctx, mover, blocker) { if (mover.status.shock > 0 && blocker.status.shock > 0 && ctx.perTurn(5)) ctx.run([{ op: 'chain', jumps: 2, amount: 4 }], POS(blocker)); } },
+  });
+  // ---- relics: 雷射 ----
+  relicNew({
+    id: 'polished_mirror', name: '抛光镜面', rarity: 'common', school: 'laser', text: '反射出的光束伤害 +3。',
+    hooks: { modifyBeam(ctx, info, amount) { return info.reflect ? amount + 3 : amount; } },
+  });
+  relicNew({
+    id: 'safety_goggles', name: '护目镜', rarity: 'common', school: 'laser', text: '敌方回合没有失去生命时，下回合多抽 1 张。',
+    hooks: { onTurnStart(ctx) { const cs = ctx.cs; if (cs.turn > 1 && cs.hpMark != null && cs.hp >= cs.hpMark) ctx.run([{ op: 'draw', n: 1 }]); } },
+  });
+  // read by the reflection power
+  relicNew({ id: 'two_way_mirror', name: '双面镜', rarity: 'uncommon', school: 'laser', text: '反射光束同时沿攻击者那一行发射。', hooks: {} });
 })();

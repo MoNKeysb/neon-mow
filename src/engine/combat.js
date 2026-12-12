@@ -49,6 +49,7 @@
     if (ctx.collide) out.collide = true; // m5a: the hit comes from a gravity collision (pull)
     if (ctx.beam) out.beam = true;       // m5b: the hit comes from a laser beam
     if (ctx.single) out.single = true;   // ns1a: single-target damage of a point-cell card the player played (溢流)
+    if (ctx.bump) out.bump = true;       // time1: the hit comes from a blocked push / a slide (铁砧)
     if (ctx.overflow) out.overflow = ctx.overflow; // ns1a: the hit is an overflow carry (n = carries so far in this line)
     return out;
   }
@@ -151,6 +152,17 @@
     e.col = col; e.row = row;
     G.Board.set(cs.board, col, row, e);
     if (cs.prisms && cs.prisms.length) G.Laser.followPrisms(cs, e); // m5b: a carried prism moves with its enemy
+    G.Time.follow(cs, e); // time1: fuses and queued 重演 targets follow too
+  }
+  // time1: several enemies change cells at once (轨道旋转): all lifted, then all put down. moves = [{e, to:{col,row}}]
+  function moveEnemies(cs, moves) {
+    for (const m of moves) G.Board.set(cs.board, m.e.col, m.e.row, null);
+    for (const m of moves) {
+      m.e.col = m.to.col; m.e.row = m.to.row;
+      G.Board.set(cs.board, m.to.col, m.to.row, m.e);
+      if (cs.prisms && cs.prisms.length) G.Laser.followPrisms(cs, m.e);
+      G.Time.follow(cs, m.e);
+    }
   }
 
   // dealDamage (decisions.md G11): base -> + shock -> modifyDamage hooks (floor, >= 0) -> trait modifyIncoming (armor)
@@ -167,6 +179,7 @@
     if (!inf.overflow) {
       if (dmg > 0 && e.status.shock > 0) { dmg += e.status.shock; crit = true; }
       dmg = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyDamage', dmg, e, inf)));
+      if (inf.owner === 'rerun') dmg = G.Time.rerunBonus(cs, e, dmg); // time1: 重演 vs a boss / 时之心
     }
     if (ctx && ctx.cap != null) dmg = Math.min(dmg, Math.max(0, Math.floor(ctx.cap))); // ns1a: chain{cap} (等离子点火)
     dmg = Math.max(0, Math.floor(G.Traits.reduce(cs, e, 'modifyIncoming', dmg, inf)));
@@ -220,6 +233,7 @@
     if (cs.lock && cs.lock.uid === e.uid) cs.lock = null;
     emit(cs, 'kill', { uid: e.uid, col: e.col, row: e.row, def: e.def, source: 'silent', silent: true });
     if (cs.prisms && cs.prisms.length) G.Laser.dropPrisms(cs, e);
+    G.Time.onRemove(cs, e); // time1 (E34): its fuse and sealed charge leave with it, no blast
   }
 
   // Kill work queue (no recursion). Hooks that kill more enemies just append to the queue.
@@ -245,6 +259,7 @@
         G.Traits.call(cs, e, 'onDeath', inf);
         G.Hooks.fire(cs, 'onKill', e, inf);
         if (shat && cs.status === 'playing') shatterHit(cs, e, shat);
+        if (cs.status === 'playing') G.Time.onDeath(cs, e); // time1: its fuse goes off on the death cell, 封雷 lets go
         // N19: "after any enemy died" trait timing, for every enemy still on the board (bottom row first)
         if (cs.status === 'playing') {
           for (const o of enemies(cs)) {
@@ -347,6 +362,7 @@
     }
     e.status[status] = Math.max(0, (e.status[status] || 0) + n);
     emit(cs, 'status', { uid: e.uid, status, stacks: e.status[status], added: n });
+    if (n < 0 && status === 'freeze') G.Time.onUnfreeze(cs, e); // time1 封雷: thawed by a card
     if (!(opts && opts.silent) && n > 0) G.Hooks.fire(cs, 'onStatusApplied', e, status, n);
   }
 
@@ -384,6 +400,7 @@
     const dmg = amount - blocked;
     cs.hp -= dmg;
     emit(cs, 'playerHit', { amount: dmg, blocked, hpAfter: Math.max(0, cs.hp), uid: src ? src.uid : null });
+    if (blocked > 0) { cs.blockedNow = (cs.blockedNow || 0) + blocked; if (src && cs.hp > 0) fireHook(cs, 'onBlocked', src, blocked); } // time1 反射
     if (cs.hp <= 0) noteDeath(cs, Object.assign({ source: src ? ((how && how.kind) || 'attack') : 'unknown', amount, dmg, hp: hp0, block: block0 }, src ? { enemy: src } : null, how && how.step != null ? { step: how.step } : null, how && how.name ? { move: how.name } : null));
     checkLost(cs);
   }
@@ -646,6 +663,7 @@
     cs.phase = 'player';
     resetBudget(cs);
     cs.turn++;
+    G.Time.turnStart(cs); // time1 (E36 order): expired time immunity ends before the draw and the relics
     if (cs.turn > 1) cs.block = 0; // block from onCombatStart survives into turn 1
     if (cs.energyTurns && cs.turn > cs.energyTurns) { cs.energyPerTurn = G.ENERGY_PER_TURN; cs.energyTurns = 0; } // daily-sim: 超频 ends after turn 3
     cs.energy = cs.energyPerTurn != null ? cs.energyPerTurn : G.ENERGY_PER_TURN; // daily-rules: 超频 4
@@ -656,7 +674,7 @@
     emit(cs, 'turnStart', { turn: cs.turn, block: cs.block });
     emit(cs, 'energy', { value: cs.energy });
     const per = cs.drawPerTurn != null ? cs.drawPerTurn : G.DRAW_PER_TURN; // daily-rules: 灵感 6 / 手紧 4
-    drawCards(cs, cs.turn === 1 ? Math.max(per, cs._innate || 0) : per);
+    drawCards(cs, cs.turn === 1 ? Math.max(per, cs._top || cs._innate || 0) : per);
     // balance-4 "顺延": energy / draw earned outside the player phase (effects.js ops.energy / ops.draw) land now
     const co = cs.carry;
     if (co && (co.energy > 0 || co.draw > 0)) {
@@ -670,6 +688,7 @@
     fireHook(cs, 'onTurnStart');
     if (cs.status !== 'playing') return;
     traitPass(cs, 'onPlayerTurnStart');
+    if (cs.status === 'playing') G.Time.runReruns(cs); // time1: the 重演 queue
     checkWaveOrWin(cs);
   }
 
@@ -700,6 +719,7 @@
     // 3. attacks: traits may replace them (onAttack -> true); else bottom row + ranged. Frozen enemies skip.
     for (const e of enemies(cs)) {
       if (!e.alive || e.status.freeze > 0) continue;
+      if (e.halt === cs.turn && G.Balance.haltNoAttack && e.tier !== 'boss') continue; // 平衡调整第 1 轮: 停摆 = no attack either
       const handled = G.Traits.call(cs, e, 'onAttack').some(Boolean);
       resolveKills(cs);
       if (cs.status !== 'playing') return;
@@ -710,12 +730,13 @@
       attackPlayer(cs, e, amount, { kind: 'attack' });
       if (cs.status !== 'playing') return;
     }
+    G.Time.unusedDelays(cs); // time1 延后 (E35): a frozen boss never reached its move: the delay is refunded
 
     // 4. move, bottom rows first. Traits: move() -> true takes over; modifyMove(steps) -> steps.
     for (let r = G.ROWS - 2; r >= 0; r--) {
       for (let c = 0; c < G.COLS; c++) {
         const e = B.get(cs.board, c, r);
-        if (!e || e.status.freeze > 0) continue;
+        if (!e || e.status.freeze > 0 || e.halt === cs.turn) continue; // time1: 停摆
         if (G.Traits.call(cs, e, 'move').some(Boolean)) continue;
         const steps = G.Traits.reduce(cs, e, 'modifyMove', e.speed);
         let nr = r;
@@ -741,6 +762,7 @@
       }
       if (e.status.weak > 0) setStatus(cs, e, 'weak', e.status.weak - 1);
     }
+    G.Time.thawSweep(cs); // time1 封雷: what thawed lets its stored lightning out
 
     // 6. refill top row (an empty board + empty queue releases the next wave first)
     checkWaveOrWin(cs);
@@ -814,6 +836,13 @@
       // acceptance-m4 M1: a journal written under other combat rules (an older build) would replay into a different
       // fight - drop it and restart this fight from node entry instead.
       if (p.payload.rv !== RULES_VERSION) { p.payload.log = []; p.payload.check = null; p.payload.rv = RULES_VERSION; }
+      // fixes2 #3: the run's first fight deals the starter school card into the opening hand (starterOnTop). A journal of
+      // this build carries payload.f1; a first-fight journal without it was dealt without the rule (an older build of the
+      // same RULES_VERSION): restart that fight from node entry. Every other fight's journal replays as before.
+      if (!p.payload.f1) {
+        if (starterOnTop(run) && p.payload.log && p.payload.log.length) { p.payload.log = []; p.payload.check = null; }
+        p.payload.f1 = 1;
+      }
       const log = p.payload.log || (p.payload.log = []);
       if (log.length) {
         replay(cs, log, p.payload.check);
@@ -841,8 +870,14 @@
     // innate cards go on top (in shuffled order); turn 1 draws at least that many (decisions.md S3)
     const shuffled = cs.rng.shuffle(cards);
     const innate = shuffled.filter((c) => G.Cards.resolve(c).innate);
-    cs.draw = innate.concat(shuffled.filter((c) => !innate.includes(c)));
+    // fixes2 #3: in the run's first fight the starter school card goes right under the innate cards (the first copy in
+    // shuffled order), so it is always in the opening hand: turn 1 draws at least innate + 1. Same shuffle, same rng.
+    const sid = starterOnTop(run);
+    const first = sid ? shuffled.find((c) => c.id === sid && !innate.includes(c)) : null;
+    const top = first ? innate.concat([first]) : innate;
+    cs.draw = top.concat(shuffled.filter((c) => !top.includes(c)));
     cs._innate = innate.length;
+    cs._top = top.length;
     emit(cs, 'combatStart', { encounter: cs.encounter, waves: cs.waves.length });
     fireHook(cs, 'onCombatStart');
     if (cs.status !== 'playing') return;
@@ -856,10 +891,25 @@
     startPlayerTurn(cs);
   }
 
+  // fixes2 #3 (首战必有流派牌): the run's first fight, normal or daily: act 1 and no fight finished yet (run.fights /
+  // run.turns are written only by finishCombat; endless runs never). Returns the starter card id of run.starterSchool
+  // (G.Balance.starterPool) when the deck holds it, else null. Reads the run as it is at node entry, which does not
+  // change until finishCombat, so a journal replay deals the same. G.Balance.firstFightStarter = false switches it off.
+  function starterOnTop(run) {
+    if (!run || !G.Balance.firstFightStarter || !run.starterSchool || (run.act || 1) !== 1 || run.endless) return null;
+    if ((Array.isArray(run.fights) && run.fights.length) || (run.turns || 0) > 0) return null;
+    const pool = G.Balance.starterPool || [];
+    for (const c of run.deck || []) {
+      const d = G.Data.cards[c.id];
+      if (d && pool.indexOf(c.id) >= 0 && d.school === run.starterSchool) return c.id;
+    }
+    return null;
+  }
+
   // ---------- journal: mid-combat reload (playtest-1 S3) ----------
   // Bump RULES_VERSION whenever a change can make the same (run, encounter, log) play out differently (cards, enemies,
   // relics, combat rules): saved journals from other versions are dropped and the fight restarts (acceptance-m4 M1).
-  const RULES_VERSION = 'daily1'; // daily1: daily challenge rule effects (docs/design/daily.md §3.2: cs.energyPerTurn / drawPerTurn, costCut, daily rule hooks, boss patternAtk); normal fights play as in bal2b; bal2b: balance-2 round 2 (docs/advisor/2026-12-07-balance2-round2.md) - gravity defence (引力屏障 4/6, 撞击装甲 cap 3), 溢流 carry + victim max hp (G.Balance.overflow.killShare 1); bal2: school balance round 2 (docs/design/balance-2.md) - laser L-b (蓄能 7 格挡, 镜面护盾 10/13, 虹光炮 28), endless 攻城巨像 stagger 10%, 溢流 1 cost (upgraded 0) + innate; ovf1-g: 溢流 stacks (ovf1, docs/design/overflow-stack.md) merged with boss1-g; ovf1: 溢流 stacks multiply every carry, on top of boss1-r; boss1-g: endless 攻城巨像 without armour (bossTune.endless.dropTraits) and its endless constant (docs/decisions.md 2026-12-07 引力无尽回落); boss1-r: endless growth back to the live hp 1.15 / atk 1.08 with recalibrated per-boss constants (docs/decisions.md 2026-12-07); boss1-n: bosses (boss1-e) merged with ns1a (ns1a-e1: 5 novel cards); boss1-e: bosses-1 merged with endless-1 (endless pool from G.Bosses), advisor package F; boss1: boss pool for acts 1-2 with per-act tuning, 霓虹君王 (act 3), 攻城巨像; end1: endless boss chain; m5c: harvest stacks, lightning
+  const RULES_VERSION = 'ns1'; // ns1: new-skills (time1 + balance rounds 1/1b) merged with the daily challenge (daily1); journals from daily1 / time1 restart their fight (daily ones too); time1: new-skills v2.1 part 1 (docs/design/new-skills.md: 时间 school, 重演, 引信, 热量, 滑行, 殉爆, 斥力, 反射, 8 reactions); daily1: daily challenge rule effects (docs/design/daily.md §3.2: cs.energyPerTurn / drawPerTurn, costCut, daily rule hooks, boss patternAtk); normal fights play as in bal2b; bal2b: balance-2 round 2 (docs/advisor/2026-12-07-balance2-round2.md) - gravity defence (引力屏障 4/6, 撞击装甲 cap 3), 溢流 carry + victim max hp (G.Balance.overflow.killShare 1); bal2: school balance round 2 (docs/design/balance-2.md) - laser L-b (蓄能 7 格挡, 镜面护盾 10/13, 虹光炮 28), endless 攻城巨像 stagger 10%, 溢流 1 cost (upgraded 0) + innate; ovf1-g: 溢流 stacks (ovf1, docs/design/overflow-stack.md) merged with boss1-g; ovf1: 溢流 stacks multiply every carry, on top of boss1-r; boss1-g: endless 攻城巨像 without armour (bossTune.endless.dropTraits) and its endless constant (docs/decisions.md 2026-12-07 引力无尽回落); boss1-r: endless growth back to the live hp 1.15 / atk 1.08 with recalibrated per-boss constants (docs/decisions.md 2026-12-07); boss1-n: bosses (boss1-e) merged with ns1a (ns1a-e1: 5 novel cards); boss1-e: bosses-1 merged with endless-1 (endless pool from G.Bosses), advisor package F; boss1: boss pool for acts 1-2 with per-act tuning, 霓虹君王 (act 3), 攻城巨像; end1: endless boss chain; m5c: harvest stacks, lightning
   // A combat started from the run's own pending combat (G.Combat.start(run, run.pending.payload.encounter)) appends every
   // accepted action to run.pending.payload.log and saves the run right away:
   //   ['p', handIndex] / ['p', handIndex, col, row]   playCard        ['e'] endTurn        ['w'] debugWin
@@ -928,7 +978,7 @@
     const inst = cs.hand[handIndex];
     if (!inst) return { ok: false, reason: 'target' };
     const card = G.Cards.resolve(inst);
-    if (card.unplayable) return { ok: false, reason: 'status' };
+    if (!G.Time.canPlay(cs, card)) return { ok: false, reason: 'status' }; // unplayable, or playableIf not met (E13)
     if (cs.energy < (card.cost || 0)) return { ok: false, reason: 'energy' };
     if ((cs.turnCardsPlayed || 0) >= LIMITS.cardsPerTurn) return { ok: false, reason: 'limit' }; // Q7: infinite-loop guard
     let tgt = null;
@@ -949,11 +999,14 @@
     cs.stats.cardsPlayed++;
     if (card.type === 'attack') { cs.stats.attackCardsPlayed++; cs.stats.attackCards++; }
     card.uid = inst.uid;
+    G.Time.beforePlay(cs, card, tgt, inst);
     G.Effects.run(cs, card.effects, { target: tgt, card, source: 'card' });
+    if (cs.status !== 'lost') G.Time.afterEffects(cs, card, tgt);
     if (card.evolve) evolveCards(cs, inst, card);
     if (toExhaust) cs.exhaust.push(inst);
     else cs.discard.push(inst);
     if (cs.status !== 'lost') fireHook(cs, 'onCardPlayed', card, tgt);
+    if (cs.status !== 'lost') G.Time.afterHooks(cs, card, tgt);
     cs.turnCardsPlayed = (cs.turnCardsPlayed || 0) + 1;
     const kills = cs.stats.kills - killsBefore;
     if (card.type === 'attack') cs.stats.killsByCard.push(kills);
@@ -988,6 +1041,9 @@
     if (cs.status !== 'playing') return;
     // m5a gravity: wells pull, then collapse when their turns run out (before units fire into the cluster)
     G.Gravity.tickWells(cs);
+    resolveKills(cs);
+    if (cs.status !== 'playing') return;
+    G.Time.turnEnd(cs); // time1: retained cards grow, fuses tick
     resolveKills(cs);
     if (cs.status !== 'playing') return;
     for (const u of cs.units.slice()) {
@@ -1061,9 +1117,10 @@
     LIMITS, STATS, STATUS_KEYS, RULES_VERSION, clone,
     start, playCard, endTurn, validTargets, enemies, dealDamage,
     // helpers used by effects / hooks / traits / tests
-    emit, info, spawn, scaled, moveEnemy, applyStatus, thawGuarded, addStatus, removeEnemy, healEnemy, shieldEnemy, intent, clearField, resolveKills, drawCards, damagePlayer, noteDeath,
+    emit, info, spawn, scaled, moveEnemy, moveEnemies, applyStatus, thawGuarded, addStatus, removeEnemy, healEnemy, shieldEnemy, intent, clearField, resolveKills, drawCards, damagePlayer, noteDeath,
     attackPlayer, checkLost, checkWaveOrWin, makeCard, nextUid, debugWin, fireUnit, buffUnits, killEnemy, deploy, startWave,
     registerAim(name, fn) { aims[name] = fn; },
     hasAim(name) { return !!aims[name]; },
+    aim(name) { return aims[name] || null; },
   };
 })();

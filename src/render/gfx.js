@@ -19,7 +19,7 @@
 (function () {
   const SETTINGS_KEY = 'neon-settings-v1';
   function saved() {
-    try { const st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); return st && (st.gfx === 'high' || st.gfx === 'low') ? st.gfx : null; } catch (e) { return null; }
+    try { const st = JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || 'null'); return st && (st.gfx === 'high' || st.gfx === 'low') ? st.gfx : null; } catch (e) { return null; }
   }
   function weakDevice() {
     try {
@@ -38,9 +38,9 @@
         Gfx.source = 'user';
         try {
           let st = {};
-          try { st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
+          try { st = JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
           st.gfx = mode;
-          localStorage.setItem(SETTINGS_KEY, JSON.stringify(st));
+          G.LocalStore.setItem(SETTINGS_KEY, JSON.stringify(st));
         } catch (e) { /* storage blocked: the switch still holds for this session */ }
       }
       // 低 frees the art cache at once (it is rebuilt lazily when 高 comes back)

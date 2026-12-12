@@ -37,6 +37,7 @@
   const SCHOOL = Col.school;
   const GRAV = SCHOOL.gravity || '#c46bff'; // m5a gravity violet
   const LASER = SCHOOL.laser || '#ff3d9a'; // m5b laser neon pink
+  const TIME = SCHOOL.time || '#f6e3b4'; // time1 时间 gold-white
   const CELL_T = 0.035; // m5b laser: seconds the light needs per cell step (hits land when the light reaches them)
   const BEAM_TAIL = { kill: 1, combo: 1, relicTrigger: 1, dailyTrigger: 1, prism: 1, prismFade: 1, power: 1, energy: 1, draw: 1, block: 1, heal: 1, shuffle: 1, handFull: 1, discard: 1 };
   function newAction(source, target, color, school) { return { source, target, color, school: school || '', hits: 0, kills: 0, dmg: 0, tier: -1, big: false, hs: 0 }; }
@@ -50,6 +51,9 @@
       intents: {}, lockUid: null, powers: {}, relics: [], relicFlash: {}, relicCounters: {},
       wells: [], // m5a gravity: [{uid, col, row, turns, r, absorbed, t, pulse, big}] (drawn by BattleRender.drawWells)
       prisms: [], // m5b laser: [{uid, col, row, on, turns, t, pulse, fade}] (drawn by BattleRender.drawPrisms)
+      // time1 (new-skills v2.1 E30): queued 重演 ghosts [{id, seq, kind, col, row, uid}], 末日钟 {n, max, amount, pulse},
+      // 炉心 threshold (BattleRender.drawQueue / drawTopBar)
+      reruns: [], clock: null, heatCap: 0,
     };
   }
 
@@ -85,6 +89,28 @@
       const v = m.prisms.find((x) => x.uid === p.uid) || { uid: p.uid, t: 1, pulse: 0, fade: 0 };
       return Object.assign(v, { col: p.col, row: p.row, on: p.on, turns: p.turns, fade: 0 });
     });
+  }
+  // time1 E30: what the time school keeps in cs, mirrored on the display model so a reload (journal replay, then
+  // FX.reset + sync) draws the same as the live fight
+  function syncTime(m, cs) {
+    m.reruns = (cs.reruns || []).map((r) => ({ id: r.id, seq: r.seq, kind: r.kind, col: r.col, row: r.row, uid: r.uid }));
+    const k = cs.clock;
+    m.clock = k ? Object.assign(m.clock || { pulse: 0 }, { n: k.n, max: k.max || 8, amount: k.amount }) : null;
+    m.heatCap = cs.heatCap || 0;
+  }
+  // per enemy: 引信 (turns left) / 封雷 (stored lightning) / 停摆 / 时间免疫 as display-only status keys (drawn in the
+  // status row, BattleRender STATUS_KEYS), a delayed boss (延后 on its intent). Immunity is not shown while halted: the
+  // halt icon already says this turn's state, the faded clock appears once the halt is spent.
+  function enemyTime(v, e, cs) {
+    const T = G.Time;
+    const halted = e.halt != null && e.halt === cs.turn;
+    const imm = T && T.immune ? T.immune(cs, e) : e.timeGuard != null && cs.turn <= e.timeGuard;
+    v.status.halt = halted ? 1 : 0;
+    v.status.tguard = imm && !halted ? 1 : 0;
+    v.status.sealed = e.sealed || 0;
+    const f = (cs.fuses || []).find((x) => x.on === e.uid);
+    v.status.fuse = f ? f.turns : 0; v.fuseAmt = f ? f.amount : 0;
+    v.delayed = e.delayed != null && e.delayed === cs.turn;
   }
   function waveTotal(cs) { return Array.isArray(cs.waves) ? cs.waves.length : (cs.waves | 0) || 1; }
   // the body of an enemy (hits, sparks, numbers): on the perspective board the centre of its standing art, with .foot =
@@ -290,6 +316,11 @@
     gravity: 0.08, collide: 0.02, wellSpawn: 0.25, wellTick: 0.12, wellCollapse: 0.3, // m5a gravity
     prism: 0.04, prismFade: 0.02, // m5b laser (beam timing comes from annotate)
     mirror: 0.16, overflow: 0.12, evolve: 0.08, // ns1a 全息投影 / 溢流 / 演化弹头
+    // time1 (new-skills v2.1): moves read one after another, blasts / the clock get a beat
+    rewind: 0.06, rewindFail: 0.03, timeImmune: 0.02, bossDelay: 0.1, halt: 0.04, haltImmune: 0.02, advance: 0.05,
+    rerun: 0.14, replay: 0.12, rerunQueued: 0.04, fuse: 0.03, fuseBlast: 0.12, clockRing: 0.25, overheat: 0.1,
+    slide: 0.08, slideHit: 0.02, unitScrap: 0.06, unitBlast: 0.12, repelWave: 0.08, repel: 0.04, launch: 0.1,
+    launchHit: 0.02, knockback: 0.04, rotate: 0.2, sealed: 0.02,
   };
   const AREA_LEAD = { all: 0.14, lane: 0.05, pierce: 0.05, row: 0.05 };
   function annotate(batch) {
@@ -517,6 +548,34 @@
   }
   let lastFullToast = -9;
 
+  // time1: an enemy moved by the time / slide / repel ops - the sprite glides from the old cell (v.mv), with a trail
+  function timeMove(ev, dur, color, rewound) {
+    const v = FX.model.enemies.get(ev.uid);
+    if (!v || !ev.from || !ev.to) return;
+    v.mv = { from: ev.from, t: 0, dur }; v.col = ev.to.col; v.row = ev.to.row;
+    if (!color) return;
+    const a = cc(ev.from.col, ev.from.row), b = cc(ev.to.col, ev.to.row);
+    fx({ k: 'trail', x0: a.x, y0: a.y, x1: b.x, y1: b.y, color, life: 0.34 });
+    if (rewound) P.burst(a.x, a.y, { n: 4, color, kind: 'spark', speed: [40, 110], life: [0.15, 0.3], angle: Math.atan2(b.y - a.y, b.x - a.x), spread: 0.6 });
+  }
+  // a short word over an enemy's cell (倒带失败 / 免疫 / 已满), at most a few per play
+  function cellWord(ev, word, color) {
+    if ((action.words = (action.words || 0) + 1) > 4) return;
+    const v = ev.uid != null ? FX.model.enemies.get(ev.uid) : null;
+    const p = v ? enemyXY(v) : ev.col != null ? cc(ev.col, ev.row) : null;
+    if (p) addText(p.x, p.y - 16, word, { size: 11, color, life: 0.8, arc: false, vy: -26 });
+  }
+  // 重演 / 回放: a new action (its hits, kills and combo count on their own), a gold clock ring at the target
+  function replayStart(ev, word) {
+    const card = { id: ev.id };
+    action = newAction('card', ev.target || null, TIME, cardSchool(card));
+    sumText = null;
+    const Lr = L(), t = ev.target ? cc(ev.target.col, ev.target.row) : { x: Lr.player.x, y: Lr.player.y };
+    ring(t.x, t.y, Lr.board.cell * 0.7, 4, 0.3, TIME, 3);
+    const d = FX.cardDef && (() => { try { return FX.cardDef(card); } catch (e) { return null; } })();
+    addText(Lr.player.x, Lr.player.y - 50, word + (d && d.name ? '·' + d.name : ''), { size: 13, color: TIME, life: 1 });
+    G.Audio.play('card');
+  }
   const H = {
     combatStart() { },
     waveStart(ev) {
@@ -905,6 +964,15 @@
     },
     block(ev) {
       const m = FX.model, Lr = L();
+      // time1 loseBlock (全反射): block{amount 0, total 0, lost} - the shield breaks, never "+0 格挡"
+      if (ev.lost != null) {
+        m.block = ev.total || 0; m.blockPulse = 1;
+        if (ev.lost > 0) {
+          addText(Lr.player.x, Lr.player.y - 34, '-' + ev.lost + ' 格挡', { size: 13, color: '#9fd4ff' });
+          P.burst(Lr.player.x, Lr.player.y, { n: 12, color: '#9fd4ff', kind: 'shard', speed: [120, 300], size: [3, 6], life: [0.3, 0.6], drag: 3 });
+        }
+        return;
+      }
       m.block = ev.total != null ? ev.total : m.block + ev.amount; m.blockPulse = 1;
       addText(Lr.player.x, Lr.player.y - 34, '+' + ev.amount + ' 格挡', { size: 13, color: '#9fd4ff' });
       ring(Lr.player.x, Lr.player.y, Lr.player.r, Lr.player.r + 26, 0.3, '#5ab8ff', 3);
@@ -935,6 +1003,18 @@
         }
         return;
       }
+      // time1 热量: +n while cards are played, 散热 when released (stacks 0: the badge goes away)
+      if (ev.power === 'heat') {
+        if (ev.stacks > 0) FX.model.powers.heat = ev.stacks; else delete FX.model.powers.heat;
+        if (ev.added > 0) addText(Lr.player.x, Lr.player.y - 44, '热量 +' + ev.added + (ev.stacks !== ev.added ? '（' + ev.stacks + '）' : ''), { size: 13, color: '#ffb066', life: 1 });
+        else if (ev.spent > 0) {
+          addText(Lr.player.x, Lr.player.y - 44, '散热 ' + ev.spent, { size: 13, color: '#ffb066', life: 1.1 });
+          P.burst(Lr.player.x, Lr.player.y, { n: 10, color: '#ff8a2a', kind: 'ember', speed: [20, 90], size: [5, 9], grav: -120, life: [0.4, 0.8] });
+        }
+        return;
+      }
+      // a power used up (时光胶囊 0 layers): its badge goes, no "×0"
+      if (!(ev.stacks > 0)) { delete FX.model.powers[ev.power]; return; }
       FX.model.powers[ev.power] = ev.stacks;
       addText(Lr.player.x, Lr.player.y - 44, (d ? d.name : ev.power) + ' ×' + ev.stacks, { size: 13, color: '#ff8af0', life: 1.2 });
       ring(Lr.player.x, Lr.player.y, Lr.player.r, Lr.player.r + 34, 0.4, '#ff33aa', 3);
@@ -1310,6 +1390,8 @@
       m.turn = ev.turn; m.combo = 0; m.comboT = 9; m.block = ev.block != null ? ev.block : 0;
       m.lockUid = null;
       for (const u of m.units) u.tempAtk = 0;
+      // time1: a halt holds for the enemy phase it was set for; its immunity (faded clock) lasts this turn too
+      for (const v of m.enemies.values()) if (v.status.halt) { v.status.halt = 0; v.status.tguard = 1; }
       banner('你的回合 · 第 ' + ev.turn + ' 回合', '', '#44eeff', 0.9);
       G.Audio.play('turn');
     },
@@ -1344,6 +1426,119 @@
         G.Audio.play('full');
       }
       P.burst(d.x + d.w / 2, d.y + d.h / 2, { n: 8, color: '#ffb04a', kind: 'spark', speed: [60, 180], life: [0.2, 0.4] });
+    },
+    // ---- time1 (new-skills v2.1 E30): moves (the sprite follows), time states, 重演, 引信, 末日钟, 热量, 冰壶, 殉爆, 斥力 ----
+    rewind(ev) { timeMove(ev, 0.28, TIME, true); },
+    advance(ev) { timeMove(ev, 0.22, '#ff8a9a', false); },
+    rewindFail(ev) { cellWord(ev, '无处可退', '#b8bcd8'); },
+    timeImmune(ev) {
+      const v = FX.model.enemies.get(ev.uid);
+      if ((action.imm = (action.imm || 0) + 1) <= 3) cellWord(ev, '时间免疫', 'rgba(246,227,180,0.8)');
+      if (v) { const p = enemyXY(v); ring(p.x, p.y, L().board.cell * 0.5, L().board.cell * 0.3, 0.25, TIME, 2); }
+    },
+    timeGuard(ev) { const v = FX.model.enemies.get(ev.uid); if (v) v.status.tguard = ev.on && !v.status.halt ? 1 : 0; },
+    halt(ev) {
+      const v = FX.model.enemies.get(ev.uid);
+      if (!v) return;
+      v.status.halt = 1; v.status.tguard = 0;
+      const p = enemyXY(v);
+      ring(p.x, p.y, L().board.cell * 0.7, L().board.cell * 0.35, 0.3, TIME, 3);
+      if ((action.halts = (action.halts || 0) + 1) <= 3) addText(p.x, p.y - 18, '停摆', { size: 12, color: TIME, life: 0.8, arc: false, vy: -30 });
+      G.Audio.play('select');
+    },
+    haltImmune(ev) { cellWord(ev, '首领不受影响', '#b8bcd8'); },
+    bossDelay(ev) {
+      const v = FX.model.enemies.get(ev.uid);
+      if (v) v.delayed = true;
+      const p = v ? enemyXY(v) : cc(ev.col, ev.row), cell = L().board.cell;
+      ring(p.x, p.y, cell * 1.2, cell * 0.4, 0.4, TIME, 4);
+      addText(p.x, p.y - cell * 0.6, '延后 1 回合', { size: 14, color: TIME, life: 1.1, arc: false, vy: -26 });
+      G.Audio.play('select');
+    },
+    bossDelayed(ev) { const v = FX.model.enemies.get(ev.uid); if (v) v.delayed = false; },
+    rerunQueued(ev) {
+      const m = FX.model;
+      if (!m.reruns.some((r) => r.seq === ev.seq)) m.reruns.push({ id: ev.id, seq: ev.seq });
+      const q = L().queue;
+      addText(q.x + q.w - 40, q.y + q.h + 10, '重演 +1', { size: 11, color: TIME, life: 0.8, arc: false, vy: -20 });
+    },
+    rerunFull() { const q = L().queue; addText(q.x + q.w - 40, q.y + q.h + 10, '重演已满', { size: 11, color: '#b8bcd8', life: 0.9, arc: false, vy: -20 }); },
+    rerun(ev) { replayStart(ev, '重演'); FX.model.reruns = FX.model.reruns.filter((r) => r.seq !== ev.seq); },
+    replay(ev) { replayStart(ev, '回放'); },
+    fuse(ev) {
+      const v = FX.model.enemies.get(ev.on);
+      if (!v) return;
+      v.status.fuse = ev.turns; v.fuseAmt = ev.amount;
+      const p = enemyXY(v);
+      P.burst(p.x, p.y - 8, { n: 6, color: '#ffb347', kind: 'spark', speed: [60, 160], life: [0.15, 0.3] });
+    },
+    fuseTick(ev) { const v = FX.model.enemies.get(ev.on); if (v) v.status.fuse = ev.turns; },
+    fuseDrop(ev) { const v = FX.model.enemies.get(ev.on); if (v) v.status.fuse = 0; },
+    fuseFull(ev) { cellWord(ev, '引信已满', '#b8bcd8'); },
+    fuseBlast(ev) {
+      const v = FX.model.enemies.get(ev.on);
+      if (v) v.status.fuse = 0;
+      H.explode({ col: ev.col, row: ev.row, cells: ev.cells });
+    },
+    sealed(ev) {
+      const v = FX.model.enemies.get(ev.uid);
+      if (v) v.status.sealed = ev.amount || 0;
+      if (v && ev.released > 0) { const p = enemyXY(v); P.burst(p.x, p.y, { n: 10, color: '#ffe14a', kind: 'spark', speed: [200, 480], life: [0.1, 0.25], drag: 3 }); }
+    },
+    clock(ev) {
+      const m = FX.model;
+      m.clock = Object.assign(m.clock || { max: 8 }, { n: ev.n, amount: ev.amount, pulse: 1 });
+      if (m.clock.max == null || ev.n > m.clock.max) m.clock.max = ev.n;
+    },
+    clockRing(ev) {
+      const Lr = L(), b = Lr.board, m = FX.model;
+      if (m.clock) m.clock.pulse = 1.5;
+      const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      ring(cx, cy, 6, Math.max(b.w, b.h) * 0.6, 0.6, TIME, 6);
+      if (!FX.reduceFlash) { flashA = Math.max(flashA, 0.35); flashColor = TIME; }
+      banner('末日时钟', ev.amount ? '全场 ' + ev.amount + ' 伤害' : '', TIME, 1.1, false, false);
+      shake(5, 0.2);
+      G.Audio.play('explode');
+    },
+    overheat() {
+      const Lr = L();
+      ring(Lr.player.x, Lr.player.y, Lr.player.r, Lr.player.r + 60, 0.45, '#ff8a2a', 5);
+      if (!FX.reduceFlash) { tintA = Math.max(tintA, 0.3); tintColor = '#ff6a2a'; }
+      addText(Lr.player.x, Lr.player.y - 56, '过热！', { size: 15, color: '#ff8a2a', life: 1 });
+    },
+    slide(ev) { timeMove(ev, 0.3, '#9fe6ff', false); },
+    slideHit(ev) { H.pushBlocked({ uid: ev.uid, blocker: ev.blocker }); },
+    launch(ev) { timeMove(ev, 0.3, '#ffd27a', false); },
+    launchHit(ev) { H.pushBlocked({ uid: ev.uid, blocker: ev.blocker }); },
+    knockback(ev) { timeMove(ev, 0.16, null, false); },
+    repel(ev) { timeMove(ev, 0.22, '#9fe6ff', false); },
+    repelWave(ev) {
+      const p = cc(ev.col, ev.row), cell = L().board.cell;
+      onGround(ring(p.x, p.y, cell * 0.3, cell * 2.2, 0.35, '#9fe6ff', 4), p);
+      G.Audio.play('select');
+    },
+    rotate(ev) {
+      const p = cc(ev.col, ev.row), cell = L().board.cell;
+      onGround(fx({ k: 'swirl', x: p.x, y: p.y, r: cell * 1.5, life: 0.45, color: GRAV, seed: Math.random() * 9 }), p);
+      for (const mv of ev.moves || []) {
+        const v = FX.model.enemies.get(mv.uid);
+        if (v) { v.mv = { from: mv.from, t: 0, dur: 0.3 }; v.col = mv.to.col; v.row = mv.to.row; }
+      }
+      G.Audio.play('select');
+    },
+    unitScrap(ev) {
+      const m = FX.model, u = m.units.find((x) => x.uid === ev.uid);
+      if (u) {
+        P.burst(u.x, u.y, { n: 10, color: '#c8d4e8', kind: 'spark', speed: [80, 260], life: [0.15, 0.35] });
+        m.unitScrapAt = { x: u.x, y: u.y };
+        m.units = m.units.filter((x) => x !== u);
+      }
+    },
+    unitBlast(ev) {
+      const m = FX.model, p = cc(ev.col, ev.row), from = m.unitScrapAt;
+      if (from) projectile(from.x, from.y, p.x, p.y, '#7dff8a', 0.16);
+      m.unitScrapAt = null;
+      H.explode({ col: ev.col, row: ev.row, cells: ev.cells });
     },
     relicTrigger(ev) {
       const d = G.Data && G.Data.relics && G.Data.relics[ev.relic];
@@ -1458,6 +1653,7 @@
       m.relics = (cs.relics || []).slice(); m.relicCounters = cs.relicState || {}; m.powers = Object.assign({}, cs.powers || {});
       syncWells(m, cs);
       syncPrisms(m, cs);
+      syncTime(m, cs);
       if (opts && opts.withEnemies) FX.sync(cs, true);
       // resumed after a refresh: show the boss intents the replay produced (engine-fixes-2)
       if (cs.resumed && Array.isArray(cs.resumed.intents)) {
@@ -1494,6 +1690,7 @@
           if (e.status) { for (const k in v.status) v.status[k] = e.status[k] || 0; for (const k in e.status) if (typeof e.status[k] === 'number') v.status[k] = e.status[k]; }
           v.thawGuard = e.thawGuard != null; // balance-3 解冻免疫
           v.chillRest = e.chillRest != null && cs.turn <= e.chillRest; // balance-4 刚冻僵
+          enemyTime(v, e, cs); // time1 E30
         }
         for (const v of m.enemies.values()) if (!seen.has(v.uid) && v.dying <= 0) v.dying = 0.001;
       }
@@ -1519,12 +1716,14 @@
       if (cs.relics) { m.relics = cs.relics.slice(); m.relicCounters = cs.relicState || {}; }
       syncWells(m, cs);
       syncPrisms(m, cs);
+      syncTime(m, cs);
       for (const uid in m.intents) { const v = m.enemies.get(+uid) || m.enemies.get(uid); if (!v || v.dying > 0) delete m.intents[uid]; }
     },
     update(dt) {
       time += dt;
       const m = FX.model;
       m.energyPulse = Math.max(0, m.energyPulse - dt * 2);
+      if (m.clock && m.clock.pulse > 0) m.clock.pulse = Math.max(0, m.clock.pulse - dt * 2);
       for (const w of m.wells) { w.t += dt; w.pulse = Math.max(0, w.pulse - dt * 2.5); }
       // m5b prisms: a carried prism keeps its enemy's cell (so it stays there when the enemy dies); faded ones go
       for (let i = m.prisms.length - 1; i >= 0; i--) {

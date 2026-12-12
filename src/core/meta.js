@@ -17,7 +17,8 @@
 //          log:[entry]        (runlog: battle reports of the last 10 finished / abandoned runs, newest last, one per run
 //                             key; they ride along in the 「导出存档」 code for the dev team, tools/read-export.js. Format
 //                             at logEntry below. Merge: union by key, the newest 10 by `at`)}
-// Local key 'neon-meta-v1' (localStorage when it works, else an in-memory map, like G.Save).
+// Local key 'neon-meta-v1' in G.LocalStore (src/core/local-store.js; localStorage while it takes writes, else one in-memory
+// copy for the whole visit, shared with G.Save / G.DailyStore).
 // Cloud mirror (optional): attachRemote({get, set}). Merging is a UNION, never "newest wins": every id map is a union,
 // counters take the max. Writes go out one at a time (latest value wins) and every write first reads the cloud copy
 // and merges it in, so two devices / tabs never drop each other's unlocks.
@@ -41,15 +42,25 @@
         'high_gravity', 'singularity', 'graviton_burst', 'converge', 'crushing_weight',
         // hotfix-m5a (acceptance-m5a suggestion 7): the gravity x lightning combo no longer sits in the opening pool, it
         // would show an "攻击·引力" card before the school exists. It unlocks with the school.
-        'magnet_crush'], relics: [] },
+        'magnet_crush',
+        'newtons_cradle', 'repulsor', 'orbit_spin', 'white_hole'], relics: [] }, // time1: the 斥力 cards come with the school
     // m5b: laser opens after 2 finished runs (abandoned runs do not count: no quits here). Unlike gravity its school
     // relics are locked with it, so a real first run (and the second one) has exactly the old relic pools too.
     { id: 'school_laser', name: '新流派：雷射', school: 'laser', cond: { runs: 2 },
       reason: () => '完成 2 局', hint: '完成 2 局解锁', short: ['完成 2 局', '解锁'],
       cards: ['laser_bolt', 'sweep_beam', 'x_beam', 'prism_mark', 'focus_beam', 'charge_up', 'mirror_guard',
         'photon_reactor', 'prism_array', 'crossfire', 'spectrum_burst', 'diffraction', 'gravity_lens',
-        'holo_mirror'], // ns1a: 全息投影 is a laser card (players who already have the school get it via catchUp)
-      relics: ['focusing_lens', 'charge_crystal', 'mirror_shard', 'afterimage', 'prism_heart'] },
+        'holo_mirror', // ns1a: 全息投影 is a laser card (players who already have the school get it via catchUp)
+        'reflection', 'total_reflection', 'polarized_shield', 'grating_counter', 'heat_lens'], // time1: 反射 + 热透镜
+      relics: ['focusing_lens', 'charge_crystal', 'mirror_shard', 'afterimage', 'prism_heart', 'polished_mirror', 'safety_goggles', 'two_way_mirror'] },
+    // time1 (new-skills v2.1 E27): the time school opens after 3 finished runs (like laser: abandoned runs do not count).
+    // Its relics come with it, plus 时空拖拽 (a gravity relic that only does something when enemies are rewound).
+    { id: 'school_time', name: '新流派：时间', school: 'time', cond: { runs: 3 },
+      reason: () => '完成 3 局', hint: '完成 3 局解锁', short: ['完成 3 局', '解锁'],
+      cards: ['rewind_tap', 'rewind_shot', 'aftershock', 'second_hand', 'stopwatch', 'ebb_tide', 'wind_ahead', 'delay_fuse',
+        'time_slash', 'replay', 'time_tear', 'rewind_row', 'time_capsule', 'stasis_field', 'backflow', 'eternal_corridor',
+        'doomsday_clock', 'time_reversal', 'backburn'],
+      relics: ['pocket_watch', 'hourglass', 'old_film', 'pendulum', 'end_of_time', 'heart_of_time', 'spacetime_drag'] },
     // playtest-3 S2: the epic cards come in three smaller steps instead of all 10 after the first act-1 boss
     { id: 'epic1', name: '史诗牌·引擎', cond: { any: [{ bossAct1: true }, { runs: 2 }] },
       reason: (st) => (st.bestAct >= 2 || st.wins > 0 ? '击败第 1 幕首领' : '累计打完 2 局'),
@@ -90,16 +101,16 @@
   // still has locked cards
   const GUARANTEE = { rules: ['epic1', 'epic2', 'epic3', 'combo_lightning', 'combo_fire', 'combo_frost', 'combo_mech', 'combo_gravity', 'combo_laser', 'mix'], n: 2, reason: '每局保底' };
   // veterans (played before meta progress existed) get these batches at once
-  // (m5a: + school_gravity, m5b: + school_laser; migration only happens on pristine meta data with runs === 0, so the
+  // (m5a: + school_gravity, m5b: + school_laser, time1: + school_time; migration only happens on pristine meta data with runs === 0, so the
   // runs:1 / runs:2 conditions alone would not hold for a veteran). hotfix-m5a: they apply to every vet:true player from
   // then on, so a batch added to this list later (school_gravity, school_laser) also reaches players migrated before it
   // existed (catchUp).
-  const VETERAN_RULES = ['school_gravity', 'school_laser', 'epic1', 'epic2', 'epic3', 'mix']; // the owner had already cleared twice before meta progress existed
+  const VETERAN_RULES = ['school_gravity', 'school_laser', 'school_time', 'epic1', 'epic2', 'epic3', 'mix']; // the owner had already cleared twice before meta progress existed
   const VETERAN_REASON = '老玩家直接开放';
   const DONE_CAP = 64;
   // runlog: the battle reports of the last LOG_CAP runs (st.log, newest last), see "battle report" below
   const LOG_CAP = 10, LOG_DECK = 60, LOG_RELICS = 30, LOG_FIGHTS = 5, LOG_STR = 24;
-  const SCHOOLS =['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser'];
+  const SCHOOLS = ['lightning', 'fire', 'frost', 'mech', 'gravity', 'laser', 'time']; // time1: + time
 
   const LOCKED_START = [].concat.apply([], UNLOCK_RULES.map((r) => r.cards));
   const LOCKED_RELICS = [].concat.apply([], UNLOCK_RULES.map((r) => r.relics));
@@ -344,29 +355,9 @@
   function applies(rule, st) { return holds(rule.cond, st) || (st.vet && VETERAN_RULES.indexOf(rule.id) >= 0); }
 
   // ---- local storage (same fallback as G.Save) ----
-  let storage = null, memory = null, state = null, freshLoad = false;
-  function memStore() {
-    if (!memory) {
-      const m = {};
-      memory = {
-        getItem: (k) => (Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null),
-        setItem: (k, v) => { m[k] = String(v); },
-        removeItem: (k) => { delete m[k]; },
-      };
-    }
-    return memory;
-  }
-  function store() {
-    if (storage) return storage;
-    try {
-      if (typeof localStorage !== 'undefined' && localStorage) {
-        localStorage.setItem('__neon_probe', '1');
-        localStorage.removeItem('__neon_probe');
-        return localStorage;
-      }
-    } catch (e) {}
-    return memStore();
-  }
+  let storage = null, state = null, freshLoad = false;
+  // fixes2 #1: the shared G.LocalStore (src/core/local-store.js); setStorage(s) injects another store (tests)
+  function store() { return storage || G.LocalStore; }
   function S() {
     if (!state) {
       let raw = null;
@@ -378,7 +369,7 @@
   }
   function persistLocal() {
     const raw = JSON.stringify(state);
-    try { store().setItem(Meta.KEY, raw); } catch (e) { try { memStore().setItem(Meta.KEY, raw); } catch (e2) {} }
+    store().setItem(Meta.KEY, raw);
   }
   function commit() { persistLocal(); pushRemote(); }
 
@@ -472,7 +463,7 @@
   const Meta = G.Meta = {
     KEY: 'neon-meta-v1',
     UNLOCK_RULES, GUARANTEE, LOCKED_START, LOCKED_RELICS,
-    setStorage(s) { storage = s; state = null; },
+    setStorage(s) { storage = G.LocalStore.wrap(s); state = null; },
     reload() { state = null; return S(); },
     get data() { return S(); },
     // true when this device had no meta save at all when it was first read (first load of the meta version)

@@ -302,7 +302,7 @@
       g.font = G.font(12, '700');
       y += 4;
       for (const s of info.statuses) {
-        const t = s.name + ' ' + s.n, w = g.measureText(t).width + 26;
+        const t = (s.name + ' ' + s.n).trim(), w = g.measureText(t).width + 26;
         if (sx + w > W - pad && sx > pad) { sx = pad; y += 18; }
         if (s.glyph && R) glyph(g, s.k, sx + 6, y + 8, 12, R.STATUS_COLOR[s.k]);
         else { g.fillStyle = '#c8d0f0'; g.beginPath(); g.arc(sx + 6, y + 8, 4, 0, Math.PI * 2); g.fill(); }

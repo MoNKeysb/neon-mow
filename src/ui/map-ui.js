@@ -310,9 +310,10 @@
         showTip(r, id.slice(5));
       }
     },
+    // fixes2 #2: true = the node tip is showing (no tap on release: the node is not entered)
     onLongPress(x, y) {
       const b = UI.hit(x, y);
-      if (b && b.data && b.data.node) showTip(run(), b.data.node);
+      return !!(b && b.data && b.data.node && showTip(run(), b.data.node));
     },
     onDown(x, y) { S.drag = { y0: y, s0: S.scroll, moved: false }; S.target = null; },
     onMove(x, y) {
@@ -326,10 +327,11 @@
   });
   function showTip(r, nid) {
     const n = r && r.map.nodes.find(x => x.id === nid);
-    if (!n) return;
+    if (!n) return false;
     const p = nodePos(UI.L(), r, n, S.scroll), ty = TYPE[n.type] || TYPE.fight;
     S.tip = { text: ty.name + '：' + (TIP[n.type] || ''), x: p.x, y: p.y, color: ty.color, t: 0 };  // (playtest G4: no double prefix)
     G.Audio.play('click');
+    return true;
   }
   G.MapUI = { nodePos: (n) => nodePos(UI.L(), run(), n, S.scroll), state: S };
 })();

@@ -25,7 +25,7 @@
   // reduce-flash setting: ?noflash=1 or settings saved by the menu (localStorage 'neon-settings-v1')
   try {
     let rf = params.has('noflash');
-    if (!rf && typeof localStorage !== 'undefined') { const st = JSON.parse(localStorage.getItem('neon-settings-v1') || 'null'); rf = !!(st && st.reduceFlash); }
+    if (!rf) { const st = JSON.parse(G.LocalStore.getItem('neon-settings-v1') || 'null'); rf = !!(st && st.reduceFlash); }
     G.FX.reduceFlash = rf;
   } catch (e) { /* storage blocked */ }
 
@@ -39,14 +39,14 @@
   const statsKey = (run) => (run && run.daily ? DAILY_STATS_KEY : STATS_KEY);
   function loadStats(run) {
     try {
-      const s = JSON.parse(localStorage.getItem(statsKey(run)) || 'null');
+      const s = JSON.parse(G.LocalStore.getItem(statsKey(run)) || 'null');
       if (s && run && s.seed === run.seed && (!run.daily || s.id === run.daily.id)) return s;
     } catch (e) { /* ignore */ }
     const out = { seed: run ? run.seed : 0, kills: 0, best: 0, fights: 0, elites: 0, bosses: 0, cards: 0 };
     if (run && run.daily) out.id = run.daily.id;
     return out;
   }
-  function saveStats() { try { localStorage.setItem(statsKey(Flow.run), JSON.stringify(Flow.stats)); } catch (e) { /* ignore */ } }
+  function saveStats() { try { G.LocalStore.setItem(statsKey(Flow.run), JSON.stringify(Flow.stats)); } catch (e) { /* ignore */ } }
   const todayKey = () => G.Daily.dateKey(Date.now());
   const Flow = G.Flow = {
     run: null, stats: null, last: null,
@@ -181,7 +181,7 @@
   const metaFresh = !!(G.Meta && !DEMO && G.Meta.freshLoad);
   if (metaFresh) {
     let old = false;
-    try { old = localStorage.getItem('neon-run-v1') != null || localStorage.getItem(STATS_KEY) != null; } catch (e) { old = false; }
+    try { old = G.LocalStore.getItem('neon-run-v1') != null || G.LocalStore.getItem(STATS_KEY) != null; } catch (e) { old = false; }
     if (old) G.Meta.migrateVeteran(); else G.Meta.touch();
   }
   // hotfix-m5a (acceptance-m5a S1-1): batches that are already due but still locked (the gravity school for a player with
@@ -334,6 +334,31 @@
     };
   }
 
+  // ---------- fixes2 #1: one-time notice when the browser stops taking saves ----------
+  // G.LocalStore (src/core/local-store.js) moved the visit to its in-memory copy: progress now lasts only while the game
+  // stays open. A strip at the top of the frame for NOTICE_S seconds over every screen (繁: the fillText wrap converts
+  // it). 减少闪光: no fade, it just shows and goes. G.Notice.storage for e2e.
+  const NOTICE_S = 4, NOTICE_TEXT = '进度只暂存在这次游戏，建议到主菜单「导出存档」';
+  const notice = G.Notice = { storage: null };
+  G.LocalStore.onFail(() => { if (!notice.storage) notice.storage = { t: 0, done: false }; });
+  function drawNotice(g, L, dt) {
+    const n = notice.storage;
+    if (!n || n.done) return;
+    n.t += dt;
+    if (n.t > NOTICE_S) { n.done = true; return; }
+    const a = G.FX && G.FX.reduceFlash ? 1 : Math.max(0, Math.min(1, n.t / 0.25, (NOTICE_S - n.t) / 0.5));
+    const st = L.safe ? L.safe.top : 0;
+    g.save();
+    g.globalAlpha = a;
+    g.font = G.font(13, '800');
+    const w = Math.min(L.W - 24, g.measureText(NOTICE_TEXT).width + 28), h = 34, x = (L.W - w) / 2, y = st + 48;
+    g.fillStyle = 'rgba(20,8,16,0.92)'; g.strokeStyle = '#ffb04a'; g.lineWidth = 1.5;
+    g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, 10); else g.rect(x, y, w, h); g.fill(); g.stroke();
+    g.fillStyle = '#ffd59a'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(NOTICE_TEXT, L.W / 2, y + h / 2 + 0.5, w - 16);
+    g.restore();
+  }
+
   // ---------- main loop ----------
   const g = G.Canvas.ctx;
   let last = performance.now();
@@ -372,6 +397,7 @@
       g.beginPath(); g.rect(0, 0, L.W, L.H); g.clip();
       if (G.UI) G.UI.revealOn = false;
       try { G.Screens.call('draw', g); } catch (e) { console.error(e); }
+      try { drawNotice(g, L, dt); } catch (e) { console.error(e); }
       // acceptance-m5a-2 suggestion 4: while an unlock reveal covers the screen (end screen / menu, G.EndReveal.draw sets
       // G.UI.revealOn), the pause button is neither drawn nor tappable (G.Audio.btn = null -> hitButton false)
       if (G.UI && G.UI.revealOn) G.Audio.btn = null;

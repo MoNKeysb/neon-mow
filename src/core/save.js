@@ -1,32 +1,13 @@
 // Save. Format: {v: G.VERSION, run, at}. Corrupt or wrong-version saves are cleared and load() returns null.
-// Local store: localStorage when it works, otherwise an in-memory map (so a run still works within one visit).
+// Local store: G.LocalStore (src/core/local-store.js), shared with G.Meta / G.DailyStore: localStorage while it takes
+// writes, else the whole visit moves to one in-memory copy (so a refused write never makes a later read go back to an
+// older localStorage value).
 // Remote mirror (optional): attachRemote({get, set, del}) keeps a copy in the viewer's account (claude.ai db),
 // because localStorage inside the claude.ai frame may not survive closing the app on a phone.
 (function () {
+  // fixes2 #1: the shared G.LocalStore (src/core/local-store.js); setStorage(s) injects another store (tests)
   let storage = null;
-  let memory = null;
-  function memStore() {
-    if (!memory) {
-      const m = {};
-      memory = {
-        getItem: (k) => (Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null),
-        setItem: (k, v) => { m[k] = String(v); },
-        removeItem: (k) => { delete m[k]; },
-      };
-    }
-    return memory;
-  }
-  function store() {
-    if (storage) return storage;
-    try {
-      if (typeof localStorage !== 'undefined' && localStorage) {
-        localStorage.setItem('__neon_probe', '1');
-        localStorage.removeItem('__neon_probe');
-        return localStorage;
-      }
-    } catch (e) {}
-    return memStore();
-  }
+  function store() { return storage || G.LocalStore; }
   function parse(raw) {
     if (raw == null) return null;
     try {
@@ -62,14 +43,11 @@
   G.Save = {
     KEY: 'neon-run-v1',
     DAILY_KEY: 'neon-daily-run-v1',
-    setStorage(s) { storage = s; },
+    setStorage(s) { storage = G.LocalStore.wrap(s); },
     save(run) {
       const raw = JSON.stringify({ v: G.VERSION, run, at: Date.now() });
       const key = isDaily(run) ? G.Save.DAILY_KEY : G.Save.KEY;
-      let ok = false;
-      try { store().setItem(key, raw); ok = true; } catch (e) {
-        try { memStore().setItem(key, raw); ok = true; } catch (e2) {}
-      }
+      const ok = store().setItem(key, raw) !== false;
       if (!isDaily(run)) pushRemote(raw);
       return ok;
     },
@@ -86,10 +64,10 @@
     // slot only, nothing remote).
     clear(run) {
       if (isDaily(run)) {
-        try { store().removeItem(G.Save.DAILY_KEY); } catch (e) {}
+        store().removeItem(G.Save.DAILY_KEY);
         return;
       }
-      try { store().removeItem(G.Save.KEY); } catch (e) {}
+      store().removeItem(G.Save.KEY);
       pushRemote(null);
     },
     has() { return G.Save.load() !== null; },
@@ -99,7 +77,12 @@
       const raw = st.getItem(G.Save.DAILY_KEY);
       if (raw == null) return null;
       const obj = parse(raw);
-      if (obj && isDaily(obj.run)) return obj.run;
+      if (obj && isDaily(obj.run)) {
+        // ns1: a daily run saved before the time school (locked []) gets the daily lock (G.Run.relockDaily); the next
+        // save writes it back
+        if (G.Run && G.Run.relockDaily) G.Run.relockDaily(obj.run);
+        return obj.run;
+      }
       try { st.removeItem(G.Save.DAILY_KEY); } catch (e) {}
       return null;
     },
@@ -114,7 +97,7 @@
       const local = parse(st.getItem(G.Save.KEY));
       const rem = parse(remoteRaw);
       if (rem && (!local || (rem.at || 0) > (local.at || 0))) {
-        try { st.setItem(G.Save.KEY, remoteRaw); } catch (e) { memStore().setItem(G.Save.KEY, remoteRaw); }
+        st.setItem(G.Save.KEY, remoteRaw);
         return true;
       }
       if (local && (!rem || (local.at || 0) > (rem.at || 0))) pushRemote(st.getItem(G.Save.KEY));
@@ -181,7 +164,7 @@
     try { return plainObj(JSON.parse(raw)); } catch (e) { return false; }
   }
   function getRaw(k) { try { return store().getItem(k); } catch (e) { return null; } }
-  function setRaw(k, v) { try { store().setItem(k, v); } catch (e) { try { memStore().setItem(k, v); } catch (e2) {} } }
+  function setRaw(k, v) { store().setItem(k, v); }
 
   G.Save.Backup = {
     PREFIX, PREF_KEYS,

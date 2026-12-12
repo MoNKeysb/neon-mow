@@ -330,6 +330,7 @@
   G.Traits.register('pattern', {
     onAttack(cs, e) {
       let st, stepIdx;
+      if (G.Time.bossDelayed(cs, e)) return true; // time1 延后 (E35): no move this turn, the pointer stays
       if (e.skipTurn === cs.turn) {
         // F1: the step announced before the switch (once; a stale one from an earlier turn is dropped)
         const told = e._told;

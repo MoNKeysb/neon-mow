@@ -130,6 +130,7 @@
     const es = G.Board.enemies(cs.board);
     switch (card.target) {
       case 'cell':
+        if (card.targets === 'inner') return G.Time.innerTargets(cs); // time1 轨道旋转: a ring centre, not an enemy
         return es.map((e) => ({ col: e.col, row: e.row }));
       case 'lane': {
         const out = [];

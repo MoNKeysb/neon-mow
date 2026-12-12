@@ -153,7 +153,7 @@
   // visual-2 C: kill-count powers - progress = this turn's kill combo mod n (relics.js: harvest combo % 3, killing_rhythm % 4)
   const POWER_PROGRESS = { harvest: 3, killing_rhythm: 4 };
   const RARITY_COLOR = { starter: '#8890b0', common: '#c8d0f0', uncommon: '#44eeff', rare: '#ffcc33', boss: '#ff3b8a', special: '#b37bff' };
-  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', laser: '雷射', neutral: '通用' };
+  const SCHOOL_NAME = { lightning: '雷电', fire: '火焰', frost: '冰霜', mech: '机械', gravity: '引力', laser: '雷射', time: '时间', neutral: '通用' };
 
   function hashStr(s) { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
   function rr(g, x, y, w, h, r) { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h); }
@@ -315,15 +315,24 @@
     prism(g, s) { g.moveTo(0, -s); g.lineTo(s * 0.9, s * 0.7); g.lineTo(-s * 0.9, s * 0.7); g.closePath(); g.stroke(); g.beginPath(); g.moveTo(0, -s); g.lineTo(0, s * 0.7); g.stroke(); },
     heart(g, s) { g.moveTo(0, s * 0.75); g.bezierCurveTo(-s * 1.3, -s * 0.1, -s * 0.5, -s * 1.05, 0, -s * 0.35); g.bezierCurveTo(s * 0.5, -s * 1.05, s * 1.3, -s * 0.1, 0, s * 0.75); g.fill(); },
     coin(g, s) { g.arc(0, 0, s * 0.8, 0, Math.PI * 2); g.stroke(); g.beginPath(); g.moveTo(0, -s * 0.45); g.lineTo(s * 0.35, 0); g.lineTo(0, s * 0.45); g.lineTo(-s * 0.35, 0); g.closePath(); g.fill(); },
+    // time1 time school: clock (face + hands turning back), rewind (◀◀), sandglass (hourglass with sand), pendulum
+    clock(g, s) { g.arc(0, 0, s * 0.85, 0, Math.PI * 2); g.stroke(); g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -s * 0.6); g.moveTo(0, 0); g.lineTo(-s * 0.42, s * 0.18); g.stroke(); g.beginPath(); g.arc(0, 0, s * 0.12, 0, Math.PI * 2); g.fill(); },
+    rewind(g, s) { for (const o of [-0.05, 0.85]) { g.moveTo(o * s - s * 0.9, 0); g.lineTo(o * s, -s * 0.62); g.lineTo(o * s, s * 0.62); g.closePath(); } g.fill(); },
+    sandglass(g, s) { g.moveTo(-s * 0.6, -s * 0.85); g.lineTo(s * 0.6, -s * 0.85); g.lineTo(-s * 0.6, s * 0.85); g.lineTo(s * 0.6, s * 0.85); g.closePath(); g.stroke(); g.beginPath(); g.moveTo(-s * 0.32, s * 0.85); g.lineTo(0, s * 0.42); g.lineTo(s * 0.32, s * 0.85); g.closePath(); g.fill(); },
+    pendulum(g, s) { g.moveTo(-s * 0.7, -s * 0.9); g.lineTo(s * 0.7, -s * 0.9); g.moveTo(0, -s * 0.9); g.lineTo(s * 0.32, s * 0.4); g.stroke(); g.beginPath(); g.arc(s * 0.38, s * 0.55, s * 0.3, 0, Math.PI * 2); g.fill(); g.beginPath(); g.arc(0, -s * 0.9, s * 1.25, Math.PI * 0.38, Math.PI * 0.62); g.stroke(); },
     hourglass(g, s) { g.moveTo(-s * 0.6, -s * 0.85); g.lineTo(s * 0.6, -s * 0.85); g.lineTo(-s * 0.6, s * 0.85); g.lineTo(s * 0.6, s * 0.85); g.closePath(); g.stroke(); },
     sword(g, s) { g.moveTo(-s * 0.75, s * 0.75); g.lineTo(s * 0.75, -s * 0.75); g.moveTo(-s * 0.75, s * 0.15); g.lineTo(-s * 0.15, s * 0.75); g.stroke(); },
     shield(g, s) { g.moveTo(0, -s); g.lineTo(s * 0.8, -s * 0.6); g.lineTo(s * 0.68, s * 0.3); g.lineTo(0, s); g.lineTo(-s * 0.68, s * 0.3); g.lineTo(-s * 0.8, -s * 0.6); g.closePath(); g.stroke(); },
   };
   const SCHOOL_GLYPHS = {
     lightning: ['bolt', 'bolt2', 'coil', 'battery'], fire: ['flame', 'sun', 'bomb', 'drop'], frost: ['snow', 'crystal', 'shard', 'drop'],
-    mech: ['gear', 'chip', 'bot', 'wrench'], gravity: ['orbit', 'vortex', 'well', 'atom'], laser: ['spectrum', 'lens', 'beam', 'mirror'], neutral: ['core', 'eye', 'star', 'prism', 'heart', 'coin', 'hourglass', 'shield'],
+    mech: ['gear', 'chip', 'bot', 'wrench'], gravity: ['orbit', 'vortex', 'well', 'atom'], laser: ['spectrum', 'lens', 'beam', 'mirror'], time: ['clock', 'rewind', 'sandglass', 'pendulum'], neutral: ['core', 'eye', 'star', 'prism', 'heart', 'coin', 'hourglass', 'shield'],
   };
-  const ALL_GLYPHS = Object.keys(GLYPHS);
+  // time1: the time glyphs stay out of the hashed power pool (every older power keeps its icon); the new powers that
+  // belong to the time school / heat get a fixed one
+  const TIME_GLYPHS = ['clock', 'rewind', 'sandglass', 'pendulum'];
+  const ALL_GLYPHS = Object.keys(GLYPHS).filter((k) => TIME_GLYPHS.indexOf(k) < 0);
+  const POWER_GLYPH = { time_tear: 'clock', time_capsule: 'sandglass', eternal_corridor: 'rewind', doomsday_clock: 'clock', backburn: 'rewind', heat: 'flame' };
   function framePath(g, kind, r) {
     g.beginPath();
     if (kind === 'circle') g.arc(0, 0, r, 0, Math.PI * 2);
@@ -342,7 +351,7 @@
     const h = hashStr(id);
     const school = def.school && SCHOOL_GLYPHS[def.school] ? def.school : kind === 'power' ? ['lightning', 'fire', 'frost', 'mech'][h % 4] : 'neutral';
     const color = kind === 'power' ? ['#ff5ad8', '#b37bff', '#ff8af0', '#c58bff'][h % 4] : (def.school && Col.school[def.school]) || RARITY_COLOR[def.rarity] || '#d8deff';
-    const pool = def.icon && GLYPHS[def.icon] ? [def.icon] : kind === 'power' ? ALL_GLYPHS : SCHOOL_GLYPHS[school];
+    const pool = def.icon && GLYPHS[def.icon] ? [def.icon] : kind === 'power' && POWER_GLYPH[id] ? [POWER_GLYPH[id]] : kind === 'power' ? ALL_GLYPHS : SCHOOL_GLYPHS[school];
     const glyph = pool[(h >>> 3) % pool.length];
     const rarity = def.rarity || 'common';
     const frame = kind === 'power' ? 'square' : rarity === 'rare' ? 'oct' : rarity === 'uncommon' ? 'hex' : rarity === 'boss' ? 'square' : 'circle';
@@ -940,12 +949,14 @@
           if (!def.noSwipeTap && Math.hypot(dx, dy) < 40) { const a = UI.hit(x0, y0), b = UI.hit(x1, y1); if (a && b && a.id === b.id) return s.onTap(x1, y1); }
           if (def.onSwipe) def.onSwipe(dx, dy, x0, y0, x1, y1);
         },
+        // fixes2 #2: true when the press opened an info view (G.Input then skips the tap on release)
         onLongPress(x, y) {
-          if (UI.overlay) { UI.overlayLong(x, y); return; }
+          if (UI.overlay) return !!UI.overlayLong(x, y);
           const b = UI.hit(x, y);
-          if (b && b.data && b.data.card) { UI.openCard(b.data.card); return; }
-          if (b && b.data && b.data.relic) { UI.openRelics([b.data.relic]); return; }
-          if (def.onLongPress) def.onLongPress(x, y);
+          if (b && b.data && b.data.card) { UI.openCard(b.data.card); return true; }
+          if (b && b.data && b.data.relic) { UI.openRelics([b.data.relic]); return true; }
+          if (def.onLongPress) return !!def.onLongPress(x, y);
+          return false;
         },
         onHover(x, y) { if (def.onHover) def.onHover(x, y); },
         onWheel(dy, x, y) {
@@ -1110,9 +1121,9 @@
       else if (b.id === 'p:mix') { if (A.setMix) A.setMix(!A.mix); A.play('click'); }
       else if (b.id === 'p:vol-' || b.id === 'p:vol+') { A.setVolume((A.muted ? 0 : A.volume) + (b.id === 'p:vol+' ? 0.1 : -0.1)); if (A.volume <= 0) A.setMuted(true); A.play('click'); }
       else if (b.id === 'p:flash') {
-        let st = {}; try { st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
+        let st = {}; try { st = JSON.parse(G.LocalStore.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { st = {}; }
         st.reduceFlash = !(G.FX && G.FX.reduceFlash);
-        try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(st)); } catch (e) { /* ignore */ }
+        try { G.LocalStore.setItem(SETTINGS_KEY, JSON.stringify(st)); } catch (e) { /* ignore */ }
         if (G.FX) G.FX.reduceFlash = st.reduceFlash;
         A.play('click');
       } else if (b.id === 'p:quit') {

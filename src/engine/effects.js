@@ -121,7 +121,7 @@
         if (exhausted(cs)) break;
         const hc = hitCtx(ctx);
         if (single) hc.single = true;
-        G.Combat.dealDamage(cs, e, amount, hc);
+        G.Combat.dealDamage(cs, e, eff.bossMul && e.tier === 'boss' ? amount * eff.bossMul : amount, hc); // time1: bossMul (末日时钟)
       }
     }
   };
@@ -351,8 +351,9 @@
       }
       if (blocker && bd > 0) {
         G.Combat.emit(cs, 'pushBlocked', { uid: e.uid, blocker: blocker.uid, damage: bd });
-        G.Combat.dealDamage(cs, e, bd, ctx);
-        G.Combat.dealDamage(cs, blocker, bd, ctx);
+        const bc = Object.assign({}, ctx, { bump: true }); // time1 (E12): flag for 铁砧, the caller's ctx stays as it is
+        G.Combat.dealDamage(cs, e, bd, bc);
+        G.Combat.dealDamage(cs, blocker, bd, bc);
       }
     }
   };
@@ -508,7 +509,7 @@
       G.Combat.resolveKills(cs);
     }
   }
-  G.Gravity = { pullAt, densest, crowdAt, tickWells, collapse, WELL_MAX };
+  G.Gravity = { pullAt, densest, crowdAt, tickWells, collapse, collide, WELL_MAX };
 
   // ---------- laser (m5b, docs/reviews/laser-1.md, cards.md §11) ----------
   // A beam is a straight ray of cells. It hits every enemy on its path; a PRISM on a cell splits the beam there into the
@@ -551,6 +552,11 @@
   function prismMap(cs, frozen) {
     const m = new Map();
     for (const p of cs.prisms || []) { const k = p.col + ',' + p.row; if (!m.has(k)) m.set(k, { col: p.col, row: p.row, uid: p.uid }); }
+    // time1 瞄准镜片 (E21): the locked enemy refracts like a prism
+    if (cs.lock && cs.relics.indexOf('scope_lens') >= 0) {
+      const e = G.Board.enemies(cs.board).find((x) => x.uid === cs.lock.uid);
+      if (e && !m.has(e.col + ',' + e.row)) m.set(e.col + ',' + e.row, { col: e.col, row: e.row, uid: null, lock: true });
+    }
     // ice_prism (frost combo): frozen enemies refract this beam too
     if (frozen) for (const e of G.Board.enemies(cs.board)) {
       const k = e.col + ',' + e.row;
@@ -618,6 +624,16 @@
       }
       return { rays, used };
     }
+    if (eff.from === 'denseLanes') { // time1 (E18): the n columns with the most enemies, one column ray each
+      const lanes = [];
+      for (let c = 0; c < G.COLS; c++) {
+        let n = 0;
+        for (let r = 0; r < G.ROWS; r++) if (G.Board.get(cs.board, c, r)) n++;
+        if (n) lanes.push({ col: c, n });
+      }
+      lanes.sort((a, b) => b.n - a.n || a.col - b.col);
+      return { rays: lanes.slice(0, eff.n || 2).map((l) => lineRay({ col: l.col, row: G.ROWS - 1 }, 'col')), used };
+    }
     const t = (ctx.target && inB(ctx.target.col, ctx.target.row)) ? ctx.target : denseLane(cs);
     if (!t) return { rays: [], used };
     return { rays: (eff.dirs || ['col']).map((k) => lineRay(t, k)), used };
@@ -668,14 +684,20 @@
       G.Hooks.fire(cs, 'onRefract', { col: r.col, row: r.row, gen: r.gen, frozen: r.frozen }, info0);
     }
     const hc = Object.assign(hitCtx(ctx), { beam: true });
+    // time1 热透镜 (E19) beam{heat, heatMax}: every burning enemy the light went through adds `heat` for the hits after it
+    const heatK = eff.heat ? num(cs, eff, 'heat', ctx) : 0, heatMax = eff.heat ? num(cs, eff, 'heatMax', ctx, Infinity) : 0;
+    let hot = 0;
     for (const h of plan.hits) {
       if (exhausted(cs)) break;
       if (!h.e.alive) continue;
       if (eff.status) G.Combat.applyStatus(cs, h.e, eff.status, stacks, hc);
       if (!h.e.alive) continue;
-      const d = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyBeam', base,
-        { gen: h.gen, crossings: h.n, source: ctx.source, cardId: ctx.card && ctx.card.id })));
+      const binfo = { gen: h.gen, crossings: h.n, source: ctx.source, cardId: ctx.card && ctx.card.id };
+      if (eff.reflect) binfo.reflect = true; // time1 反射 (E17): 抛光镜面
+      const burning = heatK > 0 && h.e.status.burn > 0;
+      const d = Math.max(0, Math.floor(G.Hooks.reduce(cs, 'modifyBeam', base + hot, binfo)));
       G.Combat.dealDamage(cs, h.e, d, hc);
+      if (burning) hot = Math.min(heatMax, hot + heatK);
     }
   };
 
@@ -804,7 +826,7 @@
     registerValue(name, fn) { sources[name] = fn; },
     hasValue(name) { return !!sources[name.split(':')[0]]; },
     // Numeric parameter names per op (used by data validation).
-    NUMERIC: ['amount', 'times', 'jumps', 'grow', 'stacks', 'n', 'mult', 'rows', 'atk', 'blockedDamage', 'steps', 'turns', 'r', 'mass', 'cap'],
+    NUMERIC: ['amount', 'times', 'jumps', 'grow', 'stacks', 'n', 'mult', 'rows', 'atk', 'blockedDamage', 'steps', 'turns', 'r', 'mass', 'cap', 'chain', 'perCell', 'heat', 'heatMax', 'bossMul'],
   };
 
   // ---------- Cards ----------
@@ -870,6 +892,7 @@
           out.name = out.name + ROMAN[lvl - 1];
         }
       }
+      if (card.held) out.held = card.held; // time1 (E8): turns this instance was kept in hand (蓄雷)
       if (card.costCut && typeof out.cost === 'number' && out.cost >= costCutMin()) out.cost -= card.costCut;
       out.upgraded = !!card.upgraded;
       return out;

@@ -7,7 +7,7 @@
     startHp: 75,
     startGold: 99,
     startDeck: ['strike', 'strike', 'strike', 'strike', 'strike', 'defend', 'defend', 'defend', 'defend'],
-    starterPool: ['static_arc', 'ignite', 'cold_snap', 'assemble_bot', 'gravity_pull', 'laser_bolt'], // m5a: + gravity, m5b: + laser (each one locked until its school unlocks) // newRun offers `starterChoices` of these (pending 'starter')
+    starterPool: ['static_arc', 'ignite', 'cold_snap', 'assemble_bot', 'gravity_pull', 'laser_bolt', 'rewind_tap'], // m5a: + gravity, m5b: + laser, time1: + time (each one locked until its school unlocks) // newRun offers `starterChoices` of these (pending 'starter')
     starterChoices: 3,
     startRelics: [],
     restHealPct: 0.3,          // rest: heal floor(maxHp * pct)
@@ -32,8 +32,10 @@
     rarePerAct: 3,             // fight / elite rewards: rare weight +3 per act after act 1 (taken from common)
     rewardUpgrade: { 1: 0, 2: 0.10, 3: 0.25 }, // chance each reward card comes upgraded (not boss rewards)
     mainSchoolSlot: 0.75,      // reward slot 1 comes from the main school with this chance
+    poolGrowth: true,          // 平衡调整第 1 轮: ...x (school pool now / the pool without the new-skills cards), at most 1 (G.Rewards.mainSlotChance)
     poolSchools: 4,            // m5b reward focus: unrelated schools together weigh as much as (poolSchools - related) schools
     offSchoolMin: 0.25,        // ...but each unrelated school card never weighs less than this (G.Rewards.schoolBias)
+    firstFightStarter: true,   // fixes2 #3: the run's first fight deals the starter school card into the opening hand (G.Combat begin)
     starterSchoolBonus: 3,     // main school: the school picked at the start counts this many extra cards (balance-2 M1)
     secondSchoolSlot: 0.4,     // reward slot 2 comes from the second school (>= secondSchoolMin cards) with this chance
     secondSchoolMin: 2,
@@ -45,10 +47,14 @@
     // overkill + the victim's max hp x killShare (0 = the pre-bal2b carry: overkill only)
     overflow: { maxCarries: 6, stackBonus: 0.5, maxMul: 2.5, hopCap: 999, killShare: 1.0 },
     plasmaCap: 20,                 // ns1a 等离子点火: each lightning hit deals at most this (advisor Q11)
+    haltNoAttack: true,        // 平衡调整第 1 轮: a 停摆 enemy neither moves nor attacks in the coming enemy turn (was: still attacks)
+    timeGuard: true,           // time1 (E36): a rewound / halted / delayed enemy is immune to all three through the next player turn
+    newSkills: true,           // time1: false keeps the new-skills cards / relics (set 'time1') out of the reward and shop pools (sim A/B)
     thawGuard: true,           // balance-3: a freeze that runs out leaves the enemy immune to freeze through its next enemy turn
     frostChill: true,          // balance-4: a freeze that can't land (thaw guard / freeze resist) gives weak instead...
     frostChillCap: 1,          // ...topping weak up to at most this many stacks
     frostChillRest: 2,         // ...and an enemy chilled in turn T can't be chilled again before turn T + 1 + rest (balance-4 sim: 0 -> ~60%)
+    relicFeedMin: 2,           // 平衡调整第 1 轮: a style relic (relic.needs) is only offered with this many feeding cards in the deck (G.Rewards.relicFed)
     relicTilt: 0.5,            // elite / chest relics: chance to pick from main school + neutral
     relicRarity: { common: 50, uncommon: 33, rare: 17 },
     eliteRelic: true,
@@ -189,7 +195,8 @@
   // that is not unlocked yet), run.locked / run.lockedRelics are written, `ensure` is put among the choices
   // (ensureStarter). Without opts every starter of G.Balance.starterPool can be offered (sim, tests).
   // daily-1 (docs/design/daily.md §3.2): opts.daily = G.Daily.spec(key) (+ practice) makes a daily run: run.daily is in
-  // the run from the start (so its first save goes to the daily slot), the daily map (G.Daily.MAP), no meta locks (other
+  // the run from the start (so its first save goes to the daily slot), the daily map (G.Daily.MAP), no meta locks (ns1: only
+  // the time school's content is locked, dailyLocked / dailyLockedRelics; other
   // opts ignored), no starter choice: the day's school starter is in the deck at once.
   function newRun(seed, opts) {
     if (opts && opts.daily) return newDailyRun(seed, opts.daily);
@@ -206,7 +213,9 @@
     const lockedStart = new Set((opts && opts.locked) || []);
     if (opts && Array.isArray(opts.locked)) run.locked = opts.locked.slice();
     if (opts && Array.isArray(opts.lockedRelics)) run.lockedRelics = opts.lockedRelics.slice();
-    const pool = (B.starterPool || []).filter((id) => G.Data.cards[id] && !lockedStart.has(id));
+    // time1: with G.Balance.newSkills === false (the sim's old-pool baseline) the new-skills starter is not offered either
+    const setOff = (id) => G.Data.cards[id].set === 'time1' && B.newSkills === false;
+    const pool = (B.starterPool || []).filter((id) => G.Data.cards[id] && !lockedStart.has(id) && !setOff(id));
     if (pool.length) run.pending = { kind: 'starter', payload: { choices: rng.shuffle(pool.slice()).slice(0, B.starterChoices) } };
     if (opts && opts.ensure && !lockedStart.has(opts.ensure)) ensureStarter(run, opts.ensure);
     run.rngState = rng.getState();
@@ -216,6 +225,30 @@
   }
   // run.daily = {date, seed, school, rules: [boon, bane], boss, half, pBoss, Dh, practice, id, log}; id = seed:Date.now()
   // (settle dedupe), log = one [type, won, turns, kills, roster] per finished combat (finishCombat)
+  // ns1 (new-skills x daily): the daily pool is the all-unlocked pool of the 6 rotation schools. The time school is not in
+  // the rotation (G.Daily.SCHOOLS), so its cards and relics stay out of daily runs (the relics of the school, plus the
+  // ones that only work with rewinds: 时空拖拽); the new cards / relics of the 6 old schools (2nd styles) are in.
+  function dailyLocked() {
+    const C = G.Data.cards;
+    return Object.keys(C).filter((id) => C[id].school === 'time');
+  }
+  function dailyLockedRelics() {
+    const R = G.Data.relics;
+    return Object.keys(R).filter((id) => R[id].school === 'time' || (Array.isArray(R[id].needs) && R[id].needs.length && R[id].needs.every((n) => n === 'rewind')));
+  }
+  // A saved, unfinished daily run brought up to the daily lock (G.Save.loadDaily): a run saved before ns1 (daily1 on
+  // master: locked / lockedRelics []) would otherwise offer time cards and relics no new daily run can see. Recomputed
+  // from the current data like G.Meta.relockRun; whatever the deck / relics already hold stays out of the lists.
+  // -> true when run.locked / run.lockedRelics changed.
+  function relockDaily(run) {
+    if (!run || !run.daily || run.over) return false;
+    const deck = new Set((run.deck || []).map((c) => c && c.id)), own = new Set(run.relics || []);
+    const nl = dailyLocked().filter((id) => !deck.has(id)), nr = dailyLockedRelics().filter((id) => !own.has(id));
+    const same = (a, b) => Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
+    if (same(nl, run.locked) && same(nr, run.lockedRelics)) return false;
+    run.locked = nl; run.lockedRelics = nr;
+    return true;
+  }
   function newDailyRun(seed, sp) {
     const B = G.Balance;
     const rng = G.RNG.create(seed);
@@ -226,7 +259,7 @@
       relics: [], relicState: {},
       map: G.Map.generate(rng, 1, G.Daily.MAP), nodeId: null, visited: [], pending: null,
       removals: 0, seenEvents: [], seenCards: {}, over: null, actFights: 0,
-      locked: [], lockedRelics: [],
+      locked: dailyLocked(), lockedRelics: dailyLockedRelics(),
       daily: {
         date: sp.date, seed, school: sp.school, rules: (sp.rules || []).slice(), boss: sp.boss, half: sp.half,
         pBoss: sp.pBoss, Dh: sp.Dh, practice: !!sp.practice, id: seed + ':' + Date.now(), log: [],
@@ -731,7 +764,7 @@
   }
 
   G.Run = {
-    newRun, chooseStarter, ensureStarter, availableNodes, enterNode, finishCombat, takeCard, takeRelic, leaveNode, rest, resolveEvent, nextAct,
+    newRun, relockDaily, chooseStarter, ensureStarter, availableNodes, enterNode, finishCombat, takeCard, takeRelic, leaveNode, rest, resolveEvent, nextAct,
     openChest, addRelic, useRng, currentNode, pickEvent, pickEncounter, eventOps, runOps,
     endlessScale, endlessPool, endlessBosses, pickEndlessBoss, endlessFight, endRun, bossKey, fightInfo, deathInfo, addOverflow, FIGHTS_KEPT,
     registerEventOp(op, fn) { eventOps[op] = fn; },

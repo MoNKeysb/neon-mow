@@ -100,10 +100,16 @@
         // integrate-m5b: a catch-up of two schools + epics is more than `max` tiles. The school tile already stands for
         // its cards ("+ 13 张雷射牌"), so the cut keeps the school tiles, then the cards of other batches (epics), then
         // relics, and fills up with the school cards, taking turns between the schools. Shown in the usual order.
+        // time1: a school's relics belong to its tile too (three schools + their relics are past the cap): a school's
+        // cards and relics take turns (card, relic, card, ...), and the schools take turns at each step
         const inSchool = {};
-        for (const gr of res.groups || []) if (gr.school) (gr.cards || []).forEach((id, k) => { inSchool[id] = k + 1; });
-        const rank = (it) => (it.kind === 'school' ? 0 : it.kind === 'card' ? (inSchool[it.id] ? 3 : 1) : 2);
-        const turn = (it) => (it.kind === 'card' && inSchool[it.id]) || 0;
+        for (const gr of res.groups || []) if (gr.school) {
+          (gr.cards || []).forEach((id, k) => { inSchool['card:' + id] = 2 * k + 1; });
+          (gr.relics || []).forEach((id, k) => { inSchool['relic:' + id] = 2 * k + 2; });
+        }
+        const sk = (it) => inSchool[it.kind + ':' + it.id] || 0;
+        const rank = (it) => (it.kind === 'school' ? 0 : sk(it) ? 3 : it.kind === 'card' ? 1 : 2);
+        const turn = (it) => sk(it);
         items = items.map((it, i) => [it, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || turn(x[0]) - turn(y[0]) || x[1] - y[1]).slice(0, o.max)
           .sort((x, y) => x[1] - y[1]).map((x) => x[0]);
       }
