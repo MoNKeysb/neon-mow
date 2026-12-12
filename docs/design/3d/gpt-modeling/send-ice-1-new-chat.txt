@@ -1,0 +1,48 @@
+I uploaded three files: brief-for-gpt.md (your instructions as our 3D modeller), kit-reference.txt (JavaScript source saved as .txt because my phone cannot upload .js: our frozen 3D style kit and approved model files - reference only, do not import it) and task-cards.md. Read the brief completely first, then the kit file, especially style-frozen.js, hive_queen.js (the style reference) and cell_ice_v3.js (your starting point, near the end). Then do task card ICE-1 below (it is also in task-cards.md).
+Answer with ONE complete JavaScript file in a single ```js code block (the whole file, nothing omitted), with at most 5 lines before it. I will paste it into our model lab, which renders it with the real kit and checks every rule; I will send you its report.
+
+Card ICE-1 - the ice-cube board cell (ice scene)
+
+Start from: `src/render/model-lab-samples/cell_ice_v3.js` in kit-reference.txt (our design-round cube, kind `'cell'`; it passes
+every lab gate). Keep its contract and proportions; the job is the LOOK.
+
+What it is: in the ice scene the board itself is made of ice cubes: each of the 5 x 7 cells is one cube sunk into a dark frozen
+lake. The game builds your cell 35 times (34 normal + the 5 of the front row as the red danger variant), places them edge to edge
+(1 unit = 1 cell) and bakes the whole board once per fight as one picture, under the enemies. The lake, the snow, the aurora and the
+range highlights are drawn by the game, not by you.
+
+The look (player's reference image: a Gemini painting of the ice board): chunky translucent ice cubes with rounded-looking
+edges; frosted cracks inside; a bright cyan-white rim along the top edges; faint lit front edges; the front row the same cubes
+glowing red from inside. What we keep from the painting: cube read, frost, bright top rim, red front row. What we do NOT copy:
+the painting's tall cubes (ours must stay low, see below), the crystals on top of some cubes (enemies stand there), cubes that
+differ from each other (every cell must look the same, none may read as special).
+
+Improve (this is the job), in order:
+1. Chunky ice: a slightly bevelled / chamfered top edge (a second, slightly smaller box or a 4-sided frustum lip) so the cube
+   does not read as a flat glass tile; a thin brighter band just inside the top rim.
+2. Frost: keep ONE crack pattern for every cube (no per-cube randomness: `rng(seed)` with a fixed seed is fine, the same in every
+   build). Cracks lie on the dark core under the shell, thin (`w` 0.006-0.01), pale (`'#c4f0ff'`), 3-5 runs, never touching the rim.
+3. Rim: top rim bright cyan-white (`'#86e8ff'` .. `'#c8faff'`), width 0.015-0.02, the full square; front verticals and the front
+   bottom edge fainter. No line on the back or side faces (the camera barely sees them).
+4. Danger variant `build({ danger: true })`: the SAME shape; shell tinted red (`'#ff5a80'`), rim and edges theme red `'#ff285a'`,
+   a soft red inner glow (one `mat.core('#ff285a', <= 0.6)` plane just above the core, as v3). It must read as "danger" at 60 pt,
+   but not brighter than an enemy.
+
+Contract specifics (the lab checks all of these):
+- `export const meta = { id: 'cell_ice', kind: 'cell', scene: 'ice', name: '冰块格', version: 1 };` - no `frames`: nothing
+  moves in a cell. `export function build(o = {})`, `o.danger` = the red variant. `g.userData = { anchors: { base: [0, 0, 0] } }`.
+- Origin = the centre of the cell top. Top plane at y = 0: nothing above y = 0.012 (enemies and highlights sit on y = 0); the
+  cube grows DOWN from there. Lowest point >= -0.6.
+- Footprint: x and z inside -0.45..0.45 (a gap of >= 0.05 each side between cubes; v3 uses 0.075). The danger variant has the same
+  box (within 0.02).
+- Front face <= 12 pt on the near row of the board (that is the board's own front-edge budget): with the perspective camera
+  this means a depth of about 0.55 at most; v3 uses 0.34 (7 pt). Do not make the cubes taller to look like the painting.
+- <= 300 triangles per cell (the board has 35 of them); v3 has 248. Boxes (12 tris), glowPath / glowPoly runs, one inner plane.
+- Materials: only the kit's - `mat.crystal` for the translucent shell (keep it faint: opacity 0.2-0.35, glow <= 0.2), a dark
+  opaque core (v3: `mat.gold('#0d2c44', 0.55, 0.03, 0.1, 0.55)`, a matte dark navy) so the white range highlight stays readable,
+  `mat.line` for rim / edges / frost, `mat.core` only for the danger glow plane. No `glowCore` sprites per cell (35 x would wash
+  the board), no textures.
+- Pixel gates on the baked 5 x 7 board: shell + body median saturation <= 0.55 (v3: 0.50); the median luminance of the inner half
+  of every normal cell top <= 160 (v3: 143; above that the white range highlight is lost); the whole board bakes in <= 30 ms.
+
+Answer: one complete JS file in one ```js block (the whole file, nothing omitted), at most 5 lines before it.
