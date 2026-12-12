@@ -53,6 +53,10 @@
 //        compileProgram(i) renders, with a render target of the same type: the program is issued, nothing is drawn, nothing waits),
 //        compileReady(i) (non-blocking COMPLETION_STATUS_KHR poll of those programs, three's program.isReady()). compileProgram(i) is
 //        unchanged: called once compileReady(i) is true it finds the program linked and only draws its 4 x 4 warm-up.
+//   game repo 2026-12-12 (3D integration commit 6B `model3d-on`; coordinator approved this 5th edit, nothing drawn changes:
+//        tests/e2e/model3d-kit.e2e.js modeldiff 0 / 21, kitdiff 0 / 18):
+//     5. reset() frees the WebGL context: after R.dispose(), R.forceContextLoss() (only when the context is not lost already;
+//        WEBGL_lose_context), so iOS lets go of the 2048^2 drawing buffer on a purge; and it drops the async compile's material lists.
 // Phone limits (judged automatically in models.html): MeshStandardMaterial / MeshBasicMaterial only; no transmission, no shadow maps, no bloom pass;
 // <= 6 shader programs for all models together (the 2 post-process programs are listed apart); textures incl. environment <= 1.5 MB, each <= 512^2;
 // one bake task (render + GPU glow + copy) desktop <= 8 ms; renderer init + first bake (with compile) desktop <= 120 ms; no Math.random.
@@ -160,7 +164,9 @@ export function reset() {
   if (ENV) ENV.dispose();
   if (POST) { for (const k of ['down', 'comp']) if (POST[k] && POST[k].dispose) POST[k].dispose(); for (const t of Object.values(POST.rts)) if (t && t.dispose) t.dispose(); if (POST.quad) POST.quad.geometry.dispose(); }
   if (TEXB) for (const t of TEXB.list) t.dispose(); // game repo (edit 2): textures half built by makeTexture(i)
-  if (R) R.dispose(); R = ENV = TEX = POST = null; TEXB = null; SCR = null; }
+  if (R) { R.dispose(); try { const gl = R.getContext(); if (gl && !gl.isContextLost()) R.forceContextLoss(); } catch (e) { /* no WEBGL_lose_context */ } } // edit 5
+  for (const k of Object.keys(CPA)) delete CPA[k]; // edit 5: the async compile's materials
+  R = ENV = TEX = POST = null; TEXB = null; SCR = null; }
 // game repo (edit 2): textures() built one texture per step (buildTex(i), same order and rng sequence), so makeTexture(i) can be its own task
 let TEXB = null; // { r, list } while textures are being built
 function buildTex(i) {

@@ -1,51 +1,44 @@
-// 3D enemies, integration commit 3 `model3d-core` (docs/advisor/3d-integration.md section 2; docs/design/3d-models/
-// cold-start-plan.md, FINAL.md): loading, cold start, scheduler, frame cache and fallback; commit 4 `model3d-draw`: the
-// baked frames are drawn by enemy-art.js / battle.js (the fight is decided in battle.js boxFirst). Flag still default off.
-// A classic script (the game has no modules and no import map): Three.js and the frozen kit come in through import()
-// of src/render3d/style-frozen.js and src/render3d/models/<file>.js, only on 画质 高 with the 3D flag on, over http(s).
-//
-// Rules this file keeps (FINAL / cold-start-plan):
-//   - nothing is ever built or baked while the battle screen is up; a task starts only off the battle screen, after
-//     >= 1000 ms without player input; one task does one thing (renderer, env upload, one texture, one program, one
-//     model build, one frame) and the next one is a new task; input stops the chain after the current task.
-//   - a fight is decided once, at its start: '3d' only when every model it can show (bakeList: waves, splits,
-//     spawns, fission, boss summons, later boss forms) is fully baked, else the whole fight is 2D. No swap mid-fight.
-//   - frames are counted px * px * 4 bytes; over BUDGET (40 MiB) the cache first drops what this act will not show
-//     again, last what the next fight needs. Leaving an act releases the boss frames. 画质 低 (G.Gfx -> purge()):
-//     everything released at once, renderer dropped (kit.reset()).
-//   - a lost WebGL context keeps the baked frames (plain 2D canvases); off the battle screen kit.reset() first, then
-//     the cold start again. Any load failure (Three 404, no WebGL 2, no renderer, a 10 s network stall) -> 'failed',
-//     every fight 2D, no error thrown at the game.
-// Commit 5 `model3d-prebake` (plan section 2 commit 5; coordinator rulings 2026-12-12):
-//   - tasks start only on a quiet screen (QUIET: title, map, reward, shop, rest, event - static, a short hitch is not seen;
-//     chest / act animate) and never while a card flies or a screen transition runs (deps.busy).
-//   - the controller plans by itself from the run (deps.run): actPlan(run) = every normal / elite model of the act, then
-//     its boss candidates (a daily run: its boss only; endless: the next endless fight's pool). A new plan first releases
-//     what it does not need (leaving an act), then bakes the rest.
-//   - the 6 programs compile asynchronously when the kit has KHR_parallel_shader_compile (an iPhone after a reboot blocks
-//     150-504 ms a program otherwise): compileStart one per task, then at most one non-blocking poll per program per
-//     task, compileProgram(i) only once program i is ready, in order 0..5; no timeout (it resumes on the next quiet screen).
-//   - a size change (resize()) drops every 3D frame and bakes them again (deferred to the end of a 3D fight: no mixing).
-// The flag (default off): '#3d' (or '?3d') in the address, or the setting localStorage 'neon-settings-v1'.model3d = true
-// (the 3D pill on the main menu, src/ui/menu.js, commit 6 part A; export / import carry it with the other settings). '#no3d'
-// turns it off whatever is saved. With it off, on 低, or from a file: page nothing is imported and no renderer is made.
-//
-// G.Model3D (in the page: the controller instance with the helpers below on it; in the node test harness, which has
-// no document, only the helpers):
+// 3D enemies (docs/advisor/3d-integration.md section 2, commits 3-6; docs/design/3d.md 阶段 2; docs/design/3d-models/
+// FINAL.md, cold-start-plan.md): loading, cold start, scheduler, frame cache, fallback, act prebake. The frames are drawn by
+// enemy-art.js / battle.js (the fight is decided in battle.js boxFirst). A classic script (no modules, no import map):
+// Three.js and the frozen kit come in through import() of src/render3d/style-frozen.js and src/render3d/models/<file>.js,
+// only on 画质 高 with the 3D flag on, over http(s).
+// Rules:
+//   - nothing is built or baked on the battle screen; tasks run only on a quiet screen (QUIET: title, map, reward, shop,
+//     rest, event) and never while a card flies or a screen transition runs (deps.busy); one task does one thing
+//     (renderer, env upload, texture, program, model build, frame). The first task START_MS after creation; after an
+//     input: on the title the chain goes on TITLE_INPUT_MS later, elsewhere it stops and waits IDLE_MS.
+//   - the kit, the env and FIRST's model are requested in parallel START_MS after creation, input or not (prefetch:
+//     network and module evaluation, no task of ours).
+//   - a fight is decided once, at its start: '3d' only when every model it can show (bakeList) is fully baked, else the
+//     whole fight is 2D. No swap mid-fight.
+//   - frames count px * px * 4 bytes; over BUDGET (40 MiB) the cache drops what this act will not show again first, the
+//     next fight's last. 画质 低 (purge()): every frame, the renderer (kit.reset()), the env data and module refs let go.
+//   - a lost WebGL context keeps the baked frames; off the battle screen kit.reset(), then the cold start again. Any load
+//     failure -> 'failed', every fight 2D, no error thrown at the game.
+//   - plan: actPlan(run) = the act's normal / elite models, then its boss candidates (daily: its boss; endless: the next
+//     pool); on the title with no run, the saved run. A new plan releases what it does not need first.
+//   - async compile (KHR_parallel_shader_compile): compileStart one a task, a non-blocking poll every POLL_MS, then
+//     compileProgram 0..5 once all are ready. resize(): every frame dropped and baked again (after a 3D fight).
+// The flag (commit 6B: default ON): on unless the setting 'neon-settings-v1'.model3d is false (the menu pill, src/ui/menu.js).
+// '#3d' / '#no3d' in the address force it on / off whatever is saved (the pill is then disabled).
+// G.Model3D (in the node harness only the helpers):
 //   MODELS, ANIMATED, PAD, LOOP, QUIET, quiet(screen), actPlan(run), fileOf(gameId), framesOf(fileId), frameBytes(px),
 //   BUDGET, cacheKey(id, px), bakeList(enc), createCache({ budget }), create(deps)
 //   instance: state, pump(), input(), prebake(ids), beginFight(enc), fightMode(), endFight(), sprite(def), endAct(),
-//             purge(), resize(), compiling(), contextLost(), contextRestored(), bytes(), programs(), stats() (+ queued, coldMs);
-//             in the page also wake()
-//   sprite(def) in a 3D fight: { frames, n, pad, loop, holds, rfStill, box, boxes, all, geo, anchors, color, ... }:
-//             box / boxes / all = frame 0 / every frame / their union, [x0, y0, x1, y1] kit box units, from the pixels
+//             purge(), resize(), compiling(), reprobe(), contextLost(), contextRestored(), bytes(), programs(), stats(), held();
+//             in the page also wake(), flagged(), forced3d()
+//   sprite(def) in a 3D fight: { frames, n, pad, loop, holds, rfStill, box, boxes, all, geo, anchors, color, ... }
+//             (boxes from the pixels, kit box units)
 (function () {
   const MODELS = ['neon_sovereign', 'neon_sovereign_2', 'neon_sovereign_3', 'neon_eye', 'siege_colossus', 'fission_core', 'void_carrier',
     'hive_queen', 'juggernaut', 'prism_mage', 'grunt', 'bulwark', 'mote', 'dart', 'splitter', 'shard', 'volatile', 'sniper', 'mender', 'brood', 'carapace'];
   // FINAL.md "8 frames": the 7 boss forms + volatile, mender, brood
   const ANIMATED = ['neon_sovereign', 'neon_sovereign_2', 'neon_sovereign_3', 'neon_eye', 'siege_colossus', 'fission_core', 'void_carrier', 'volatile', 'mender', 'brood'];
   const BUDGET = 40 * 1048576;
-  const IDLE_MS = 1000;      // no task before this long without input (and after creation)
+  const IDLE_MS = 1000;      // off the title: no task before this long after an input (it stops the chain)
+  // commit 6B (launch -> ready; was 1000 ms after creation, input stopped the title too, a poll every 200 ms pump)
+  const START_MS = 300, TITLE_INPUT_MS = 100, POLL_MS = 50, TITLE = 'menu';
   const NET_TIMEOUT = 10000; // a module / env request that does not answer in this long counts as failed
   const FIRST = 'mote';      // cold start step d: one small bake, after which nothing compiles any more
   const SETTINGS_KEY = 'neon-settings-v1';
@@ -231,6 +224,7 @@
     let warm = false;       // all COLD steps done for the current renderer
     let ready = false, failed = false, lost = false, needReset = false;
     let busy = false, netPending = false, token = 0;
+    let gen = 0;            // purge() bumps it: an older request's answer / timeout is dropped
     const mods = new Map(), bad = new Set(), queue = [], actFiles = new Set();
     let nextFiles = [];
     let job = null;         // { file, mod, model, iter, frames, info }
@@ -243,6 +237,8 @@
     // commit 5: cold start clock, the run's plan key, async compile (asy: null = not decided yet; cst: { started, ready,
     // done } while the programs compile), a size change waiting for the end of a 3D fight
     let coldT0 = null, coldMs = null, readyAt = null, planKey = null, asy = null, cst = null, sizeDirty = false;
+    // commit 6B: the network started early (prefetch(): { kit, env, models: { file: promise } }; null = not started)
+    let pre = null, failWhy = null; // failWhy: why the controller failed (stats().failWhy)
 
     const safe = (f, d) => { try { return f(); } catch (e) { return d; } };
     function gate() {
@@ -253,7 +249,12 @@
     const screen = () => safe(() => deps.screen(), null);
     const isBusy = () => !!(deps.busy && safe(() => deps.busy(), false));
     const canWork = () => !gate() && !failed && quiet(screen()) && !isBusy();
-    const idleEnough = () => deps.now() - Math.max(created, lastInput) >= IDLE_MS;
+    // ms still to wait before a task may start: START_MS after creation; after an input TITLE_INPUT_MS on the title, else IDLE_MS
+    function idleWait() {
+      const t = deps.now();
+      return Math.max(0, created + START_MS - t, lastInput + (screen() === TITLE ? TITLE_INPUT_MS : IDLE_MS) - t);
+    }
+    const idleEnough = () => idleWait() <= 0;
     const hasWork = () => needReset || !warm || !!job || queue.some((f) => !cache.has(f) && !bad.has(f));
     function glLost() {
       const gl = R && typeof R.getContext === 'function' ? safe(() => R.getContext(), null) : null;
@@ -286,19 +287,22 @@
       if (m && typeof m.traverse === 'function') safe(() => m.traverse((o) => { if (o.isMesh && o.geometry && o.geometry.dispose) o.geometry.dispose(); }));
     }
     function kitReset() { detach(); if (kit && kit.reset) safe(() => kit.reset()); R = null; }
-    function fail() {
+    function fail(why) {
+      failWhy = String(why || 'error').slice(0, 80);
       failed = true; ready = false; busy = false; token++;
       dropJob(true);
       kitReset();
     }
     // a network / module request: resolves in a later task; 10 s without an answer counts as a failure
     function net(start, ok, ko) {
-      const my = token;
+      const my = token, g = gen;
       netPending = true;
       let done = false;
       const finish = (f, v) => {
         if (done) return;
-        done = true; netPending = false;
+        done = true;
+        if (g !== gen) return; // purged since
+        netPending = false;
         f(v);
         if (my === token && !failed) deps.defer(() => run(my), 0);
         else if (my === token) busy = false;
@@ -361,14 +365,15 @@
         if (coldT0 == null) coldT0 = deps.now();
         if (what === 'import') {
           if (kit) { step++; return 'next'; }
-          if (!safe(() => deps.webgl2(), false)) { fail(); return 'stop'; }
-          net(() => deps.importKit(), (k) => { if (k) kit = k; else fail(); }, () => fail()); // the step runs again and moves on
+          if (!safe(() => deps.webgl2(), false)) { fail('webgl2'); return 'stop'; }
+          net(() => (pre ? pre.kit : deps.importKit()), (k) => { if (k) kit = k; else fail('import'); }, (e) => fail('import ' + (e && e.message))); // the step runs again and moves on
           return 'net';
         }
         if (what === 'fetchEnv') {
           if (envData) { step++; return 'next'; }
           const base = deps.envBase ? safe(() => deps.envBase(), '') : '';
-          net(() => kit.fetchEnv(base), (v) => { envData = v; }, () => fail());
+          // the prefetched env (commit 6B); if that request failed, the kit's own fetch once more
+          net(() => (pre && pre.env ? pre.env.catch(() => kit.fetchEnv(base)) : kit.fetchEnv(base)), (v) => { envData = v; }, (e) => fail('env ' + (e && e.message)));
           return 'net';
         }
         if (glLost()) { inst.contextLost(); return 'stop'; }
@@ -377,7 +382,7 @@
           if (asy) {
             const r = compileStep();
             if (glLost()) { inst.contextLost(); return 'stop'; }
-            if (r === 'err') { fail(); return 'stop'; }
+            if (r === 'err') { fail('compile'); return 'stop'; }
             return r;
           }
         }
@@ -387,7 +392,7 @@
           else if (what.startsWith('tex')) kit.makeTexture(+what.slice(4));
           else kit.compileProgram(+what.slice(5));
         });
-        if (err || glLost()) { if (glLost()) inst.contextLost(); else fail(); return 'stop'; }
+        if (err || glLost()) { if (glLost()) inst.contextLost(); else fail(what + ' ' + (err && err.message)); return 'stop'; }
         step++;
         if (step >= COLD.length) warmDone();
         return 'next';
@@ -401,7 +406,9 @@
       const j = job;
       if (!j.mod) {
         if (mods.has(j.file)) { j.mod = mods.get(j.file); return 'next'; }
-        net(() => deps.importModel(j.file), (m) => {
+        const early = pre && pre.models[j.file];
+        if (early) delete pre.models[j.file];
+        net(() => early || deps.importModel(j.file), (m) => {
           if (m && m.meta && typeof m.build === 'function') { mods.set(j.file, m); if (job === j) j.mod = m; }
           else { bad.add(j.file); if (job === j) job = null; checkReady(); }
         }, () => { bad.add(j.file); if (job === j) job = null; checkReady(); });
@@ -471,10 +478,25 @@
     function run(my) {
       if (my !== token) return;
       if (!canWork()) { busy = false; return; }
+      const w = idleWait(); // an input on the title (the chain goes on, a little later)
+      if (w > 0) { deps.defer(() => run(my), w); return; }
       const r = stepOnce();
       if (my !== token) return;
       if (r === 'next' && hasWork()) deps.defer(() => run(my), 0);
+      else if (r === 'wait') deps.defer(() => run(my), POLL_MS); // the async compile: poll again soon (one poll a task)
       else if (r !== 'net') busy = false;
+    }
+    // commit 6B: the cold start's network in parallel and early - the kit (Three, its module evaluation), the env (deps.fetchEnv,
+    // the same two requests as kit.fetchEnv) and FIRST's model file - on a quiet screen START_MS after creation, input or not
+    // (no task of ours: the steps that use them still run one per task, after the idle rules)
+    function prefetch() {
+      if (pre || failed || warm || (kit && envData) || isBusy() || deps.now() - created < START_MS) return;
+      if (!safe(() => deps.webgl2(), false)) { fail('webgl2'); return; } // again only by reprobe()
+      const base = deps.envBase ? safe(() => deps.envBase(), '') : '';
+      const early = (f) => { let p; try { p = Promise.resolve(f()); } catch (e) { p = Promise.reject(e); } p.catch(() => {}); return p; };
+      pre = { kit: kit ? null : early(() => deps.importKit()), env: deps.fetchEnv && !envData ? early(() => deps.fetchEnv(base)) : null, models: {} };
+      if (!pre.kit) pre.kit = Promise.resolve(kit);
+      if (!mods.has(FIRST)) pre.models[FIRST] = early(() => deps.importModel(FIRST));
     }
     // the run's plan (quiet screens only: run.act / bossesSeen change around fights, never mid-plan on the battle screen).
     // A changed plan first releases every cached model, queued file and job it does not need, then queues the rest
@@ -519,13 +541,14 @@
         return ready ? 'ready' : 'loading';
       },
       pump() {
-        if (!gate() && quiet(screen())) { applyResize(); plan(); }
+        if (!gate() && quiet(screen())) { applyResize(); plan(); prefetch(); }
         if (busy || netPending || !canWork() || !idleEnough() || !hasWork()) return;
         busy = true;
         const my = token;
         deps.defer(() => run(my), 0);
       },
-      input() { lastInput = deps.now(); token++; busy = false; },
+      // an input: on the title the chain goes on after TITLE_INPUT_MS (commit 6B); elsewhere it stops after the current task
+      input() { lastInput = deps.now(); if (screen() !== TITLE) { token++; busy = false; } },
       prebake(ids) {
         const files = [];
         for (const id of ids || []) {
@@ -568,13 +591,23 @@
         cache.plan({ next: nextFiles, act: [] });
       },
       purge() {
-        token++; busy = false;
+        token++; gen++; busy = false; netPending = false;
         dropJob(false);
         queue.length = 0; actFiles.clear(); nextFiles = [];
         cache.releaseAll();
         kitReset();
-        step = 0; warm = false; ready = false; failed = false; lost = false; needReset = false;
+        // commit 6B: nothing kept for a later 高 - the env data (~344 KB), the kit and model module refs, the prefetch; all
+        // load again (import() / fetch, from the cache) on the next cold start
+        kit = null; envData = null; mods.clear(); pre = null;
+        step = 0; warm = false; ready = false; failed = false; failWhy = null; lost = false; needReset = false;
         cst = null; asy = null; planKey = null; sizeDirty = false; coldT0 = null; coldMs = null; pb = null;
+      },
+      // a failed WebGL 2 probe tried again (wake(), back to the page); other failures stay
+      reprobe() {
+        if (!failed || failWhy !== 'webgl2' || gate()) return false;
+        if (!safe(() => deps.webgl2(), false)) return false;
+        failed = false; failWhy = null; coldT0 = null;
+        return true;
       },
       contextLost() {
         if (needReset || !kit) return;
@@ -591,8 +624,11 @@
       },
       stats() {
         const queued = queue.filter((f) => !cache.has(f) && !bad.has(f)).length + (job ? 1 : 0);
-        return { tasks: st.tasks.slice(), frames: st.frames, resets: st.resets, coldMs, readyAt, asyncCompile: asy, prebakes: st.prebakes.slice(), queued };
+        return { tasks: st.tasks.slice(), frames: st.frames, resets: st.resets, coldMs, readyAt, coldAt: coldT0, inputAt: lastInput === -Infinity ? null : lastInput,
+          asyncCompile: asy, prebakes: st.prebakes.slice(), queued, failWhy };
       },
+      // what the controller holds besides frames (commit 6B: 0 / false after purge())
+      held() { return { kit: !!kit, envBytes: envData && envData.bin ? envData.bin.byteLength || 0 : 0, mods: mods.size, prefetch: !!pre }; },
     };
     return inst;
   }
@@ -604,18 +640,25 @@
   if (!browser) { G.Model3D = api; return; }
 
   const siteUrl = (rel) => new URL(rel, document.baseURI).href;
-  function flagOn() {
+  // the address: '#no3d' -> false (wins over everything, tests), '#3d' -> true, neither -> null (the setting decides)
+  function urlFlag() {
     const parts = (String(location.search || '') + '&' + String(location.hash || '')).split(/[?#&]/);
-    if (parts.some((p) => p === 'no3d' || p === 'no3d=1')) return false; // '#no3d' wins over everything (tests)
+    if (parts.some((p) => p === 'no3d' || p === 'no3d=1')) return false;
     if (parts.some((p) => p === '3d' || p === '3d=1')) return true;
-    try { const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); return !!(s && s.model3d === true); } catch (e) { return false; }
+    return null;
   }
-  let gl2 = null;
+  // commit 6B: default on - only a saved model3d false (the menu pill set to 关) turns it off
+  function flagOn() {
+    const u = urlFlag();
+    if (u !== null) return u;
+    try { const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); return !(s && s.model3d === false); } catch (e) { return true; }
+  }
+  // only a success is kept: a failure (maybe transient) is probed again by inst.reprobe() on wake() / back to the page
+  let gl2 = false;
   function webgl2() {
-    if (gl2 !== null) return gl2;
-    gl2 = false;
+    if (gl2) return true;
     try {
-      if (typeof WebGL2RenderingContext === 'undefined') return gl2;
+      if (typeof WebGL2RenderingContext === 'undefined') return false;
       const c = document.createElement('canvas');
       c.width = c.height = 1;
       const gl = c.getContext('webgl2');
@@ -628,7 +671,7 @@
   // the protocol and the flag are read once at load (and the flag again on wake()): nothing polls the address or the
   // settings afterwards (idle cost on 低 / flag off: commit 4, tests/render/model3d-idle.test.js)
   const protocol = String(location.protocol);
-  let flag = flagOn();
+  let flag = flagOn(), titleRun;
   const high = () => !!(G.Gfx && G.Gfx.high);
   const inst = create({
     now: () => performance.now(),
@@ -641,10 +684,23 @@
     importKit: () => import(siteUrl('src/render3d/style-frozen.js')),
     importModel: (f) => import(siteUrl('src/render3d/models/' + f + '.js')),
     envBase: () => siteUrl('src/render3d/'),
+    // the env, fetched early in parallel with the kit import (commit 6B): the same two requests and result as kit.fetchEnv
+    fetchEnv: (base) => {
+      const get = (f, how) => fetch(base + f).then((r) => { if (!r.ok) throw new Error(f + ' ' + r.status); return r[how](); });
+      return Promise.all([get('env/room32.json', 'json'), get('env/room32.bin', 'arrayBuffer')]).then(([meta, bin]) => ({ meta, bin }));
+    },
     // a card flying (deck / reward) or a screen transition: no task starts; the run whose act is planned
     busy: () => !!((G.UI && G.UI.flying && G.UI.flying.length > 0) || (G.Screens && G.Screens.transition < 1)),
     // (the measurement's 「测预烤」 holds the act plan while it times the 14 normal + elite models on the title)
-    run: () => (G.Model3D && G.Model3D.holdPlan ? null : G.Flow ? G.Flow.run : null),
+    // commit 6B: on the title with no run yet, the saved run (read once a visit to the title), so its act bakes there
+    run: () => {
+      if (G.Model3D && G.Model3D.holdPlan) return null;
+      const r = G.Flow ? G.Flow.run : null;
+      const title = !!(G.Screens && G.Screens.currentName === 'menu');
+      if (r || !title) { titleRun = undefined; return r || null; }
+      if (titleRun === undefined) { titleRun = null; try { titleRun = G.Save && G.Save.load ? G.Save.load() : null; } catch (e) { titleRun = null; } }
+      return titleRun;
+    },
   });
   // a real size change (css size or dpr; not the safe-area insets alone) drops the 3D frames and bakes them again
   let sizeKey = null;
@@ -671,15 +727,19 @@
   function arm() { if (!timer && possible()) timer = setInterval(tick, 200); }
   const rawPurge = inst.purge;
   inst.purge = function () { if (timer) { clearInterval(timer); timer = 0; } return rawPurge(); };
-  inst.wake = function () { flag = flagOn(); arm(); return inst.state; };
+  inst.wake = function () { flag = flagOn(); inst.reprobe(); arm(); return inst.state; };
   // the flag in force (address or the menu setting, read at load / wake())
   inst.flagged = function () { return !!flag; };
+  // commit 6B: 'on' / 'off' when the address forces it ('#3d' / '#no3d'; the menu pill is then disabled), else null
+  inst.forced3d = function () { const u = urlFlag(); return u === null ? null : u ? 'on' : 'off'; };
 
   const onInput = () => inst.input();
   for (const ev of ['keydown', 'pointerdown', 'mousedown', 'touchstart', 'wheel']) {
     try { window.addEventListener(ev, onInput, { capture: true, passive: true }); } catch (e) { /* old browser */ }
   }
   try { window.addEventListener('hashchange', () => inst.wake()); } catch (e) { /* old browser */ }
+  // back to the page (iOS: from the background): probe again
+  try { document.addEventListener('visibilitychange', () => { if (!document.hidden && inst.state === 'failed') inst.wake(); }); } catch (e) { /* old browser */ }
   arm();
 
   G.Model3D = Object.assign(inst, api);

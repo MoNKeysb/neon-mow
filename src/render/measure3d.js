@@ -18,7 +18,8 @@
 //             session state is stored ('visible' / 'fight' / 'hidden' on visibilitychange and pagehide); a launch that
 //             finds 'visible' or 'fight' means the page died without being hidden: kills (killsInFight)
 //   - launch -> ready: G.Model3D.stats().readyAt (ms since navigation) per launch, with the cold start ms, its longest
-//             task and whether the player touched the screen before ready
+//             task (and its kind), whether the player touched the screen before ready, the first cold task's ms and the
+//             last input's ms before ready (commit 6B)
 //   - prebake: G.Model3D.stats().prebakes (each act plan's normal + elite models: frames, wall ms from its first bake
 //             task to its last model cached, busy = the sum of those task ms, longest task)
 //
@@ -193,7 +194,12 @@
     if (launchRec && launchRec.readyMs == null && s.readyAt != null && m.state === 'ready') {
       launchRec.readyMs = Math.round(s.readyAt);
       launchRec.coldMs = r1(s.coldMs);
-      launchRec.maxTaskMs = r1((s.tasks || []).filter((t) => t.t == null || t.t <= s.readyAt).reduce((a, t) => Math.max(a, t.ms), 0));
+      const pre = (s.tasks || []).filter((t) => t.t == null || t.t <= s.readyAt), top = pre.reduce((a, t) => (!a || t.ms > a.ms ? t : a), null);
+      launchRec.maxTaskMs = r1(top ? top.ms : 0);
+      // commit 6B: where the launch went - the first cold task, the last input before ready, the longest task's kind
+      launchRec.maxKind = top ? top.kind : null;
+      launchRec.firstMs = s.coldAt != null ? Math.round(s.coldAt) : null;
+      launchRec.inputMs = s.inputAt != null && s.inputAt <= s.readyAt ? Math.round(s.inputAt) : null;
       launchRec.async = s.asyncCompile;
       data.launch.push(launchRec);
       if (data.launch.length > 10) data.launch.shift();
@@ -269,7 +275,7 @@
     return {
       ver: G.VERSION, time: new Date().toISOString(), ua: navigator.userAgent, dpr: window.devicePixelRatio || 1,
       viewport: [window.innerWidth, window.innerHeight], standalone,
-      gfx: G.Gfx ? G.Gfx.mode : null, flag: !!(m && m.flagged && m.flagged()), state: m ? m.state : null,
+      gfx: G.Gfx ? G.Gfx.mode : null, flag: !!(m && m.flagged && m.flagged()), state: m ? m.state : null, failWhy: m && m.stats ? safe(() => m.stats().failWhy, null) : null,
     };
   }
   // on: a plain property (main.js reads it every frame), kept equal to !!(data && data.on) by start / stop / clear

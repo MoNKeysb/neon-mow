@@ -159,8 +159,11 @@
         if (G.Gfx) { G.Gfx.toggle(); M.settings = loadSettings(); }
         G.Audio.play('click');
       } else if (id === 'm3d') {
-        // 立体敌人 开 / 关 (commit 6 part A): only on 画质 高; on 低 the pill is dimmed and a tap does nothing
-        if (!G.Gfx || !G.Gfx.high || !G.Model3D || !G.Model3D.wake) { G.Audio.play('deny'); return; }
+        // 立体敌人 开 / 关 (commit 6 part A): only on 画质 高; on 低, or with '#3d' / '#no3d' in the address (commit 6B), the
+        // pill is dimmed and a tap does nothing
+        if (!G.Gfx || !G.Gfx.high || !G.Model3D || !G.Model3D.wake || model3dForced()) { G.Audio.play('deny'); return; }
+        // unavailable: a tap tries a failed WebGL 2 probe again (wake(); the setting is not changed); anything else stays off
+        if (model3dUnavailable()) { let st = 'failed'; try { st = G.Model3D.wake(); } catch (e) { /* stays off */ } G.Audio.play(st === 'failed' || st === 'file' ? 'deny' : 'click'); return; }
         M.settings = Object.assign(loadSettings(), { model3d: !model3dOn() });
         saveSettings(M.settings);
         applyModel3d();
@@ -392,10 +395,14 @@
     drawModel3dPill(g, L, 'm3d', 8 + LANG_BTN.w + 4 + GFX_BTN.w + 4, st + 4, M3D_BTN.w, LANG_BTN.h);
   }
   // ---------------- 立体敌人 开 / 关 (3D integration commit 6 part A) ----------------
-  // Stored as neon-settings-v1.model3d (true / false; missing = off, the default), next to gfx / reduceFlash, so export /
-  // import carry it. Meaningful on 画质 高 only: on 低 the pill is dimmed (data.disabled) and a tap does nothing. Shows
-  // the flag in force (G.Model3D.flagged(): '#3d' / '#no3d' in the address win over the setting, for tests).
-  function model3dOn() { return !!(G.Model3D && G.Model3D.flagged ? G.Model3D.flagged() : (loadSettings().model3d === true)); }
+  // Stored as neon-settings-v1.model3d (true / false; missing = on, the default since commit 6B), next to gfx / reduceFlash,
+  // so export / import carry it. Meaningful on 画质 高 only: on 低 the pill is dimmed (data.disabled) and a tap does nothing.
+  // Shows the flag in force (G.Model3D.flagged()). '#3d' / '#no3d' in the address win over the setting (tests): the pill
+  // then shows the forced state, dimmed and disabled (data.forced 'on' / 'off'), and a tap changes nothing. Where 3D cannot
+  // run at all (a file: page, or the load failed: no WebGL 2, the artifact without Three) it shows 关, dimmed and disabled.
+  function model3dUnavailable() { const st = G.Model3D ? G.Model3D.state : 'file'; return st === 'file' || st === 'failed'; }
+  function model3dOn() { return !model3dUnavailable() && !!(G.Model3D && G.Model3D.flagged ? G.Model3D.flagged() : (loadSettings().model3d !== false)); }
+  function model3dForced() { return G.Model3D && G.Model3D.forced3d ? G.Model3D.forced3d() : null; }
   // the saved setting -> G.Model3D: re-read the flag (on: arms the 3D controller); off: everything 3D released at once
   // (only called off the battle screen: the menu, an import)
   function applyModel3d() {
@@ -407,12 +414,12 @@
   // least 44 CSS px tall on every phone (54 logical at 320 px wide); the pill itself is drawn like its neighbours
   function drawModel3dPill(g, L, id, x, y, w, h) {
     const hit = Math.max(h, Math.ceil(44 / (L.scale || 1)));
-    const hi = !G.Gfx || G.Gfx.high, on = model3dOn();
-    UI.button(g, id, x, y, w, hit, '', { hidden: true, data: { model3d: on, disabled: !hi } });
+    const hi = !G.Gfx || G.Gfx.high, on = model3dOn(), forced = model3dForced(), na = model3dUnavailable();
+    UI.button(g, id, x, y, w, hit, '', { hidden: true, data: { model3d: on, disabled: !hi || !!forced || na, forced, unavailable: na } });
     const pt = UI.pops[id] != null ? UI.t - UI.pops[id] : 9, k = pt < 0.25 ? 1 - 0.08 * Math.sin(Math.min(1, pt / 0.25) * Math.PI) : 1;
     const pw = Math.min(108, w - 8) * k, ph = (h - 6) * k, px = x + (w - pw) / 2, py = y + (h - ph) / 2;
     g.save();
-    if (!hi) g.globalAlpha = 0.4;
+    if (!hi || forced || na) g.globalAlpha = 0.4;
     g.save();
     UI.rr(g, px, py, pw, ph, ph / 2);
     g.globalAlpha *= 0.9; g.fillStyle = 'rgba(10,6,30,0.75)'; g.fill();
