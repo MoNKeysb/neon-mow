@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<!-- 冰原場景預覽 (ice scene v5 preview, design mockup — not part of the game). Stand-alone like model-lab.html: not linked from
+     index.html, not in sw.js FILES (the service worker sends this navigation to the network), registers no service worker,
+     links no manifest. Boots the real game files (src/...) in '#demo' mode (no meta / cloud / service worker), then a fixed
+     demo fight, and installs the v5 ice scene from ./scene/ (ice5.js = the Opus ice-field shader, ice-cell.js = the ice cube).
+     Storage: localStorage is replaced by an in-memory store for this page, so the game's save / settings keys are never read
+     or written; sessionStorage is not used. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05050f">
+<link rel="icon" type="image/png" href="assets/icon-192.png">
+<title>冰原場景預覽</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #05050f; overflow: hidden; }
+  body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    font-family: "PingFang TC", "PingFang SC", "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
+  #game { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; touch-action: none; }
+  #ctl { position: fixed; left: 0; right: 0; top: 60px; height: 26px; display: none; justify-content: space-between; align-items: center;
+    padding: 0 6px; box-sizing: border-box; pointer-events: none; z-index: 5; }
+  #ctl .g { display: flex; gap: 5px; pointer-events: auto; }
+  #ctl button, #ctl a { font: inherit; font-size: 12px; line-height: 1; padding: 5px 8px; border-radius: 12px; border: 1px solid #2f6f88;
+    background: rgba(8, 20, 34, 0.78); color: #bff6ff; text-decoration: none; white-space: nowrap; }
+  #ctl button.on { background: #5ff0ff; color: #05050f; border-color: #5ff0ff; }
+  #msg { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); width: 82%; max-width: 360px; box-sizing: border-box;
+    padding: 16px 18px; border-radius: 14px; background: rgba(8, 14, 30, 0.92); border: 1px solid #2f3570; color: #e8ecff;
+    font-size: 15px; line-height: 1.55; text-align: center; z-index: 6; }
+  #msg a { color: #5ff0ff; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="ctl">
+  <div class="g"><button id="b-hit" type="button">重擊</button><button id="b-rf" type="button">減少閃光</button></div>
+  <div class="g"><button id="b-aim" type="button">瞄準</button><a href="./">返回遊戲</a></div>
+</div>
+<div id="msg">載入中…</div>
+<script>
+(function () {
+  'use strict';
+  var msg = document.getElementById('msg');
+  function say(html) { msg.innerHTML = html; msg.style.display = 'block'; }
+  function fail(text) { say(text + '<br><br><a href="./">返回遊戲</a>'); }
+  window.addEventListener('error', function (e) { if (!window.__scenePreviewOk) fail('載入失敗：' + (e && e.message ? String(e.message).slice(0, 120) : '未知錯誤')); });
+
+  // ---- WebGL2 is required (the 3D enemies, the ice cubes and the ice-field shader)
+  var gl2 = false;
+  try { var c = document.createElement('canvas'); c.width = c.height = 1; var gl = c.getContext('webgl2'); gl2 = !!gl;
+    var lose = gl && gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch (e) { gl2 = false; }
+  if (!gl2) { fail('這台裝置的瀏覽器不支援 WebGL2，無法顯示冰原動態場景。<br>請更新 iOS（15 以上）或改用其他瀏覽器。'); return; }
+
+  // ---- storage: an in-memory localStorage for this page only (the game's save / settings keys are never touched)
+  try {
+    var ls = window.localStorage, P = Storage.prototype, mem = new Map(), o = { get: P.getItem, set: P.setItem, rm: P.removeItem, key: P.key, clear: P.clear };
+    var lenD = Object.getOwnPropertyDescriptor(P, 'length');
+    mem.set('neon-settings-v1', JSON.stringify({ gfx: 'high', model3d: true, lang: 'hant' }));
+    P.getItem = function (k) { if (this !== ls) return o.get.call(this, k); k = String(k); return mem.has(k) ? mem.get(k) : null; };
+    P.setItem = function (k, v) { if (this !== ls) return o.set.call(this, k, v); mem.set(String(k), String(v)); };
+    P.removeItem = function (k) { if (this !== ls) return o.rm.call(this, k); mem.delete(String(k)); };
+    P.key = function (i) { if (this !== ls) return o.key.call(this, i); var a = Array.from(mem.keys()); return i < a.length ? a[i] : null; };
+    P.clear = function () { if (this !== ls) return o.clear.call(this); mem.clear(); };
+    if (lenD && lenD.get) Object.defineProperty(P, 'length', { configurable: true, get: function () { return this === ls ? mem.size : lenD.get.call(this); } });
+  } catch (e) { /* storage blocked: the game already copes with that */ }
+  // fail-safe: never boot the game unless the swap really took (the player's real save lives on this same origin)
+  try {
+    var K = '__scene_preview_probe__';
+    window.localStorage.setItem(K, '1');
+    var swapped = window.localStorage.getItem(K) === '1' && o.get.call(ls, K) === null;
+    window.localStorage.removeItem(K);
+    if (!swapped) { fail('預覽頁無法隔離存檔，為了保護你的遊戲進度，這頁不會啟動。'); return; }
+  } catch (e) { if (typeof o === 'undefined') { /* no storage at all: nothing to protect */ } else { fail('預覽頁無法隔離存檔，為了保護你的遊戲進度，這頁不會啟動。'); return; } }
+
+  // ---- boot flags read by src/main.js / model3d.js / i18n.js: demo mode (no meta, cloud save or service worker), 3D on, 繁體
+  if (!/(^|[#&])demo\b/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search + '#demo&seed=7&3d&lang=hant');
+
+  // ---- the game's scripts, same list and order as index.html
+  var FILES = ['core/ns', 'core/rng', 'core/events', 'core/save', 'core/meta', 'core/daily-store',
+    'engine/board', 'engine/targeting', 'engine/hooks', 'engine/effects', 'engine/combat', 'engine/map', 'engine/rewards', 'engine/shop', 'engine/run', 'engine/daily', 'engine/bosses',
+    'data/cards', 'data/enemies', 'data/relics', 'data/encounters', 'data/events', 'data/daily', 'data/daily-allowed',
+    'render/theme', 'render/canvas', 'render/hud-probe', 'ui/zh-hant-table', 'ui/i18n', 'render/gfx', 'render/particles', 'render/fx', 'render/audio',
+    'render/enemy-art', 'render/model3d', 'render/measure3d', 'render/battle',
+    'ui/screens', 'ui/input', 'ui/forecast', 'ui/battle-ui', 'ui/intel', 'ui/side-panels', 'ui/demo', 'ui/menu', 'ui/map-ui', 'ui/reward-ui', 'ui/shop-ui',
+    'ui/rest-ui', 'ui/event-ui', 'ui/end-ui', 'ui/daily-ui', 'ui/codex-ui', 'main'];
+  var left = FILES.length;
+  FILES.forEach(function (f) {
+    var s = document.createElement('script'); s.src = 'src/' + f + '.js'; s.async = false;
+    s.onload = function () { if (--left === 0) start(); };
+    s.onerror = function () { fail('載入失敗：src/' + f + '.js'); };
+    document.body.appendChild(s);
+  });
+
+  // ---- the demo fight: same enemies as the v5 mockup shots
+  var SET = [['carapace', 2, 3, { freeze: 2 }], ['shard', 4, 1], ['dart', 0, 6]];
+  var IDS = ['carapace', 'shard', 'dart'];
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  async function until(fn, ms, what) { var t = Date.now(); while (!fn()) { if (Date.now() - t > ms) throw new Error(what); await sleep(100); } }
+
+  async function start() {
+    try {
+      say('載入中…（3D 模型準備）');
+      // leave the autoplay demo for the menu while 3D starts and the enemies bake (as the mockup harness does)
+      await until(function () { return G.Screens && G.Screens.currentName; }, 15000, '畫面載入逾時');
+      G.Screens.go('menu', {}); await until(function () { return G.Screens.currentName === 'menu' && G.Screens.transition >= 1; }, 15000, '畫面切換逾時');
+      try { if (G.Gfx && !G.Gfx.high) G.Gfx.set('high', { noSave: true }); } catch (e) { /* ignore */ }
+      await until(function () { return G.Model3D && /ready|failed|file|off/.test(G.Model3D.state); }, 90000, '3D 初始化逾時');
+      if (G.Model3D.state !== 'ready') throw new Error('3D 無法啟動（' + G.Model3D.state + '）');
+      say('載入中…（烘焙敵人模型）');
+      var enc = { waves: [{ enemies: IDS }] };
+      G.Model3D.prebake(G.Model3D.bakeList(enc).ids);
+      await until(function () { var m = G.Model3D.beginFight(enc); G.Model3D.endFight(); return m === '3d'; }, 180000, '敵人模型烘焙逾時');
+      // a real fight on the real battle screen, autoplay off
+      var run = G.Run.newRun(7), cs = G.Combat.start(run, enc);
+      G.Screens.go('battle', { source: G.BattleUI.realSource(cs, { restart: function () { location.reload(); } }) });
+      await until(function () { return G.Screens.currentName === 'battle' && G.BattleUI.state.cs === cs && G.Screens.transition >= 1 && !G.FX.busy; }, 25000, '戰鬥載入逾時');
+      var src = G.BattleUI.state.src; if (src && 'autoplay' in src) src.autoplay = false;
+      for (var e of G.Combat.enemies(cs)) G.Board.set(cs.board, e.col, e.row, null);
+      cs.queue = [];
+      SET.forEach(function (it) { var en = G.Combat.spawn(cs, it[0], it[1], it[2]); if (en && it[3]) Object.assign(en.status, it[3]); });
+      say('載入中…（冰原場景）');
+      await import('./scene/mock.js');
+      MOCK.install('ice5', 'A1', { fused: true, noBackdrop: true });
+      window.__scenePreviewOk = true;
+      msg.style.display = 'none';
+      controls();
+    } catch (e) {
+      console.error(e);
+      fail('無法開啟預覽：' + (e && e.message ? e.message : e));
+    }
+  }
+
+  function controls() {
+    var ctl = document.getElementById('ctl'), bRf = document.getElementById('b-rf'), bAim = document.getElementById('b-aim');
+    function place() { // over the queue strip (between the top bar and the board), in CSS px
+      try { var C = G.Canvas, L = C.L, s = L.scale, f = L.frame; ctl.style.top = (f.y + L.queue.y * s) + 'px'; ctl.style.height = (L.queue.h * s) + 'px';
+        ctl.style.left = f.x + 'px'; ctl.style.right = 'auto'; ctl.style.width = (L.W * s) + 'px'; } catch (e) { /* keep the default */ }
+    }
+    place(); ctl.style.display = 'flex';
+    window.addEventListener('resize', function () { setTimeout(place, 60); });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', function () { setTimeout(place, 60); });
+    var sync = function () { bRf.classList.toggle('on', !!G.FX.reduceFlash); bAim.classList.toggle('on', !!MOCK.ST.opt.forceAim); };
+    document.getElementById('b-hit').addEventListener('click', function () { // an impact now (the next ones follow every 32 s)
+      var E = MOCK.ICE5; E.impOff = 0; E.impFirst = MOCK.ST.ice5T != null ? MOCK.ST.ice5T : ((G.FX && G.FX.time) || 0);
+    });
+    bRf.addEventListener('click', function () { G.FX.reduceFlash = !G.FX.reduceFlash; sync(); });
+    bAim.addEventListener('click', function () { MOCK.ST.opt.forceAim = !MOCK.ST.opt.forceAim; sync(); });
+    sync();
+  }
+})();
+</script>
+</body>
+</html>
