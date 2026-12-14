@@ -28,8 +28,12 @@
     }
   }
   function spr(def) {
+    if (!def) return null;
+    // grunt-ship: the pre-rendered ship frames go first on 画质 高 (3D fight or not); null -> the 3D / 2D art as before
+    const SA = G.ShipArt, ss = SA && SA.sprite ? SA.sprite(def) : null;
+    if (ss) return ss;
     const M = G.Model3D;
-    if (!def || !M || typeof M.sprite !== 'function') return null;
+    if (!M || typeof M.sprite !== 'function') return null;
     const s = M.sprite(def);
     return s && s.frames && s.frames.length && s.frames[0] && s.frames[0].width ? s : null;
   }
@@ -68,8 +72,10 @@
     g.save();
     g.translate(x, y); if (o.rot) g.rotate(o.rot); g.scale(o.sx || 1, o.sy || 1);
     g.globalAlpha = a0;
-    g.drawImage(s.frames[k], -w / 2, -w / 2, w, w);
-    if (f > 0.004) { g.globalAlpha = a0 * f; g.drawImage(s.frames[(k + 1) % s.frames.length], -w / 2, -w / 2, w, w); }
+    // grunt-ship: o.empty -> the rail-empty frames (its missiles are in flight)
+    const fr = o.empty && s.empty ? s.empty : s.frames;
+    g.drawImage(fr[k], -w / 2, -w / 2, w, w);
+    if (f > 0.004) { g.globalAlpha = a0 * f; g.drawImage(fr[(k + 1) % fr.length], -w / 2, -w / 2, w, w); }
     g.restore();
   }
   // death (dissolve) and spawn (materialize) of a sprite: the 2D motions on frame 0 and its tints, the square dw x PAD
@@ -720,7 +726,12 @@
       if (s) { draw3D(g, s, x, y, dw, o || {}); return; }
       drawSpec(g, D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa', x, y, dw, o, G.Theme ? THEME_GLOW : null);
     },
-    rest(def, logical) { return rest(D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa'); },
+    rest(def, logical) {
+      const sr = G.ShipArt && G.ShipArt.rest ? G.ShipArt.rest(def, logical) : null; // grunt-ship icon (高)
+      if (sr) return sr;
+      return rest(D[def.id], 'e:' + def.id, logical, def.color || '#ff33aa');
+    },
+    frameAt(def, o) { const s = spr(def); return s ? frameAt(s, o || {})[0] : 0; },
     tint(def, logical, color) {
       const s = spr(def);
       if (s) return tint3(s, logical, color);

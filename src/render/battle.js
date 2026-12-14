@@ -406,6 +406,13 @@
       const k = Math.sin(e.lunge * Math.PI) * 0.35 * L.board.cell; // m5c lunge (画质 低)
       const dx = L.player.x - p.x, dy = L.player.y - p.y, d = Math.hypot(dx, dy) || 1;
       p = { x: p.x + dx / d * k, y: p.y + dy / d * k };
+    } else if (e.lunge > 0 && SHIP() && SHIP().rigid(e.defObj)) {
+      // grunt-ship: no lunge - a small recoil away from the base as the missiles light (after the drop, ~0.26 of the
+      // beat), settling back by the end
+      const q = e.lunge, r = q < 0.26 ? 0 : Math.sin(Math.min(1, (q - 0.26) / 0.74) * Math.PI) * Math.exp(-(q - 0.26) * 2.2);
+      const k = -0.09 * r * L.board.cell;
+      const dx = L.player.x - p.x, dy = L.player.y - p.y, d = Math.hypot(dx, dy) || 1;
+      p = { x: p.x + dx / d * k, y: p.y + dy / d * k };
     } else if (e.lunge > 0) {
       // visual-1: wind-up (pull back) then the lunge at the base and the spring back
       const q = e.lunge, u = (q - 0.3) / 0.7;
@@ -1140,8 +1147,9 @@
     spriteBoxes.set(s, bx);
     return bx;
   }
+  const SHIP = () => G.ShipArt || null;
   function artBox(def) {
-    const s = M3() && M3().sprite ? M3().sprite(def) : null;
+    const s = (SHIP() && SHIP().sprite(def)) || (M3() && M3().sprite ? M3().sprite(def) : null);
     if (s && s.box) return box3(s);
     const id = (def && def.id) || '?';
     let bx = artBoxes[id];
@@ -1305,6 +1313,7 @@
   // only when everything it can show is baked); then its board's arts (they show ~0.5 s later), then its queue's, go to
   // the front of the 2D box measurer (not needed in a 3D fight: the boxes are the sprites')
   function boxFirst(cs) {
+    if (SHIP() && SHIP().load) SHIP().load(); // grunt-ship: a fight entered within the launch delay loads the ship now
     const M = M3();
     let mode = null;
     if (cs && M && M.beginFight) {
@@ -1680,10 +1689,12 @@
         if (e.dying > 0) { scale = e.silent ? Math.max(0.2, 1 - e.dying * 2) : 1 + e.dying * 2.5; alpha = Math.max(0, 1 - e.dying * 5.5); }
         const frozen = e.status.freeze > 0;
         const bob = frozen || e.dying > 0 ? 0 : Math.sin(time * 3 + e.seed) * cell * 0.03;
-        const pulse = frozen ? 1 : 1 + Math.sin(time * 4 + e.seed * 2) * 0.03;
+        // grunt-ship: a ship is rigid - no breathing, no swell on the charge / hit, no squash and stretch
+        const rigid = !!(SHIP() && SHIP().rigid(def));
+        const pulse = frozen || rigid ? 1 : 1 + Math.sin(time * 4 + e.seed * 2) * 0.03;
         const chg = e.charge > 0 ? e.charge : 0;
         const logical = Math.round(cell * 1.3 * sz);
-        const dw = logical * scale * pulse * (1 + chg * 0.18) * (1 + Math.min(1, e.flash || 0) * 0.08);
+        const dw = logical * scale * pulse * (rigid ? 1 : 1 + chg * 0.18) * (rigid ? 1 : 1 + Math.min(1, e.flash || 0) * 0.08);
         const art = ART() && ART().has(def);
         // visual-1 2.5D hover (art enemies): lifted off the grid, bobbing; the contact shadow tightens as it rises
         const bobN = frozen || e.dying > 0 ? 0 : Math.sin(time * 2.6 + e.seed);
@@ -1760,7 +1771,7 @@
           const dsc = 0.93 + 0.07 * dep, dal = 0.8 + 0.2 * dep;
           const spawnK = e.spawnT < 1 ? Math.max(0, Math.min(1, e.spawnT)) : 1;
           const dieL = tier === 'boss' ? 0.85 : 0.38, dieK = e.dying > 0 ? Math.min(1, e.dying / dieL) : 0;
-          const dw2 = logical * (e.spawnT < 1 ? 1 : scale) * pulse * (1 + chg * 0.18) * dsc;
+          const dw2 = logical * (e.spawnT < 1 ? 1 : scale) * pulse * (rigid ? 1 : 1 + chg * 0.18) * dsc;
           const gx = p.x, gy = p.y + cell * 0.36 * Math.min(1.25, sz);
           const ax = x, ay = y;
           const shA = (e.dying > 0 ? 1 - dieK : alpha * spawnK) * dal;
@@ -1780,25 +1791,29 @@
             continue;
           }
           // motion: a smooth slide with lean + stretch + a trailing glow; attack = squash wind-up, stretch into the lunge
-          let sx = 1 + fl * 0.14, sy = 1 - fl * 0.1, rot = 0;
+          let sx = rigid ? 1 : 1 + fl * 0.14, sy = rigid ? 1 : 1 - fl * 0.1, rot = 0;
           if (e.mv && e.dying <= 0) {
             const a0 = G.Layout.cellCenter(L, e.mv.from.col, e.mv.from.row), b0 = G.Layout.cellCenter(L, e.col, e.row);
             let mx = b0.x - a0.x, my = b0.y - a0.y; const ml = Math.hypot(mx, my) || 1; mx /= ml; my /= ml;
             const v = Math.sin(Math.min(1, e.mv.t / e.mv.dur) * Math.PI);
-            rot = mx * 0.2 * v;
-            sx *= 1 + 0.1 * v * Math.abs(mx) - 0.06 * v * Math.abs(my); sy *= 1 + 0.1 * v * Math.abs(my) - 0.06 * v * Math.abs(mx);
+            // a ship banks into the move: the nose (down) turns towards where it goes; straight down / up it rolls a little
+            if (rigid) rot = (-mx * 0.32 + (Math.abs(my) > 0.7 ? (Math.floor(e.seed * 7) % 2 ? 0.08 : -0.08) : 0)) * v;
+            else {
+              rot = mx * 0.2 * v;
+              sx *= 1 + 0.1 * v * Math.abs(mx) - 0.06 * v * Math.abs(my); sy *= 1 + 0.1 * v * Math.abs(my) - 0.06 * v * Math.abs(mx);
+            }
             if (v > 0.05) {
               const tc = A.tint(def, logical, color);
               g.globalCompositeOperation = 'lighter';
               for (let j = 1; j <= 2; j++) {
                 g.globalAlpha = alpha * v * (j === 1 ? 0.3 : 0.14);
                 const tx = ax - mx * cell * 0.17 * j, ty = ay - my * cell * 0.17 * j, tw = dw2 * (1 - j * 0.06);
-                g.drawImage(tc, tx - tw / 2, ty - tw / 2, tw, tw);
+                A.blit(g, tc, tx, ty, tw, tw);
               }
               g.globalCompositeOperation = 'source-over'; g.globalAlpha = alpha;
             }
           }
-          if (e.lunge > 0 && e.dying <= 0) {
+          if (e.lunge > 0 && e.dying <= 0 && !rigid) {
             const q = e.lunge, wind = q < 0.3 ? Math.sin(q / 0.3 * Math.PI / 2) : Math.max(0, 1 - (q - 0.3) / 0.15), strike = q >= 0.3 ? Math.sin((q - 0.3) / 0.7 * Math.PI) : 0;
             sx *= 1 + 0.1 * wind - 0.08 * strike; sy *= 1 - 0.12 * wind + 0.16 * strike;
           }
@@ -1813,20 +1828,22 @@
               g.drawImage(C().glow(e.status.burn > 0 ? '#ff6a1a' : '#a46bff'), x - gs / 2, y - gs / 2 + dw2 * 0.06, gs, gs);
               g.globalCompositeOperation = 'source-over'; g.globalAlpha = alpha;
             }
-            ART().draw(g, def, x, y, dw2, logical, { t: time, seed: e.seed, frozen, alpha, sx, sy, rot, hit: frozen ? 0 : fl * (rf ? 0.5 : 1), boost: 0.85 + 0.15 * dep });
+            ART().draw(g, def, x, y, dw2, logical, { t: time, seed: e.seed, frozen, alpha, sx, sy, rot, hit: frozen ? 0 : fl * (rf ? 0.5 : 1), boost: 0.85 + 0.15 * dep, empty: e.emptyT > 0 });
+            // grunt-ship: where the ship is drawn (its missiles launch from its wingtips: G.ShipFX.launch)
+            if (rigid) e._dr = { x, y, dw: dw2, rot, k: ART().frameAt ? ART().frameAt(def, { t: time, seed: e.seed, frozen }) : 0 };
             if (frozen && e.dying <= 0 && e.spawnT >= 1) drawIce(g, e, x, y, dw2, logical, shape, 0, time, def);
             else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw2, logical, shape, 0);
             if (chg > 0.02 && e.dying <= 0) {
               g.globalCompositeOperation = 'lighter'; g.globalAlpha = chg * 0.85;
-              g.drawImage(ART().tint(def, logical, '#ff2040'), x - dw2 / 2, y - dw2 / 2, dw2, dw2);
+              ART().blit(g, ART().tint(def, logical, '#ff2040'), x, y, dw2, dw2);
               g.globalCompositeOperation = 'source-over';
             }
             if (e.flash > 0.02 && e.dying <= 0) {
               g.globalCompositeOperation = 'lighter';
-              const fw = dw2 * (1 + Math.min(1.8, e.flash) * 0.1);
+              const fw = rigid ? dw2 : dw2 * (1 + Math.min(1.8, e.flash) * 0.1);
               const rfk = rf ? 0.45 : 1; // acceptance suggestion 2: 减少闪光 dims the white-hot hit silhouette
               g.globalAlpha = fl * alpha * rfk;
-              g.drawImage(ART().tint(def, logical, e.flashColor || '#ffffff'), x - fw * (1 + fl * 0.14) / 2, y - fw * (1 - fl * 0.1) / 2, fw * (1 + fl * 0.14), fw * (1 - fl * 0.1));
+              ART().blit(g, ART().tint(def, logical, e.flashColor || '#ffffff'), x, y, fw * (rigid ? 1 : 1 + fl * 0.14), fw * (rigid ? 1 : 1 - fl * 0.1));
               if (e.flash > 1) { g.globalAlpha = Math.min(1, e.flash - 1) * 0.6 * alpha * rfk; g.drawImage(C().glow('#ffffff'), x - fw * 0.55, y - fw * 0.55, fw * 1.1, fw * 1.1); }
               g.globalCompositeOperation = 'source-over';
             }
@@ -2067,11 +2084,13 @@
         if (e.dying > 0) { scale = e.silent ? Math.max(0.2, 1 - e.dying * 2) : 1 + e.dying * 2.5; alpha = Math.max(0, 1 - e.dying * 5.5); }
         const frozen = e.status.freeze > 0;
         const bob = frozen || e.dying > 0 ? 0 : Math.sin(time * 3 + e.seed) * cellS * 0.03;
-        const pulse = frozen ? 1 : 1 + Math.sin(time * 4 + e.seed * 2) * 0.03;
+        // grunt-ship: a ship is rigid - no breathing, no swell on the charge / hit, no squash and stretch
+        const rigid = !!(SHIP() && SHIP().rigid(def));
+        const pulse = frozen || rigid ? 1 : 1 + Math.sin(time * 4 + e.seed * 2) * 0.03;
         const chg = e.charge > 0 ? e.charge : 0;
         // 3D: the art is cached at the near row's size (logicalOf) and drawn at its row's size (st.dwR)
         const logical = P3 ? logicalOf(L, sz, tier) : Math.round(cell * 1.3 * sz), dwBase = P3 ? st.dwR : logical;
-        const dw = dwBase * scale * pulse * (1 + chg * 0.18) * (1 + Math.min(1, e.flash || 0) * 0.08);
+        const dw = dwBase * scale * pulse * (rigid ? 1 : 1 + chg * 0.18) * (rigid ? 1 : 1 + Math.min(1, e.flash || 0) * 0.08);
         const art = ART() && ART().has(def);
         // visual-1 2.5D hover (art enemies): lifted off the grid, bobbing; the contact shadow tightens as it rises
         const bobN = frozen || e.dying > 0 ? 0 : Math.sin(time * 2.6 + e.seed);
@@ -2147,7 +2166,7 @@
           const dsc = P3 ? 1 : 0.93 + 0.07 * dep, dal = 0.8 + 0.2 * dep; // 3D: the camera already shrinks the far rows
           const spawnK = e.spawnT < 1 ? Math.max(0, Math.min(1, e.spawnT)) : 1;
           const dieL = tier === 'boss' ? 0.85 : 0.38, dieK = e.dying > 0 ? Math.min(1, e.dying / dieL) : 0;
-          const dw2 = dwBase * (e.spawnT < 1 ? 1 : scale) * pulse * (1 + chg * 0.18) * dsc;
+          const dw2 = dwBase * (e.spawnT < 1 ? 1 : scale) * pulse * (rigid ? 1 : 1 + chg * 0.18) * dsc;
           const gx = P3 ? st.cx : p.x, gy = P3 ? st.foot : p.y + cell * 0.36 * Math.min(1.25, sz);
           const ax = x, ay = y;
           const shA = (e.dying > 0 ? 1 - dieK : alpha * spawnK) * dal;
@@ -2167,13 +2186,17 @@
             continue;
           }
           // motion: a smooth slide with lean + stretch + a trailing glow; attack = squash wind-up, stretch into the lunge
-          let sx = 1 + fl * 0.14, sy = 1 - fl * 0.1, rot = 0;
+          let sx = rigid ? 1 : 1 + fl * 0.14, sy = rigid ? 1 : 1 - fl * 0.1, rot = 0;
           if (e.mv && e.dying <= 0) {
             const a0 = G.Layout.cellCenter(L, e.mv.from.col, e.mv.from.row), b0 = G.Layout.cellCenter(L, e.col, e.row);
             let mx = b0.x - a0.x, my = b0.y - a0.y; const ml = Math.hypot(mx, my) || 1; mx /= ml; my /= ml;
             const v = Math.sin(Math.min(1, e.mv.t / e.mv.dur) * Math.PI);
-            rot = mx * 0.2 * v;
-            sx *= 1 + 0.1 * v * Math.abs(mx) - 0.06 * v * Math.abs(my); sy *= 1 + 0.1 * v * Math.abs(my) - 0.06 * v * Math.abs(mx);
+            // a ship banks into the move: the nose (down) turns towards where it goes; straight down / up it rolls a little
+            if (rigid) rot = (-mx * 0.32 + (Math.abs(my) > 0.7 ? (Math.floor(e.seed * 7) % 2 ? 0.08 : -0.08) : 0)) * v;
+            else {
+              rot = mx * 0.2 * v;
+              sx *= 1 + 0.1 * v * Math.abs(mx) - 0.06 * v * Math.abs(my); sy *= 1 + 0.1 * v * Math.abs(my) - 0.06 * v * Math.abs(mx);
+            }
             if (v > 0.05) {
               const tc = A.tint(def, logical, color);
               g.globalCompositeOperation = 'lighter';
@@ -2185,7 +2208,7 @@
               g.globalCompositeOperation = 'source-over'; g.globalAlpha = alpha;
             }
           }
-          if (e.lunge > 0 && e.dying <= 0) {
+          if (e.lunge > 0 && e.dying <= 0 && !rigid) {
             const q = e.lunge, wind = q < 0.3 ? Math.sin(q / 0.3 * Math.PI / 2) : Math.max(0, 1 - (q - 0.3) / 0.15), strike = q >= 0.3 ? Math.sin((q - 0.3) / 0.7 * Math.PI) : 0;
             sx *= 1 + 0.1 * wind - 0.08 * strike; sy *= 1 - 0.12 * wind + 0.16 * strike;
           }
@@ -2200,7 +2223,9 @@
               g.drawImage(C().glow(e.status.burn > 0 ? '#ff6a1a' : '#a46bff'), x - gs / 2, y - gs / 2 + dw2 * 0.06, gs, gs);
               g.globalCompositeOperation = 'source-over'; g.globalAlpha = alpha;
             }
-            ART().draw(g, def, x, y, dw2, logical, { t: time, seed: e.seed, frozen, alpha, sx, sy, rot, hit: frozen ? 0 : fl * (rf ? 0.5 : 1), boost: 0.85 + 0.15 * dep });
+            ART().draw(g, def, x, y, dw2, logical, { t: time, seed: e.seed, frozen, alpha, sx, sy, rot, hit: frozen ? 0 : fl * (rf ? 0.5 : 1), boost: 0.85 + 0.15 * dep, empty: e.emptyT > 0 });
+            // grunt-ship: where the ship is drawn (its missiles launch from its wingtips: G.ShipFX.launch)
+            if (rigid) e._dr = { x, y, dw: dw2, rot, k: ART().frameAt ? ART().frameAt(def, { t: time, seed: e.seed, frozen }) : 0 };
             if (frozen && e.dying <= 0 && e.spawnT >= 1) drawIce(g, e, x, y, dw2, logical, shape, 0, time, def);
             else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw2, logical, shape, 0);
             if (chg > 0.02 && e.dying <= 0) {
@@ -2210,10 +2235,10 @@
             }
             if (e.flash > 0.02 && e.dying <= 0) {
               g.globalCompositeOperation = 'lighter';
-              const fw = dw2 * (1 + Math.min(1.8, e.flash) * 0.1);
+              const fw = rigid ? dw2 : dw2 * (1 + Math.min(1.8, e.flash) * 0.1);
               const rfk = rf ? 0.45 : 1; // acceptance suggestion 2: 减少闪光 dims the white-hot hit silhouette
               g.globalAlpha = fl * alpha * rfk;
-              A.blit(g, A.tint(def, logical, e.flashColor || '#ffffff'), x, y, fw * (1 + fl * 0.14), fw * (1 - fl * 0.1));
+              A.blit(g, A.tint(def, logical, e.flashColor || '#ffffff'), x, y, fw * (rigid ? 1 : 1 + fl * 0.14), fw * (rigid ? 1 : 1 - fl * 0.1));
               if (e.flash > 1) { g.globalAlpha = Math.min(1, e.flash - 1) * 0.6 * alpha * rfk; g.drawImage(C().glow('#ffffff'), x - fw * 0.55, y - fw * 0.55, fw * 1.1, fw * 1.1); }
               g.globalCompositeOperation = 'source-over';
             }

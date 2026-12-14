@@ -439,6 +439,12 @@
       // m5a gravity: a pull sweep slides together; the last one waits for the slide before the collisions land
       if (ev.type === 'pull') { ev.__d = next && next.type === 'pull' ? 0.01 : 0.17; continue; }
       ev.__d = BASE[ev.type] != null ? BASE[ev.type] : 0;
+      // grunt-ship: a ship's attack is its missiles' flight (drop out, light, arc in) - the playerHit after it waits for them
+      if (ev.type === 'enemyAttack' && G.ShipArt) {
+        // (only a ship that has been drawn - its wingtips are known - and is not spawning: else the old bolt, old beat)
+        const ae = FX.model.enemies.get(ev.uid), ad = ae && ae._dr && ae.spawnT >= 1 && HI() && G.ShipArt.attackDur(ae.defObj);
+        if (ad) ev.__d = ad;
+      }
     }
     // 3) time budget
     let est = 0;
@@ -924,9 +930,19 @@
     enemyAttack(ev) {
       const e = FX.model.enemies.get(ev.uid);
       if (!e) return;
-      e.lunge = 0.001; e.charge = 1;
+      e.lunge = 0.001; e.charge = 1; e.lungeDur = 0;
       G.Audio.play('enemyAtk');
       const p = enemyXY(e), Lr = L(), d = e.defObj || {}, cell = Lr.board.cell, col = d.color || '#ff3b5c';
+      // grunt-ship (画质 高): the wingtip missiles - no bolt, no lunge (a recoil over the beat), the rails stay empty a while
+      if (HI() && G.ShipArt && G.ShipArt.rigid(d) && G.ShipFX) {
+        // the time to the playerHit: the beat minus what this frame already ran past the attack's own moment (wait <= 0)
+        const dur = Math.max(0.05, (ev.__d || G.ShipArt.ATTACK_DUR) + Math.min(0, wait));
+        const m8 = Math.max(6, cell * 0.12);
+        if (G.ShipFX.launch(e, dur, { x: Lr.player.x, y: Lr.player.y, r: Lr.player.r, x0: m8, x1: Lr.W - m8 })) {
+          e.lungeDur = dur; e.charge = 0.35; e.emptyT = dur + 0.55; e.shipAtk = true;
+          return;
+        }
+      }
       if (!HI()) projectile(p.x, p.y, Lr.player.x, Lr.player.y, '#ff3b5c', 0.14); // 画质 低: the m5c bolt
       else if (d.tier === 'boss') {
         // telegraph: a ring collapses onto the boss, a reticle locks on the base, then the heavy bolt
@@ -941,6 +957,7 @@
     },
     playerHit(ev) {
       const m = FX.model, Lr = L();
+      if (G.ShipFX && ev.uid != null) G.ShipFX.impact(ev.uid); // grunt-ship: its missiles land with the hit
       if (m.hpGhost < m.hp) m.hpGhost = m.hp;
       if (ev.hpAfter != null) m.hp = ev.hpAfter;
       if (ev.blocked) m.block = Math.max(0, m.block - ev.blocked);
@@ -1639,7 +1656,8 @@
     comboAnchor() { const q = L().queue; return { x: q.x + q.w - 6, y: q.y + q.h / 2 }; },
     reset(cs, opts) {
       queue = []; wait = 0; hitstopT = 0; shakeA = 0; shakeT = 0; zoomT = 0; slowT = 0; slowScale = 1;
-      effects = []; texts = []; banners = []; orbs = []; words = []; flashA = 0; vignette = 0; tintA = 0; borderA = 0; sumText = null;
+      effects = []; texts = []; banners = []; orbs = []; words = [];
+      if (G.ShipFX) G.ShipFX.clear(); flashA = 0; vignette = 0; tintA = 0; borderA = 0; sumText = null;
       if (decal) decal.g.clearRect(0, 0, decal.width, decal.height);
       action = newAction('enemy', null, '#ff8a2a');
       P.clear();
@@ -1764,7 +1782,8 @@
       for (const e of m.enemies.values()) {
         if (e.spawnT < 1) { e.spawnT += dt / 0.28; blocking = true; }
         if (e.mv) { e.mv.t += dt; if (e.mv.t >= e.mv.dur) e.mv = null; else blocking = true; }
-        if (e.lunge > 0) { e.lunge += dt / 0.22; if (e.lunge >= 1) e.lunge = 0; }
+        if (e.lunge > 0) { e.lunge += dt / (e.lungeDur || 0.22); if (e.lunge >= 1) e.lunge = 0; }
+        if (e.emptyT > 0) e.emptyT = Math.max(0, e.emptyT - dt);
         if (e.charge > 0) e.charge = Math.max(0, e.charge - dt * 4);
         if (e.flash > 0) e.flash = Math.max(0, e.flash - dt * 7);
         if (e.knock > 0) e.knock = Math.max(0, e.knock - dt * 9);
@@ -1789,6 +1808,7 @@
       m.warnT = Math.max(0, m.warnT - dt);
       if (m.hpGhost > m.hp) m.hpGhost = Math.max(m.hp, m.hpGhost - dt * m.maxHp * 0.5); else m.hpGhost = m.hp;
       m.comboT += dt; m.comboPopT += dt; m.comboPulse = Math.max(0, m.comboPulse - dt * 5);
+      if (G.ShipFX) G.ShipFX.update(dt); // grunt-ship missiles / explosions (frozen by the hit-stop like the rest)
       for (let i = effects.length - 1; i >= 0; i--) {
         const f = effects[i]; f.t += dt;
         // m5b: timed side effects of one effect (laser refraction flares)
@@ -2167,6 +2187,7 @@
         g.restore();
       }
       g.restore();
+      if (G.ShipFX) G.ShipFX.draw(g); // grunt-ship: missiles, their smoke, the hit explosion (over the base)
     },
     // Screen-space overlays: flash, vignette, combo counter, banners (not shaken)
     drawOverlay(g) {
