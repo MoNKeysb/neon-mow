@@ -95,6 +95,13 @@
       if (state !== 'ready' || !high()) { if (state === 'idle' && high() && started) load(); return null; }
       return S[idOf(def)] || null;
     },
+    // Match the missile clock; the idle loop resumes exactly where ignition paused it.
+    idleTime(e, time) { return time - (e.shipPause || 0); },
+    recoil(e) {
+      const t = e.shipKick;
+      if (!(t > 0 && t < 0.17)) return 0;
+      return 6 * (t < 0.05 ? t / 0.05 : (0.17 - t) / 0.12);
+    },
     rigid(def) { return !!ShipArt.sprite(def); },
     attackDur(def) { return ShipArt.sprite(def) ? ATTACK_DUR : null; },
     rest(def, logical) {
@@ -128,7 +135,16 @@
   }
 
   // ---------------- missiles + explosion ----------------
-  const missiles = [], booms = [], puffs = [];
+  const missiles = [], booms = [], trails = [], kicks = [];
+  let dot;
+  function smokeDot() {
+    if (dot) return dot;
+    dot = G.Canvas.makeCanvas(32, 32);
+    const g = dot.getContext('2d'), grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+    grad.addColorStop(0, '#c5b4c3'); grad.addColorStop(0.4, '#b5a7b7'); grad.addColorStop(1, 'rgba(157,145,162,0)');
+    g.fillStyle = grad; g.fillRect(0, 0, 32, 32);
+    return dot;
+  }
   const rnd = (a, b) => a + Math.random() * (b - a);
   function bez(p0, c, p1, u) { const v = 1 - u; return { x: v * v * p0.x + 2 * v * u * c.x + u * u * p1.x, y: v * v * p0.y + 2 * v * u * c.y + u * u * p1.y }; }
   function bezD(p0, c, p1, u) { return { x: 2 * (1 - u) * (c.x - p0.x) + 2 * u * (p1.x - c.x), y: 2 * (1 - u) * (c.y - p0.y) + 2 * u * (p1.y - c.y) }; }
@@ -140,6 +156,8 @@
       if (!SHIPS[def.id] || !dr || !target) return false;
       dur = Math.max(0.12, dur || ATTACK_DUR);
       const pop = Math.min(POP, dur * 0.3);
+      e.shipKick = -pop;
+      kicks.push({ e, fresh: true });
       for (let i = 0; i < 2; i++) {
         const side = i ? 1 : -1, a = ShipArt.anchor(def, i, dr.x, dr.y, dr.dw, dr.rot, dr.k);
         const out = { x: a.x + side * dr.dw * 0.13, y: a.y - dr.dw * 0.05 };
@@ -153,7 +171,9 @@
           const lo = target.x0, hi = target.x1;
           out.x = Math.max(lo, Math.min(hi, out.x)); ctl.x = Math.max(lo, Math.min(hi, ctl.x));
         }
-        missiles.push({ fresh: true, uid: e.uid, side, t: 0, dur, pop, a, out, ctl, tgt, x: a.x, y: a.y, ang: Math.PI / 2, puffT: 0, len: Math.max(6, dr.dw * 0.2), lead: !i, done: false, R: (target.r || 20) });
+        const trail = [];
+        trails.push(trail);
+        missiles.push({ trail, fresh: true, uid: e.uid, side, t: 0, dur, pop, a, out, ctl, tgt, x: a.x, y: a.y, ang: Math.PI / 2, puffT: 0, len: Math.max(6, dr.dw * 0.2), lead: !i, done: false, R: (target.r || 20) });
       }
       return true;
     },
@@ -162,21 +182,37 @@
       for (let i = missiles.length - 1; i >= 0; i--) {
         const m = missiles[i];
         if (m.done || (uid != null && m.uid !== uid)) continue;
-        m.done = true; m.t = m.dur; m.x = m.tgt.x; m.y = m.tgt.y;
+        m.trail.done = m.done = true; m.t = m.dur; m.x = m.tgt.x; m.y = m.tgt.y;
         if (m.lead) FX.explode(m.tgt.x - m.side * m.R * 0.18, m.tgt.y + m.R * 0.05, m.R * 1.25);
         missiles.splice(i, 1);
       }
     },
     explode(x, y, R) {
+      // All ship missiles converge on the same player base. Replace, never stack.
+      const rapid = booms.length > 0 && booms[0].t < 0.30;
+      booms.length = 0;
       const deb = [];
-      for (let i = 0; i < DEBRIS_N; i++) {
+      for (let i = 0; !rapid && i < DEBRIS_N; i++) {
         const a = (i / DEBRIS_N) * Math.PI * 2 + rnd(-0.25, 0.25), sp = R * rnd(3.2, 7.5);
         deb.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - R * 1.2, len: R * rnd(0.12, 0.26), hot: Math.random() < 0.5 });
       }
-      booms.push({ x, y, R, t: 0, rot: Math.random() * Math.PI * 2, flip: Math.random() < 0.5 ? -1 : 1, deb });
-      if (booms.length > 6) booms.shift();
+      booms.push({ rapid, x, y, R, t: 0, rot: Math.random() * Math.PI * 2, flip: Math.random() < 0.5 ? -1 : 1, deb });
     },
     update(dt) {
+      for (let i = kicks.length - 1; i >= 0; i--) {
+        const k = kicks[i], e = k.e;
+        if (k.fresh) { k.fresh = false; continue; }
+        const before = Math.max(0, e.shipKick);
+        e.shipKick = Math.min(0.17, e.shipKick + dt);
+        e.shipPause = (e.shipPause || 0) + Math.max(0, e.shipKick - before);
+        if (e.shipKick >= 0.17) kicks.splice(i, 1);
+      }
+      for (let i = trails.length - 1; i >= 0; i--) {
+        const trail = trails[i];
+        for (const p of trail) p.t += dt;
+        while (trail.length && trail[0].t >= 0.14) trail.shift();
+        if (trail.done && !trail.length) trails.splice(i, 1);
+      }
       for (let i = missiles.length - 1; i >= 0; i--) {
         const m = missiles[i];
         // launched during this frame's event pass: its clock starts now (the beat it must fill was measured from here)
@@ -200,18 +236,17 @@
             const steps = Math.max(1, Math.min(4, Math.round(sp / (m.len * 0.35))));
             for (let s = 0; s < steps; s++) {
               const f = (s + 1) / steps, tx = px + (m.x - px) * f - Math.cos(m.ang) * m.len * 0.5, ty = py + (m.y - py) * f - Math.sin(m.ang) * m.len * 0.5;
-              puffs.push({ x: tx + rnd(-1, 1), y: ty + rnd(-1, 1), r: m.len * 0.12, g: m.len * rnd(0.55, 0.85), t: 0, life: rnd(0.32, 0.5) });
+              if (m.trail.length === 8) m.trail.shift();
+              m.trail.push({ x: tx, y: ty, t: 0 });
             }
           }
         }
         if (m.t >= m.dur && !m.done) {
-          m.done = true;
+          m.trail.done = m.done = true;
           if (m.lead) FX.explode(m.tgt.x - m.side * m.R * 0.18, m.tgt.y + m.R * 0.05, m.R * 1.25);
           missiles.splice(i, 1);
         }
       }
-      if (puffs.length > 260) puffs.splice(0, puffs.length - 260);
-      for (let i = puffs.length - 1; i >= 0; i--) { const p = puffs[i]; p.t += dt; p.y -= dt * 6; if (p.t >= p.life) puffs.splice(i, 1); }
       for (let i = booms.length - 1; i >= 0; i--) {
         const b = booms[i]; b.t += dt;
         for (const d of b.deb) { d.x += d.vx * dt; d.y += d.vy * dt; d.vx *= Math.max(0, 1 - dt * 2.2); d.vy = d.vy * Math.max(0, 1 - dt * 2.2) + b.R * 9 * dt; }
@@ -219,16 +254,15 @@
       }
     },
     draw(g) {
-      if (!missiles.length && !booms.length && !puffs.length) return;
+      if (!missiles.length && !booms.length && !trails.length) return;
       if (!high()) { FX.clear(); return; } // switched to 低 mid-flight
       const rf = !!(G.FX && G.FX.reduceFlash), glow = (c) => G.Canvas.glow(c);
       g.save();
-      // smoke (normal blend: grey, thickening then thinning)
       g.globalCompositeOperation = 'source-over';
-      for (const p of puffs) {
-        const k = p.t / p.life, r = p.r + p.g * Math.sqrt(k), a = (k < 0.12 ? k / 0.12 : 1 - (k - 0.12) / 0.88) * 0.3;
-        g.globalAlpha = a; g.fillStyle = k < 0.1 ? '#e8c8d8' : '#9a90a0';
-        g.beginPath(); g.arc(p.x, p.y, r, 0, Math.PI * 2); g.fill();
+      for (const trail of trails) for (const p of trail) {
+        const k = p.t / 0.14, d = 4 + 5 * k;
+        g.globalAlpha = 0.24 * (1 - k);
+        g.drawImage(smokeDot(), p.x - d / 2, p.y - d / 2, d, d);
       }
       // missiles
       for (const m of missiles) {
@@ -255,19 +289,17 @@
       for (const b of booms) {
         const t = b.t, R = b.R;
         // fireball sequence (source-over: its smoke darkens), turned by b.rot
-        if (fireball && t < FB_LIFE) {
-          const u = t / FB_LIFE * (FB_N - 1), k = Math.min(FB_N - 1, Math.floor(u)), f = u - k, S2 = R * 2.9;
+        if (!b.rapid && fireball && t < FB_LIFE) {
+          const first = rf ? 6 : 0, u = first + t / FB_LIFE * (FB_N - 1 - first), k = Math.min(FB_N - 1, Math.floor(u)), f = u - k, S2 = R * 2.9;
           g.save(); g.translate(b.x, b.y); g.rotate(b.rot + b.flip * t * 0.6); g.scale(b.flip, 1);
           g.globalCompositeOperation = 'source-over';
           g.globalAlpha = 1; g.drawImage(fireball, k * FB_PX, 0, FB_PX, FB_PX, -S2 / 2, -S2 / 2, S2, S2);
           if (f > 0.02 && k + 1 < FB_N) { g.globalAlpha = f; g.drawImage(fireball, (k + 1) * FB_PX, 0, FB_PX, FB_PX, -S2 / 2, -S2 / 2, S2, S2); }
-          // the hot part glows on the scene while it is hot
-          if (t < 0.4) { g.globalCompositeOperation = 'lighter'; g.globalAlpha = (1 - t / 0.4) * (rf ? 0.3 : 0.55); g.drawImage(glow('#ff8a2a'), -S2 * 0.6, -S2 * 0.6, S2 * 1.2, S2 * 1.2); }
           g.restore();
         }
         g.globalCompositeOperation = 'lighter';
         // debris: hot streaks flying out under gravity
-        if (t < DEBRIS) {
+        if (!rf && t < DEBRIS) {
           const k = t / DEBRIS;
           g.lineCap = 'round';
           for (const d of b.deb) {
@@ -279,20 +311,19 @@
         // shockwave ring
         if (t < WAVE) {
           const k = t / WAVE, r = R * (0.35 + 1.35 * (1 - (1 - k) * (1 - k)));
-          g.globalAlpha = (1 - k) * 0.85; g.strokeStyle = '#ffe0c0'; g.lineWidth = Math.max(1, R * 0.12 * (1 - k));
+          g.globalAlpha = (1 - k) * (rf ? 0.2 : 0.85); g.strokeStyle = '#ffe0c0'; g.lineWidth = Math.max(1, R * 0.12 * (1 - k));
           g.beginPath(); g.arc(b.x, b.y, r, 0, Math.PI * 2); g.stroke();
         }
-        // white flash
-        if (t < FLASH) {
+        // Single impact light, including the base response.
+        if (!b.rapid && t < FLASH) {
           const k = t / FLASH, r = R * (1.2 + 0.6 * k);
-          g.globalAlpha = (1 - k) * (rf ? 0.45 : 1); g.drawImage(glow('#ffffff'), b.x - r, b.y - r, r * 2, r * 2);
-          g.globalAlpha = (1 - k) * (rf ? 0.4 : 0.9); g.fillStyle = '#ffffff'; g.beginPath(); g.arc(b.x, b.y, R * 0.35 * (1 - k * 0.5), 0, Math.PI * 2); g.fill();
+          g.globalAlpha = (1 - k) * (rf ? 0.2 : 1); g.drawImage(glow(rf ? '#ffb779' : '#ffffff'), b.x - r, b.y - r, r * 2, r * 2);
         }
       }
       g.restore();
     },
-    clear() { missiles.length = 0; booms.length = 0; puffs.length = 0; },
+    clear() { missiles.length = 0; booms.length = 0; trails.length = 0; for (const k of kicks) k.e.shipKick = 0; kicks.length = 0; },
     count() { return missiles.length + booms.length; },
-    _state: () => ({ missiles: missiles.map((m) => ({ t: m.t, dur: m.dur, pop: m.pop, x: m.x, y: m.y, lit: m.t >= m.pop })), booms: booms.map((b) => ({ t: b.t, x: b.x, y: b.y, R: b.R })), puffs: puffs.length }),
+    _state: () => ({ missiles: missiles.map((m) => ({ t: m.t, dur: m.dur, pop: m.pop, x: m.x, y: m.y, lit: m.t >= m.pop })), booms: booms.map((b) => ({ t: b.t, x: b.x, y: b.y, R: b.R })), puffs: trails.reduce((n, t) => n + t.length, 0) }),
   };
 })();

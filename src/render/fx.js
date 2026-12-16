@@ -930,7 +930,7 @@
     enemyAttack(ev) {
       const e = FX.model.enemies.get(ev.uid);
       if (!e) return;
-      e.lunge = 0.001; e.charge = 1; e.lungeDur = 0;
+      e.lunge = 0.001; e.charge = 1; e.lungeDur = 0; e.shipAtk = false;
       G.Audio.play('enemyAtk');
       const p = enemyXY(e), Lr = L(), d = e.defObj || {}, cell = Lr.board.cell, col = d.color || '#ff3b5c';
       // grunt-ship (画质 高): the wingtip missiles - no bolt, no lunge (a recoil over the beat), the rails stay empty a while
@@ -957,18 +957,27 @@
     },
     playerHit(ev) {
       const m = FX.model, Lr = L();
+      const attacker = ev.uid != null && m.enemies.get(ev.uid);
+      const shipHit = attacker && attacker.shipAtk && HI() && G.ShipArt.rigid(attacker.defObj);
+      if (attacker) attacker.shipAtk = false;
       if (G.ShipFX && ev.uid != null) G.ShipFX.impact(ev.uid); // grunt-ship: its missiles land with the hit
       if (m.hpGhost < m.hp) m.hpGhost = m.hp;
       if (ev.hpAfter != null) m.hp = ev.hpAfter;
       if (ev.blocked) m.block = Math.max(0, m.block - ev.blocked);
       const dmg = ev.amount; // engine contract: amount = hp actually lost, blocked = absorbed
       if (dmg > 0) {
-        addText(Lr.player.x + 30, Lr.player.y - 26, '-' + dmg, { size: 26, color: ev.self ? '#d08bff' : '#ff4a6a', stroke: '#300010', life: 1, arc: false, vy: -60 });
-        m.playerFlash = 1; vignette = 1;
+        // Keep both ship hits readable through the damage-number pop and random x jitter.
+        const offset = shipHit && texts.some(t => t.shipBase && t.t < 0.30);
+        const number = addText(Lr.player.x + (offset ? 90 : 30), Lr.player.y - (offset ? 44 : 26), '-' + dmg, { size: 26, color: ev.self ? '#d08bff' : '#ff4a6a', stroke: '#300010', life: 1, arc: false, vy: -60 });
+        if (shipHit && !offset) number.shipBase = true;
+        if (!shipHit) m.playerFlash = 1;
+        vignette = 1;
         shake(9, 0.3, 0, 1); hitstop(0.05);
         G.Audio.play('playerHit');
-        P.burst(Lr.player.x, Lr.player.y, { n: 18, color: '#ff3b5c', kind: 'spark', speed: [120, 360], drag: 3 });
-        P.burst(Lr.player.x, Lr.player.y, { n: 1, color: '#ff3b5c', kind: 'glow', speed: [0, 0], life: [0.2, 0.25], size: [70, 80] });
+        if (!shipHit) {
+          P.burst(Lr.player.x, Lr.player.y, { n: 18, color: '#ff3b5c', kind: 'spark', speed: [120, 360], drag: 3 });
+          P.burst(Lr.player.x, Lr.player.y, { n: 1, color: '#ff3b5c', kind: 'glow', speed: [0, 0], life: [0.2, 0.25], size: [70, 80] });
+        }
       }
       if (ev.blocked) {
         addText(Lr.player.x - 34, Lr.player.y - 20, '挡 ' + ev.blocked, { size: 13, color: '#9fd4ff' });
@@ -2149,6 +2158,7 @@
       }
       g.restore();
       P.draw(g);
+      if (G.ShipFX) G.ShipFX.draw(g); // grunt-ship: missiles, their smoke, the hit explosion (over the base)
       // damage numbers
       g.save();
       g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -2187,7 +2197,6 @@
         g.restore();
       }
       g.restore();
-      if (G.ShipFX) G.ShipFX.draw(g); // grunt-ship: missiles, their smoke, the hit explosion (over the base)
     },
     // Screen-space overlays: flash, vignette, combo counter, banners (not shaken)
     drawOverlay(g) {

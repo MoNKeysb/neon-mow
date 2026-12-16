@@ -406,14 +406,8 @@
       const k = Math.sin(e.lunge * Math.PI) * 0.35 * L.board.cell; // m5c lunge (画质 低)
       const dx = L.player.x - p.x, dy = L.player.y - p.y, d = Math.hypot(dx, dy) || 1;
       p = { x: p.x + dx / d * k, y: p.y + dy / d * k };
-    } else if (e.lunge > 0 && SHIP() && SHIP().rigid(e.defObj)) {
-      // grunt-ship: no lunge - a small recoil away from the base as the missiles light (after the drop, ~0.26 of the
-      // beat), settling back by the end
-      const q = e.lunge, r = q < 0.26 ? 0 : Math.sin(Math.min(1, (q - 0.26) / 0.74) * Math.PI) * Math.exp(-(q - 0.26) * 2.2);
-      const k = -0.09 * r * L.board.cell;
-      const dx = L.player.x - p.x, dy = L.player.y - p.y, d = Math.hypot(dx, dy) || 1;
-      p = { x: p.x + dx / d * k, y: p.y + dy / d * k };
-    } else if (e.lunge > 0) {
+    } else if (e.lunge > 0 && !(SHIP() && SHIP().rigid(e.defObj))) {
+      // Ship recoil belongs to the hull only; keep the label anchor fixed.
       // visual-1: wind-up (pull back) then the lunge at the base and the spring back
       const q = e.lunge, u = (q - 0.3) / 0.7;
       const k = (q < 0.3 ? -0.1 * Math.sin(q / 0.3 * Math.PI / 2) : -0.1 * (1 - u) + 0.45 * Math.sin(u * Math.PI)) * L.board.cell;
@@ -1697,8 +1691,10 @@
         const dw = logical * scale * pulse * (rigid ? 1 : 1 + chg * 0.18) * (rigid ? 1 : 1 + Math.min(1, e.flash || 0) * 0.08);
         const art = ART() && ART().has(def);
         // visual-1 2.5D hover (art enemies): lifted off the grid, bobbing; the contact shadow tightens as it rises
-        const bobN = frozen || e.dying > 0 ? 0 : Math.sin(time * 2.6 + e.seed);
-        const lift = cell * (frozen ? 0.04 : 0.1) + bobN * cell * 0.04;
+        const idle = rigid ? SHIP().idleTime(e, time) : time;
+        const kick = rigid ? SHIP().recoil(e) : 0;
+        const bobN = frozen || e.dying > 0 ? 0 : Math.sin(idle * 2.6 + e.seed);
+        const lift = cell * (frozen ? 0.04 : 0.1) + bobN * cell * 0.04 + kick;
         // bosses-1: a drawCap above 1.6 grows the sprite downward (its top stays where a 1.6 boss's top is), so a row-1
         // boss never paints over the queue strip
         const grow = sz > 1.6 ? (sz - 1.6) * cell * 1.3 * 0.5 + cell * 0.06 : 0; // + 0.06: the phase-3 flames reach higher
@@ -1828,9 +1824,9 @@
               g.drawImage(C().glow(e.status.burn > 0 ? '#ff6a1a' : '#a46bff'), x - gs / 2, y - gs / 2 + dw2 * 0.06, gs, gs);
               g.globalCompositeOperation = 'source-over'; g.globalAlpha = alpha;
             }
-            ART().draw(g, def, x, y, dw2, logical, { t: time, seed: e.seed, frozen, alpha, sx, sy, rot, hit: frozen ? 0 : fl * (rf ? 0.5 : 1), boost: 0.85 + 0.15 * dep, empty: e.emptyT > 0 });
+            ART().draw(g, def, x, y, dw2, logical, { t: idle, seed: e.seed, frozen, alpha, sx, sy, rot, hit: frozen ? 0 : fl * (rf ? 0.5 : 1), boost: 0.85 + 0.15 * dep, empty: e.emptyT > 0 });
             // grunt-ship: where the ship is drawn (its missiles launch from its wingtips: G.ShipFX.launch)
-            if (rigid) e._dr = { x, y, dw: dw2, rot, k: ART().frameAt ? ART().frameAt(def, { t: time, seed: e.seed, frozen }) : 0 };
+            if (rigid) e._dr = { x, y, dw: dw2, rot, k: ART().frameAt ? ART().frameAt(def, { t: idle, seed: e.seed, frozen }) : 0 };
             if (frozen && e.dying <= 0 && e.spawnT >= 1) drawIce(g, e, x, y, dw2, logical, shape, 0, time, def);
             else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw2, logical, shape, 0);
             if (chg > 0.02 && e.dying <= 0) {
@@ -2093,8 +2089,10 @@
         const dw = dwBase * scale * pulse * (rigid ? 1 : 1 + chg * 0.18) * (rigid ? 1 : 1 + Math.min(1, e.flash || 0) * 0.08);
         const art = ART() && ART().has(def);
         // visual-1 2.5D hover (art enemies): lifted off the grid, bobbing; the contact shadow tightens as it rises
-        const bobN = frozen || e.dying > 0 ? 0 : Math.sin(time * 2.6 + e.seed);
-        const lift = cellS * (frozen ? 0.04 : 0.1) + bobN * cellS * 0.04;
+        const idle = rigid ? SHIP().idleTime(e, time) : time;
+        const kick = rigid ? SHIP().recoil(e) : 0;
+        const bobN = frozen || e.dying > 0 ? 0 : Math.sin(idle * 2.6 + e.seed);
+        const lift = cellS * (frozen ? 0.04 : 0.1) + bobN * cellS * 0.04 + kick;
         // bosses-1: a drawCap above 1.6 grows the sprite downward (its top stays where a 1.6 boss's top is), so a row-1
         // boss never paints over the queue strip (3D: stand() keeps every top below the queue strip)
         const grow = P3 ? 0 : sz > 1.6 ? (sz - 1.6) * cell * 1.3 * 0.5 + cell * 0.06 : 0; // + 0.06: the phase-3 flames reach higher
@@ -2166,7 +2164,20 @@
           const dsc = P3 ? 1 : 0.93 + 0.07 * dep, dal = 0.8 + 0.2 * dep; // 3D: the camera already shrinks the far rows
           const spawnK = e.spawnT < 1 ? Math.max(0, Math.min(1, e.spawnT)) : 1;
           const dieL = tier === 'boss' ? 0.85 : 0.38, dieK = e.dying > 0 ? Math.min(1, e.dying / dieL) : 0;
-          const dw2 = dwBase * (e.spawnT < 1 ? 1 : scale) * pulse * (rigid ? 1 : 1 + chg * 0.18) * dsc;
+          // Fit once per layout, independent of current bob and kick. The nose is
+          // measured over the full sprite loop; leave 3 logical points to our own HP bar.
+          let hullScale = 1;
+          if (rigid && P3) {
+            if (!plans3D) plans3D = placeLabels3D(g, L, model, ord, sts);
+            const pl = plans3D.get(e.uid);
+            if (pl && pl.hp) {
+              const barTop = pl.F.a + pl.hp.by - 1;
+              const highY = st.cy - cellS * 0.04 - 6;
+              const nose = SHIP().sprite(def).all[3] * dwBase / 100;
+              hullScale = Math.min(1, Math.max(0.85, (barTop - highY - 3.01) / nose));
+            }
+          }
+          const dw2 = dwBase * hullScale * (e.spawnT < 1 ? 1 : scale) * pulse * (rigid ? 1 : 1 + chg * 0.18) * dsc;
           const gx = P3 ? st.cx : p.x, gy = P3 ? st.foot : p.y + cell * 0.36 * Math.min(1.25, sz);
           const ax = x, ay = y;
           const shA = (e.dying > 0 ? 1 - dieK : alpha * spawnK) * dal;
@@ -2223,9 +2234,9 @@
               g.drawImage(C().glow(e.status.burn > 0 ? '#ff6a1a' : '#a46bff'), x - gs / 2, y - gs / 2 + dw2 * 0.06, gs, gs);
               g.globalCompositeOperation = 'source-over'; g.globalAlpha = alpha;
             }
-            ART().draw(g, def, x, y, dw2, logical, { t: time, seed: e.seed, frozen, alpha, sx, sy, rot, hit: frozen ? 0 : fl * (rf ? 0.5 : 1), boost: 0.85 + 0.15 * dep, empty: e.emptyT > 0 });
+            ART().draw(g, def, x, y, dw2, logical, { t: idle, seed: e.seed, frozen, alpha, sx, sy, rot, hit: frozen ? 0 : fl * (rf ? 0.5 : 1), boost: 0.85 + 0.15 * dep, empty: e.emptyT > 0 });
             // grunt-ship: where the ship is drawn (its missiles launch from its wingtips: G.ShipFX.launch)
-            if (rigid) e._dr = { x, y, dw: dw2, rot, k: ART().frameAt ? ART().frameAt(def, { t: time, seed: e.seed, frozen }) : 0 };
+            if (rigid) e._dr = { x, y, dw: dw2, rot, k: ART().frameAt ? ART().frameAt(def, { t: idle, seed: e.seed, frozen }) : 0 };
             if (frozen && e.dying <= 0 && e.spawnT >= 1) drawIce(g, e, x, y, dw2, logical, shape, 0, time, def);
             else if (e.thawT > 0 && e.dying <= 0) drawThaw(g, e, x, y, dw2, logical, shape, 0);
             if (chg > 0.02 && e.dying <= 0) {
